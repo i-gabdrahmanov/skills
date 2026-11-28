@@ -249,10 +249,11 @@ Grounding: если есть <toplevel>/ground/inventory/grounding-excerpt.json 
    что сломано → что должно быть, где правим, подход в одном предложении, edge cases, риск регресса.
 5. Запиши <fixdir>/task-plan.json — мини-план из ОДНОЙ задачи:
    {"feature_slug":"<KEY|slug>","title":"<кратко>","tasks":[{"id":"F1","title":"...",
-    "layers":["service"],"artifacts":["src/main/java/..."],"depends_on":[],
+    "layers":["service"],"artifacts":["src/main/java/..."],"changes":["src/main/java/..."],"depends_on":[],
     "acceptance":["Given <условие бага> When <действие> Then <корректное поведение>"],
     "sdd_ref":"<название требования из п.3 или 'в спеке не описано'>"}]}
    Слои — из словаря task-plan (migration|entity|repository|dto|mapper|service|controller|scheduler).
+   В `changes` укажи обязательные правки существующих файлов от корня репозитория.
    Задача ОДНА: фикс не декомпозируется. Нужна вторая — значит это не минорный дефект: верни
    status:"failed" с причиной, оркестратор сменит путь.
 6. ПОСЛЕДНИМ действием прогони гейт ЧЕРЕЗ РАННЕР (без него шаг не закроется):

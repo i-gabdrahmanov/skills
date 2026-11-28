@@ -283,7 +283,7 @@ def nested_runs(project: Path, target: Path, exclude) -> list:
     return out
 
 
-def unmerged_nested(project: Path, src: Path, base: Path) -> list:
+def unmerged_nested(project: Path, src: Path, base: Path, assumed_merged=()) -> list:
     """Дельты фиксов внутри папки стори, не сведённые с мастером: ['<слаг> (<состояние>)'].
 
     Архивация стори уносит fixes/ целиком, а дельты ищутся обходом рабочего каталога — неслитый
@@ -291,6 +291,8 @@ def unmerged_nested(project: Path, src: Path, base: Path) -> list:
     out = []
     for sdd in sorted(src.glob("fixes/*/sdd.md")):
         slug = _rel(sdd.parent, base)
+        if slug in assumed_merged:
+            continue
         ds = delta_state(project, slug)
         if ds in ("new", "drifted", "unknown-format"):
             out.append(f"{slug} ({ds})")
@@ -376,7 +378,8 @@ def _drop_checkpoints(project: Path, feature: str) -> int:
 
 
 def archive_feature(project, slug, skill=None, force: bool = False, reason=None,
-                    dry_run: bool = False, assume_merged: bool = False) -> dict:
+                    dry_run: bool = False, assume_merged: bool = False, planned_nested=(),
+                    stable_target: bool = False) -> dict:
     """Перенести доки завершённой стройки в <docs_base>/archive/<слаг>. Отказ — Fail.
 
     assume_merged честится ТОЛЬКО на dry_run: там мастер ещё не записан, пересчитанное
@@ -408,7 +411,7 @@ def archive_feature(project, slug, skill=None, force: bool = False, reason=None,
             raise Fail("внутри '{}' идут незавершённые прогоны: {}.\n"
                        "   Архивация утащила бы их доки вместе с папкой."
                        .format(slug, "; ".join(live)))
-        pending = unmerged_nested(project, src, base)
+        pending = unmerged_nested(project, src, base, planned_nested if dry_run and assume_merged else ())
         if pending:
             raise Fail("внутри '{}' лежат дельты фиксов, не сведённые с мастером: {}.\n"
                        "   Архивация унесла бы их мимо мастера. Сначала /forge-merge по каждой "
@@ -432,7 +435,14 @@ def archive_feature(project, slug, skill=None, force: bool = False, reason=None,
     target = dest_base / slug
     merge_into = target.exists() and not (target / META_NAME).exists() and target.is_dir()
     if target.exists() and not merge_into:
-        target = target.parent / f"{target.name}-{_ts()}"
+        stamp = (st["manifest"].get("pipeline_id") or "merge") if stable_target else _ts()
+        # Keep the destination shown by merge stable across its two invocations.
+        dest = target.parent / f"{target.name}-{safe_component(stamp)}"
+        target = dest
+        suffix = 1
+        while target.exists():
+            target = dest.with_name(f"{dest.name}-{suffix}")
+            suffix += 1
 
     plan = {
         "ok": True, "slug": slug, "skill": skill, "feature": feature,
