@@ -295,6 +295,7 @@ Jira делает пользователь сам (forge-no-delivery). Соот�
 | `state-recorder` | SubagentStop | авто-запись шага по `step_id` | — |
 | `context-injector` | SubagentStart | инъекция grounding-excerpt/conventions | — |
 | `phase-gate` | Stop | блок завершения с висящим шагом (`in_progress` либо `pending` с уже записанным gate-result/origin); одноразово на сессию | block |
+| `context_metrics.py` | Stop, SubagentStop | локальные измерения контекста прогона | — |
 
 Группы PreToolUse выполняются последовательно в порядке из [эталона проводки](../hooks/settings.hooks.json).
 Полный ростер и правила подключения описаны в [документации хуков](../hooks/DEPLOY.md).

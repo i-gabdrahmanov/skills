@@ -57,12 +57,14 @@
     ],
     "SubagentStop": [
       {"hooks": [
-        {"type": "command", "command": "${PYTHON} ${PROJECT_ROOT}/.gigacode/hooks/state-recorder.py", "name": "state-recorder"}
+        {"type": "command", "command": "${PYTHON} ${PROJECT_ROOT}/.gigacode/hooks/state-recorder.py", "name": "state-recorder"},
+        {"type": "command", "command": "${PYTHON} ${PROJECT_ROOT}/.gigacode/hooks/context_metrics.py", "name": "context-metrics"}
       ]}
     ],
     "Stop": [
       {"sequential": true, "hooks": [
-        {"type": "command", "command": "${PYTHON} ${PROJECT_ROOT}/.gigacode/hooks/phase-gate.py", "name": "phase-gate"}
+        {"type": "command", "command": "${PYTHON} ${PROJECT_ROOT}/.gigacode/hooks/phase-gate.py", "name": "phase-gate"},
+        {"type": "command", "command": "${PYTHON} ${PROJECT_ROOT}/.gigacode/hooks/context_metrics.py", "name": "context-metrics"}
       ]}
     ]
   }

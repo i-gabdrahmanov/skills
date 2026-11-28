@@ -49,7 +49,7 @@ git-история и `tasks/`.
 
 ## Архитектура PDLC v3.5
 
-Pipeline = оркестратор + control-plane из 18 хуков и набор скиллов по профилю; общее состояние —
+Pipeline = оркестратор + control-plane из 19 хуков и набор скиллов по профилю; общее состояние —
 `<project>/ground/`, артефакты фаз — `<project>/docs/feature-pipeline/...`. PDLC v3.5 ввёл
 risk ladder, evidence bundle и security-гейты; доставка (commit/push/PR/отчёт) остаётся на
 пользователе — пайплайн её не делает и не гейтит.
@@ -194,6 +194,7 @@ resolve_phases; копий кортежей `fix-*`/`tech-*` по коду не�
 | `state-recorder.py` | SubagentStop | авто-запись шага по `step_id` |
 | `context-injector.py` | SubagentStart | инъекция grounding-excerpt/conventions |
 | `phase-gate.py` | Stop | блок завершения с висящим `in_progress` |
+| `context_metrics.py` | Stop, SubagentStop | заполнение контекста, чтения брифов, сжатия; локальный отчёт `context_metrics.py report` |
 
 **PreToolUse `run_shell_command` (Bash) — sequential:**
 1. `destructive-blocker`

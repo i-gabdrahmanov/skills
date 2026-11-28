@@ -75,10 +75,10 @@ forge/
 - **forge-ui (фронт-репо):** у стори бывает бэк-часть, фронт-часть или обе. Фронт-часть строит
   ветка `forgeui` во фронт-репо: `ui-spec.md` → дизайн по макету → сборка → проверка против макета;
   ставится `bash install.sh forge-ui <front-repo>`. Задачи — `docs/forge-ui/`, решения — `tasks/019-forge-ui.md`.
-- **Хуки:** 18 (`gate-guard`, `tdd-guard`, `tech-guard`, `ui-guard`, `eval-guard`, `sod-enforcer`, `inline-phase-guard`,
+- **Хуки:** 19 (`gate-guard`, `tdd-guard`, `tech-guard`, `ui-guard`, `eval-guard`, `sod-enforcer`, `inline-phase-guard`,
   `state-write-guard`, `pii-boundary`, `destructive-blocker`, `fork-syntax-guard`,
   `grounding-evidence`, `prompt-guard`, `file-journal`, `state-recorder`, `context-injector`,
-  `phase-gate`, `graph-guard`) + `preflight.py` для самопроверки.
+  `phase-gate`, `graph-guard`, `context-metrics`) + `preflight.py` для самопроверки.
 
 ## Что именно форсится (R4-классы)
 
