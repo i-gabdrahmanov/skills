@@ -12,6 +12,9 @@ python3 .gigacode/skills/system-analyst/scripts/spec_cli.py --project-root . {{a
 
 Если аргумент пуст — выполни `status`.
 
+Для подкоманды `merge` используй порядок предпросмотра и подтверждения из `/forge-merge`.
+Это относится к shell и к MCP.
+
 **Мастер в отдельном репо** (`docs.master.mode = separate-repo`): вместо shell — MCP-инструменты
 `forge-master` (`master_research`, `master_map_edit`, `master_map_confirm`, `master_status`,
 `master_diff`, `master_merge`, `master_read`). Рантайм не пускает Edit и shell за пределы

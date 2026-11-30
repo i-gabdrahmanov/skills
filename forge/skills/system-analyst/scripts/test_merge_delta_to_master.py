@@ -232,12 +232,17 @@ class ColumnGwtAndSymlinkTest(unittest.TestCase):
                       self.real.read_text(encoding="utf-8"))
 
     def test_replan_after_write_is_same_for_every_style(self):
-        for style in engine.SG.SCENARIO_STYLES:
+        for style in (s for s in engine.SG.SCENARIO_STYLES if s != "none"):
             with self.subTest(style=style):
                 self.real.write_text(self.MASTER, encoding="utf-8")
                 g = self.g(style)
                 self.assertEqual(self._merge(g)["kinds"], ["add"])
                 self.assertEqual(self._merge(g, dry_run=True)["kinds"], ["same"])
+
+    def test_form_without_scenarios_refuses_to_drop_them(self):
+        result = self._merge(self.g("none"))
+        self.assertEqual(result["kind"], "lossy-master-format")
+        self.assertEqual(self.real.read_text(encoding="utf-8"), self.MASTER)
 
     def test_gwt_in_statement_still_replans_same(self):
         """Сравнение идёт глазами разбора мастера: утверждение, которое мастер прочтёт

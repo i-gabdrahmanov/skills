@@ -121,6 +121,7 @@ def _section_lines(lines: list[str], markers: list[str]) -> list[str]:
 
 
 _STEP_OPEN = re.compile(r"(?i)^\s*(?:[-*]\s+)?(?:\*\*|__)?\s*(?:given|when|then)\b")
+_GIVEN_OPEN = re.compile(r"(?i)^\s*(?:[-*]\s+)?(?:\*\*|__)?\s*given\b")
 _STEP_CONT = re.compile(r"(?i)^\s*(?:[-*]\s+)?(?:\*\*|__)?\s*(?:given|when|then|and|but)\b")
 _BULLET = re.compile(r"^\s*[-*]\s+")
 
@@ -148,11 +149,17 @@ def _gwt_split(lines: list[str]) -> "tuple[list[str], list[str]]":
         if line.lstrip().startswith("#"):
             if group:
                 flush()
-            continue                      # заголовок «(Given-When-Then)» — не сценарий
+            heading = _HEADING.match(line)
+            if heading and len(heading.group(1)) >= 4:
+                rest.append(heading.group(2).strip())
+            continue
         if _GWT.search(line):
             if group:
                 flush()
             scen.append(line.strip())
+        elif group and _GIVEN_OPEN.match(line):
+            flush()
+            group.append(line)
         elif group and _STEP_CONT.match(line):
             group.append(line)
         elif _STEP_OPEN.match(line):
@@ -181,44 +188,64 @@ def _gwt_lines(lines: list[str]) -> list[str]:
 def parse_delta(delta_text: str) -> list[dict]:
     """Кандидаты в требования из дельты: [{title, statement, scenarios}].
 
-    Если §3 «Функциональные требования» структурирован подзаголовками `###` — каждый
-    подзаголовок становится отдельным требованием со своими сценариями. Если нет (типовой
-    плоский список GWT) — одно требование на фичу: название из заголовка дельты,
-    утверждение из §1 «Назначение», сценарии из §3 плюс §7 «Критерии приёмки».
+    В структуре §3 каждый `###` начинает требование. Вложенные заголовки принадлежат
+    этому требованию. Общий текст §3 и уникальный материал §7 получают собственные
+    блоки. Плоская дельта даёт одно требование на фичу.
     """
     lines = delta_text.splitlines()
-    func = _section_lines(lines, _SEC_DELTA_FUNC)
+    func_span = _h2_span(lines, _SEC_DELTA_FUNC)
+    acceptance_span = _h2_span(lines, _SEC_DELTA_ACCEPT)
+    func = lines[func_span[0] + 1:func_span[1]] if func_span else []
+    acceptance = lines[acceptance_span[0] + 1:acceptance_span[1]] if acceptance_span else []
+    title = _delta_title(delta_text)
 
     subs: list[dict] = []
+    prelude: list[str] = []
     cur: "dict | None" = None
-    for line in func:
+    for number, line in enumerate(func, start=func_span[0] + 2 if func_span else 1):
         m = _HEADING.match(line)
-        if m and len(m.group(1)) >= 3:
+        if m and len(m.group(1)) == 3:
             if cur:
                 subs.append(cur)
-            cur = {"title": m.group(2).strip(), "body": []}
+            cur = {"title": m.group(2).strip(), "body": [], "line": number}
         elif cur is not None:
             cur["body"].append(line)
+        else:
+            prelude.append(line)
     if cur:
         subs.append(cur)
 
     if subs:
-        out = []
-        for s in subs:
-            scen = _gwt_lines(s["body"])
-            stmt = " ".join(l.strip() for l in _gwt_split(s["body"])[1] if l.strip())
-            out.append({"title": s["title"], "statement": stmt or s["title"], "scenarios": scen})
+        def candidate(name, body, line):
+            _, rest = _gwt_split(body)
+            stmt = " ".join(line.strip() for line in rest if line.strip())
+            return {"title": name, "statement": stmt or name, "scenarios": _gwt_lines(body),
+                    "line": line}
+
+        out = [candidate(s["title"], s["body"], s["line"]) for s in subs]
+        if any(line.strip() for line in prelude):
+            out.insert(0, candidate(f"{title} — общие требования".lstrip(" —"), prelude, func_span[0] + 2))
+        seen = {_norm(scenario) for req in out for scenario in req["scenarios"]}
+        if acceptance_span:
+            criteria = candidate(f"{title} — критерии приёмки".lstrip(" —"), acceptance,
+                                 acceptance_span[0] + 2)
+            criteria["scenarios"] = [s for s in criteria["scenarios"] if _norm(s) not in seen]
+            if criteria["scenarios"] or criteria["statement"] != criteria["title"]:
+                out.append(criteria)
         return out
 
     scen = _gwt_lines(func) or []
-    for extra in _gwt_lines(_section_lines(lines, _SEC_DELTA_ACCEPT)):
+    for extra in _gwt_lines(acceptance):
         if _norm(extra) not in {_norm(x) for x in scen}:
             scen.append(extra)
 
     purpose = [l.strip() for l in _section_lines(lines, _SEC_DELTA_PURPOSE)
                if l.strip() and not l.lstrip().startswith("#")]
-    title = _delta_title(delta_text)
-    return [{"title": title, "statement": (purpose[0] if purpose else title), "scenarios": scen}]
+    prose = [line.strip() for section in (func, acceptance)
+             for line in _gwt_split(section)[1] if line.strip()]
+    source = func_span or acceptance_span
+    return [{"title": title, "statement": " ".join(purpose + prose) or title,
+             "scenarios": scen, "line": source[0] + 2 if source else 1}]
 
 
 # ── план операций ──────────────────────────────────────────────────────
@@ -544,19 +571,36 @@ def merge(sdd_path: Path, spec_path: Path, template_path: Path, feature: str, ca
     kw = dict(prefix=prefix, dry_run=dry_run, allow_modify=allow_modify, modify_ids=modify_ids,
               grammar=grammar, ensure=ensure, headings=headings, impl=impl, superseded=superseded)
     if dry_run:
-        return _merge(sdd_path, spec_path, template_path, feature, capability, **kw)
+        return _merge_paths(sdd_path, spec_path, template_path, feature, capability, **kw)
     with master_lock(spec_path):
-        return _merge(sdd_path, spec_path, template_path, feature, capability, **kw)
+        return _merge_paths(sdd_path, spec_path, template_path, feature, capability, **kw)
 
 
-def _merge(sdd_path: Path, spec_path: Path, template_path: Path, feature: str, capability: str,
-           *, prefix: str, dry_run: bool, allow_modify: bool, modify_ids: "set[str] | None",
-           grammar: "SG.Grammar | None", ensure: bool,
-           headings: "tuple[str | None, str | None]", impl: "dict | None",
-           superseded: "set[str] | None") -> dict:
-    if not sdd_path.exists():
+def _merge_paths(sdd_path, spec_path, template_path, feature, capability, *, dry_run, **kw):
+    if not sdd_path.is_file():
         return {"status": "error", "error": f"нет дельты (sdd.md): {sdd_path}"}
+    delta = sdd_path.read_text(encoding="utf-8")
+    current = spec_path.read_text(encoding="utf-8") if spec_path.exists() else None
+    result = plan_merge(delta, current, spec_path, template_path, feature, capability, **kw)
+    text = result.pop("text", None)
+    written = False
+    if dry_run and result["status"] in ("ok", "blocked"):
+        result.update(status="ok", dry_run=True, added=[], modified=[])
+    elif not dry_run and text is not None and text != current:
+        spec_path.parent.mkdir(parents=True, exist_ok=True)
+        write_master(spec_path, text)
+        written = True
+    result["master_written"] = written
+    return result
 
+
+def plan_merge(delta: str, current: "str | None", spec_path: Path, template_path: Path,
+               feature: str, capability: str, *, prefix: str,
+               allow_modify: bool = False, modify_ids: "set[str] | None" = None,
+               grammar: "SG.Grammar | None" = None, ensure: bool = False,
+               headings: tuple = (None, None), impl: "dict | None" = None,
+               superseded: "set[str] | None" = None) -> dict:
+    """Build and validate the candidate master in memory."""
     g = grammar_for(prefix, grammar)
     ok, why = g.supported()
     if not ok:
@@ -566,14 +610,13 @@ def _merge(sdd_path: Path, spec_path: Path, template_path: Path, feature: str, c
                 "profile": g.describe(),
                 "error": "формат требований-мастера не описан профилем: " + "; ".join(why)}
 
-    delta = sdd_path.read_text(encoding="utf-8", errors="replace")
     today = date.today().isoformat()
     candidates, refusal = delta_candidates(delta)
     if refusal:
         return {**refusal, "spec": str(spec_path)}
 
-    created = False
-    if not spec_path.exists():
+    created = current is None
+    if created:
         if not g.is_native():
             # Мастера нет по настроенному пути, а форма проекта известна — почти всегда это
             # docs.master.spec_path, который ещё не поправили (мастер лежит там, где его нашёл
@@ -585,16 +628,9 @@ def _merge(sdd_path: Path, spec_path: Path, template_path: Path, feature: str, c
                    f"мастер найден) либо заведи мастер сам"]
             return {"status": "unsupported", "spec": str(spec_path), "reasons": why,
                     "profile": g.describe(), "error": why[0]}
-        if dry_run:
-            text = template_skeleton(template_path, capability)
-            created = True
-        else:
-            spec_path.parent.mkdir(parents=True, exist_ok=True)
-            write_master(spec_path, template_skeleton(template_path, capability))
-            created = True
-            text = spec_path.read_text(encoding="utf-8", errors="replace")
+        text = template_skeleton(template_path, capability)
     else:
-        text = spec_path.read_text(encoding="utf-8", errors="replace")
+        text = current
 
     ops = plan_ops(parse_master(text, prefix, g), candidates, g)
     # Требования стори, которые позже переписал её слитый фикс: расхождение с мастером тут
@@ -615,29 +651,35 @@ def _merge(sdd_path: Path, spec_path: Path, template_path: Path, feature: str, c
                              f"файла (--ensure-sections), прозу выше движок не трогает"}
         text, sections_added = ensure_sections(text, g, *headings)
 
-    if dry_run:
-        blocked = [o for o in ops if o["op"] == "modify"
-                   and not (allow_modify or o["id"] in (modify_ids or set()))]
-        return {"status": "ok", "dry_run": True, "spec": str(spec_path), "created": created,
-                "sections_added": sections_added,
-                "feature": feature, "capability": capability, "ops": format_ops(ops),
-                "kinds": [o["op"] for o in ops],
-                "added": [], "modified": [], "blocked": [o["id"] for o in blocked],
-                "candidates": len(candidates)}
-
+    blocked = [o["id"] for o in ops if o["op"] == "modify"
+               and not (allow_modify or o["id"] in (modify_ids or set()))]
+    result = {"status": "blocked" if blocked else "ok", "spec": str(spec_path),
+              "created": created, "sections_added": sections_added, "feature": feature,
+              "capability": capability, "ops": format_ops(ops),
+              "kinds": [o["op"] for o in ops], "blocked": blocked,
+              "added": [], "modified": [], "audit_added": False, "candidates": len(candidates)}
+    # Compare against the original candidates. Render/parse normalization is useful
+    # for comparison, but must not silently discard scenarios in the target grammar.
+    lossy = [f"{c['title']} (строка {c['line']})" for c in candidates
+             if not {g.scenario_key(s) for s in c["scenarios"]}.issubset(
+                 g.scenario_key(s) for s in _as_written(c, g)["scenarios"])]
+    if lossy:
+        return {"status": "error", "kind": "lossy-master-format",
+                "error": "формат мастера не сохраняет сценарии дельты целиком: " + ", ".join(lossy)}
+    if (blocked and not modify_ids) or all(o["op"] == "same" for o in ops):
+        return result
     res = apply_ops(text, ops, prefix=prefix, feature=feature, today=today,
                     allow_modify=allow_modify, modify_ids=modify_ids, grammar=g, impl=impl)
     if res.get("error"):
         return {"status": "error", "error": res["error"]}
-    write_master(spec_path, res["text"])
-
-    blocked = [o["id"] for o in res["blocked"]]
-    return {"status": "blocked" if blocked else "ok", "spec": str(spec_path), "created": created,
-            "sections_added": sections_added,
-            "feature": feature, "capability": capability, "ops": format_ops(ops),
-            "kinds": [o["op"] for o in ops],
-            "added": res["added"], "modified": res["modified"], "blocked": blocked,
-            "audit_added": res["audit"], "candidates": len(candidates)}
+    remaining = [o for o in plan_ops(parse_master(res["text"], prefix, g), candidates, g)
+                 if o["op"] != "same" and o.get("id") not in blocked
+                 and not (o["op"] == "modify" and _norm(o["cand"]["title"]) in (superseded or set()))]
+    if remaining:
+        return {"status": "error", "kind": "unrepresentable-delta",
+                "error": "будущий мастер не содержит дельту целиком: " + "; ".join(format_ops(remaining))}
+    return {**result, "text": res["text"], "added": res["added"], "modified": res["modified"],
+            "audit_added": res["audit"]}
 
 
 def main() -> int:

@@ -41,9 +41,12 @@ Exit: 0 = ок, 2 = ошибка, 3 = нужно решение пользова
 from __future__ import annotations
 
 import argparse
+import difflib
+import hashlib
 import json
 import re
 import sys
+from contextlib import ExitStack, redirect_stdout
 from datetime import date
 from pathlib import Path
 
@@ -293,7 +296,7 @@ def _classify(kinds: list[str]) -> str:
 
 
 def _superseded(slug: str, sdd: Path, spec_path: Path, capability: str, prefix: str,
-                g: "SG.Grammar | None") -> "set[str]":
+                g: "SG.Grammar | None", *, read_plan=None) -> "set[str]":
     """Названия требований стори, переписанные её СЛИТЫМИ фиксами (fixes/*/sdd.md).
 
     Фикс точечно правит требование стори, и после его слияния дельта стори с мастером
@@ -304,9 +307,14 @@ def _superseded(slug: str, sdd: Path, spec_path: Path, capability: str, prefix: 
     out: "set[str]" = set()
     for fix in sorted(sdd.parent.glob("fixes/*/sdd.md")):
         fslug = f"{slug}/fixes/{fix.parent.name}"
-        if _state_of(fslug, fix, spec_path, capability, prefix, g) != "merged":
-            continue
         text = fix.read_text(encoding="utf-8", errors="replace")
+        if read_plan is None:
+            if _state_of(fslug, fix, spec_path, capability, prefix, g) != "merged":
+                continue
+        else:
+            plan = read_plan(fslug, text)
+            if plan["status"] != "ok" or _classify(plan["kinds"]) != "merged":
+                continue
         out |= {engine._norm(c["title"]) for c in engine.parse_delta(text)}
     return out
 
@@ -315,8 +323,7 @@ def _state_of(slug: str, sdd: Path, spec_path: Path, capability: str, prefix: st
               g: "SG.Grammar | None" = None) -> str:
     """Состояние дельты по плану слияния (dry-run): new | drifted | merged | unknown-format.
 
-    `status == "error"` (в дельте нет требований) считаем «делать нечего» — так эта ветка
-    вела себя с самого начала, и на ней же стоит гейт архивации."""
+    Ошибка разбора оставляет состояние неизвестным для архивации."""
     return _plan_state(slug, sdd, spec_path, capability, prefix, g)[0]
 
 
@@ -335,7 +342,7 @@ def _plan_state(slug: str, sdd: Path, spec_path: Path, capability: str, prefix: 
     if plan["status"] == "error":
         # Дубли названий — дельта не слита и слиться не может, пока человек не разведёт их:
         # «делать нечего» тут значило бы отпустить её в архив мимо мастера.
-        return ("drifted" if plan.get("kind") == "duplicate-titles" else "merged"), plan
+        return ("drifted" if plan.get("kind") == "duplicate-titles" else "unknown-format"), plan
     return _classify(plan.get("kinds", [])), plan
 
 
@@ -354,7 +361,7 @@ def delta_state(project_root, slug: str) -> str:
         try:
             w = _where(root, argparse.Namespace(capability=None, spec=None), s, sdd, prefix)
         except Exception:  # noqa: BLE001 — мастер не резолвится: гейт не давим
-            return "no-master"
+            return "unknown-format"
         if w.get("problem"):
             # Нет карты / сервис не выбран: слита ли дельта — НЕИЗВЕСТНО, архивация держит.
             return "unknown-format"
@@ -362,7 +369,7 @@ def delta_state(project_root, slug: str) -> str:
     return "no-delta"
 
 
-def _archive_one(root: Path, slug: str, dry_run: bool = False) -> dict:
+def _archive_one(root: Path, slug: str, dry_run: bool = False, planned_nested=()) -> dict:
     """Убрать доки сведённой/сверенной фичи в архив. Best-effort: отказ гейта архивации — не
     провал слияния (типичный отказ — сверку запустили посреди незавершённого прогона).
 
@@ -378,7 +385,8 @@ def _archive_one(root: Path, slug: str, dry_run: bool = False) -> dict:
     except Exception as e:  # noqa: BLE001
         return dict(fail, error=f"архивация недоступна ({e})")
     try:
-        res = archive.archive_feature(root, slug, dry_run=dry_run, assume_merged=dry_run)
+        res = archive.archive_feature(root, slug, dry_run=dry_run, assume_merged=dry_run,
+                                      planned_nested=planned_nested, stable_target=True)
         return {"ok": True, "error": None, "target": res["target"], "source": res["source"]}
     except archive.Fail as e:
         return dict(fail, error=str(e).split("\n")[0].strip())
@@ -601,7 +609,7 @@ def _targets(root: Path, args) -> "list[tuple[str, Path]] | None":
     иначе отредактированная после merge дельта никогда бы не переисследовалась."""
     feats = _features(root)
     if getattr(args, "all", False):
-        if not feats:
+        if not feats and not args.json:
             print("Дельт фич не найдено.")
         return feats
     slug = getattr(args, "slug", None)
@@ -809,6 +817,8 @@ def _print_report(rows: list, verify: bool, dry: bool) -> None:
         if r["ops"] and (r["problem"] or r["master_written"] or dry):
             for op in r["ops"]:
                 print(f"        {op}")
+        if dry and r["patch"]:
+            print("\n".join(r["patch"]))
         if r.get("after_ops"):
             print("     после записи разбор видит:")
             for op in r["after_ops"]:
@@ -830,203 +840,290 @@ def _row(slug: str, short: str) -> dict:
             "delta_state_before": None, "delta_state_after": None,
             "ops": [], "added": [], "modified": [], "blocked": [],
             "master_written": False, "archived": False, "archive_target": None,
-            "archive_error": None, "problem": None, "error": None, "did": None,
+            "archive_error": None, "archive_planned": False, "archive_eligible": False,
+            "patch": [], "problem": None, "error": None, "did": None,
             "master_note": "не тронут", "docs_note": "остались на месте",
             "spec": None, "capability": None, "candidates": [], "impl": None,
             "after_ops": []}
 
 
-def cmd_merge(args) -> int:
-    root = Path(args.project_root).resolve()
-    prefix = _prefix(engine.spec_options(root), args.id_prefix)
-    # --master-first: sdd выделяется ИЗ мастера, значит merge обязан сверять, а не дописывать.
-    # Это выбор на одну операцию, поэтому он флаг команды, а не ключ политики проекта.
-    verify = bool(args.master_first)
-    targets = _targets(root, args)
-    if targets is None:
-        return 2
+def _digest(blob: bytes) -> str:
+    return hashlib.sha256(blob).hexdigest()
 
-    prompt = sys.stderr if args.json else sys.stdout   # --json: stdout остаётся машиночитаемым
-    feats = _features(root)
-    rows: list = []
-    to_archive: list = []
-    rc = 0
+
+def _optional_bytes(path: Path) -> "bytes | None":
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _archive_batch(root, rows, *, dry, disabled):
+    if disabled:
+        for row in rows:
+            if row["archive_eligible"]:
+                row["docs_note"] = "остались на месте (--no-archive)"
+        return
+    eligible = {row["slug"]: row for row in rows if row["archive_eligible"]}
+    for slug, row in eligible.items():
+        if _story_of(slug) in eligible:
+            continue
+        a = _archive_one(root, slug, dry_run=dry, planned_nested=eligible)
+        row.update(archive_planned=dry and a["ok"], archived=not dry and a["ok"],
+                   archive_target=a["target"], archive_error=a["error"])
+        if a["ok"]:
+            row["docs_note"] = f"{'dry-run: ' if dry else ''}{a['source']} → {a['target']}"
+        else:
+            row["docs_note"] = f"остались на месте: {a['error']}  (/forge-archive put {row['short']})"
+    for slug, row in eligible.items():
+        story = _story_of(slug)
+        if story not in eligible:
+            continue
+        host = eligible[story]
+        for key in ("archive_planned", "archived", "archive_target", "archive_error"):
+            row[key] = host[key]
+        if host["archived"] or host["archive_planned"]:
+            prefix = "dry-run: уедут" if dry else "уехали"
+            row["docs_note"] = f"{prefix} вместе со стори {story} → {host['archive_target']}"
+        else:
+            row["docs_note"] = f"остались на месте вместе со стори {story}: {host['archive_error']}"
+
+
+def _prepare_batch(root, args, feats, targets):
+    prefix = _prefix(engine.spec_options(root), args.id_prefix)
+    rows, writes, originals, current, bindings, sources = [], {}, {}, {}, {}, {}
+    opts = dict(allow_modify=args.allow_modify, modify_ids=set(args.modify or []),
+                ensure=args.ensure_sections)
+    template = engine.default_template()
+    spec_map_path = SM.map_path(root)
+    sources[spec_map_path] = _optional_bytes(spec_map_path)
+
     for slug, sdd in targets:
         row = _row(slug, _short(slug, feats))
         rows.append(row)
-        # Куда сливать — решается ДО любых записей и для каждой дельты отдельно: у мастера
-        # из нескольких сервисов у каждой дельты своя спека.
         w = _where(root, args, slug, sdd, prefix)
         if w.get("problem"):
             row.update(problem=w["problem"], error=w["error"],
-                       candidates=w.get("candidates") or [],
-                       delta_state_before="unknown-format")
-            rc = 2 if w["problem"] == "error" else (rc or 3)
+                       candidates=w.get("candidates") or [], delta_state_before="unknown-format")
             continue
-        spec_path, capability, g = w["spec"], w["cap"], w["g"]
-        row.update(spec=str(spec_path), capability=capability)
-        # Fail-closed ДО любых записей: неразобранная форма мастера — решение человека, а не
-        # повод дописать чужой документ форже-блоками.
-        ok_fmt, why_fmt = g.supported()
-        if not ok_fmt:
-            row.update(problem="unknown-format", delta_state_before="unknown-format",
-                       error="формат требований-мастера не описан профилем: " + "; ".join(why_fmt))
-            rc = rc or 3
-            continue
-        row["in_master_before"] = _in_master(_master_text(spec_path), slug, g)
 
-        plan = _run_merge(args, slug, sdd, spec_path, capability, prefix, dry=True, g=g,
-                          headings=w["headings"])
-        if plan["status"] == "unsupported":
-            row.update(problem="unknown-format", error=plan["error"],
-                       delta_state_before="unknown-format")
-            rc = rc or 3
+        spec, cap, g = w["spec"], w["cap"], w["g"]
+        target = Path(spec).resolve()
+        row.update(spec=str(spec), capability=cap)
+        if target not in originals:
+            originals[target] = _optional_bytes(target)
+            blob = originals[target]
+            current[target] = blob.decode("utf-8") if blob is not None else None
+        previous = current[target]
+        delta = sdd.read_bytes()
+        task_file = sdd.with_name(IC.PLAN_NAME)
+        try:
+            task = _optional_bytes(task_file)
+        except OSError as exc:
+            row.update(problem="invalid-plan", error=f"{IC.PLAN_NAME} нечитаем: {exc}")
             continue
-        if plan["status"] == "no-section":
-            row.update(problem="no-section", error=plan["error"], ops=plan.get("ops") or [],
-                       delta_state_before="new")
-            rc = rc or 3
-            continue
-        if plan["status"] == "error":
-            row.update(problem="error", error=plan["error"])
-            rc = 2
-            continue
-        row["ops"] = plan["ops"]
-        state = _classify(plan["kinds"])
-        row["delta_state_before"] = state
-        sections = plan.get("sections_added") or []
-        # Дельта — намерение. Что из плана задач реально есть в коде — сверяем ДО записи:
-        # слить в мастер несделанное значит записать обещание как факт.
+        sources[sdd] = delta
+        sources[task_file] = task
+        bindings[slug] = {"sdd": str(sdd.resolve()), "delta": _digest(delta),
+                          "task_plan": _digest(task) if task is not None else None,
+                          "target": str(target), "grammar": g.signature(), "headings": w["headings"],
+                          "nested": {}}
+        row["in_master_before"] = _in_master(previous or "", slug, g)
+
+        def read_fix(fslug, text):
+            bindings[slug]["nested"][fslug] = _digest(text.encode("utf-8"))
+            return engine.plan_merge(text, previous, spec, template, fslug, cap, prefix=prefix, grammar=g)
+
+        superseded = _superseded(slug, sdd, spec, cap, prefix, g, read_plan=read_fix)
+        raw = delta.decode("utf-8")
         impl = row["impl"] = IC.check(root, sdd.parent, slug.split("/")[-1])
-        if state != "merged" and not verify and impl["status"] in ("partial", "not-implemented") \
-                and not args.allow_unimplemented:
-            row["problem"] = "not-implemented"
-            row["error"] = (f"{IC.summary(impl)} — несделанное в мастер как факт не пишем")
-            row["master_note"] = "не тронут (реализация не подтверждена кодом)"
-            rc = rc or 3
+        if _optional_bytes(task_file) != task:
+            row.update(problem="stale-plan", error="task-plan изменился при проверке")
+            continue
+        result = engine.plan_merge(raw, previous, spec, template, _provenance(slug), cap,
+                                   prefix=prefix, grammar=g, headings=w["headings"], impl=impl,
+                                   superseded=superseded, **opts)
+        status = result["status"]
+        if status not in ("ok", "blocked"):
+            problem = {"unsupported": "unknown-format", "no-section": "no-section"}.get(status, "error")
+            row.update(problem=problem, error=result["error"], ops=result.get("ops") or [],
+                       delta_state_before="new" if status == "no-section" else "unknown-format")
             continue
 
-        if state == "merged":
-            row["did"] = "verified" if verify else "actual"
-            row["master_note"] = ("не тронут (сверка прошла — дельта совпадает с мастером)"
-                                  if verify else "не тронут (мастер актуален, делать нечего)")
-        elif verify:
-            row["problem"] = "divergence"
-            row["master_note"] = "не тронут (режим сверки — мастер первичен)"
-            rc = rc or 3
+        row.update(ops=result["ops"], blocked=result["blocked"])
+        state = row["delta_state_before"] = _classify(result["kinds"])
+        if args.master_first and state != "merged":
+            row.update(problem="divergence", master_note="не тронут (режим сверки — мастер первичен)")
             continue
-        elif args.dry_run:
-            row["did"] = "dry-run"
-            row["master_note"] = (f"будет записано операций: {len(plan['ops'])} (dry-run)"
-                                  + (f"; будет дописан раздел: {', '.join(sections)}"
-                                     if sections else ""))
-        else:
-            if not args.yes:
-                print(f"{slug} → {spec_path}", file=prompt)
-                for sec in sections:
-                    print(f"   + раздел «{sec}» в конец файла", file=prompt)
-                for op in plan["ops"]:
-                    print(f"   {op}", file=prompt)
-                if not _confirm("Применить?", prompt):
-                    row["did"] = "skipped"
-                    row["master_note"] = "не тронут (отменено пользователем)"
-                    continue
-            res = _run_merge(args, slug, sdd, spec_path, capability, prefix, dry=False, g=g,
-                             headings=w["headings"], impl=impl)
-            if res["status"] in ("error", "no-section"):
-                row.update(problem="error", error=res["error"])
-                rc = 2
-                continue
-            row.update(ops=res["ops"], added=res["added"], modified=res["modified"],
-                       blocked=res["blocked"], master_written=True)
-            row["master_note"] = (f"записано: добавлено {len(res['added'])}, "
-                                  f"изменено {len(res['modified'])}"
-                                  + (" (мастер создан из шаблона)" if res["created"] else "")
-                                  + (f" (дописан раздел: {', '.join(res['sections_added'])})"
-                                     if res.get("sections_added") else ""))
+        if impl["status"] == "invalid-plan" or (
+                impl["status"] in ("partial", "not-implemented")
+                and (state != "merged" or not args.no_archive) and not args.allow_unimplemented):
+            row.update(problem="invalid-plan" if impl["status"] == "invalid-plan" else "not-implemented",
+                       error=IC.summary(impl), master_note="не тронут (реализация не подтверждена кодом)")
+            continue
+        if row["blocked"] and not args.master_first:
+            row["problem"] = "blocked-modify"
+        text = result.get("text")
+        if not args.master_first and text is not None and text != previous:
+            current[target] = text
+            row.update(added=result["added"], modified=result["modified"],
+                       patch=list(difflib.unified_diff((previous or "").splitlines(), text.splitlines(),
+                                                       fromfile=str(spec), tofile=str(spec), lineterm="")),
+                       did="dry-run", master_note=(f"план записи: добавлено {len(result['added'])}, "
+                                                   f"изменено {len(result['modified'])}"
+                                                   + (", будет дописан раздел: " + ", ".join(result["sections_added"])
+                                                      if result["sections_added"] else "")))
+            writes[slug] = (target, text, w, prefix, result["sections_added"])
+        elif state == "merged":
+            row.update(did="verified" if args.master_first else "actual",
+                       master_note=("не тронут (сверка прошла — дельта совпадает с мастером)"
+                                    if args.master_first else "не тронут (мастер актуален, делать нечего)"))
+        row["archive_eligible"] = row["problem"] is None and (state == "merged" or slug in writes)
+
+    _archive_batch(root, rows, dry=True, disabled=args.no_archive)
+    identity = {"inputs": bindings, "master": {str(p): _digest(b) if b is not None else None
+                                                for p, b in originals.items()},
+                "map": _digest(sources[spec_map_path]) if sources[spec_map_path] is not None else None,
+                "root": str(root),
+                "mode": args.master_first, "modify": sorted(opts["modify_ids"]),
+                "allow_modify": opts["allow_modify"], "ensure_sections": opts["ensure"],
+                "no_archive": args.no_archive, "allow_unimplemented": args.allow_unimplemented,
+                "batch": args.all, "rows": rows}
+    plan_id = _digest(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode("utf-8"))
+    return rows, writes, originals, plan_id, sources
+
+
+def _apply_batch(root, args, rows, writes, targets):
+    by_slug = dict(targets)
+    failed_targets = set()
+    for row in rows:
+        row["archive_eligible"] = row["archive_planned"]
+        row["archive_planned"] = False
+        slug = row["slug"]
+        if slug not in writes:
+            continue
+        target, text, w, prefix, sections = writes[slug]
+        if target in failed_targets:
+            row.update(problem="error", archive_eligible=False,
+                       error="предыдущая дельта для того же мастера завершилась ошибкой")
+            continue
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            engine.write_master(target, text)
+            row.update(master_written=True,
+                       master_note=f"записано: добавлено {len(row['added'])}, изменено {len(row['modified'])}",
+                       did="merged" if row["problem"] is None else None)
             if w["map"] is not None:
-                if res.get("sections_added"):
-                    SM.mark_sections(root, capability)
-                SM.bind_delta(root, slug, capability)
-            # Пост-проверка: мастер перечитывается и состояние ПЕРЕСЧИТЫВАЕТСЯ. Доки уезжают
-            # только на подтверждённом merged — иначе требование ушло бы с рабочего стола, так
-            # и не попав в мастер, а обнаружить это было бы уже нечем.
-            row["in_master_after"] = _in_master(_master_text(spec_path), slug, g)
-            row["delta_state_after"], after = _plan_state(slug, sdd, spec_path, capability,
-                                                          prefix, g)
-            if res["blocked"]:
-                row["problem"] = "blocked-modify"
-                rc = rc or 3
-                continue
-            if row["delta_state_after"] != "merged":
-                row["problem"] = "not-confirmed"
-                row["after_ops"] = [op for op in after.get("ops") or []
-                                    if not op.startswith("=")]
-                # Модель читала not-confirmed как «записалось не туда», удаляла записанное
-                # руками и сливала заново (KIDPPRB-10815). Запись уже в мастере — и это так и
-                # должно быть сказано в отчёте, а не выводиться из вариантов.
-                row["error"] = ("мастер ЗАПИСАН, но перечитанный разбор видит расхождение — "
-                                "записанное не удаляй, не переноси и не переписывай руками, "
-                                "merge повторно не запускай: решает пользователь")
-                rc = rc or 3
-                continue
-            row["did"] = "merged"
+                if sections:
+                    SM.mark_sections(root, w["cap"])
+                SM.bind_delta(root, slug, w["cap"])
+            row["in_master_after"] = _in_master(_master_text(target), slug, w["g"])
+            row["delta_state_after"], after = _plan_state(slug, by_slug[slug], target,
+                                                          w["cap"], prefix, w["g"])
+            if row["problem"] is None and row["delta_state_after"] != "merged":
+                row.update(problem="not-confirmed", archive_eligible=False,
+                           after_ops=[op for op in after.get("ops") or [] if not op.startswith("=")],
+                           error="мастер ЗАПИСАН, но перечитанный разбор видит расхождение — "
+                                 "записанное не удаляй, не переноси и не переписывай руками")
+        except (ValueError, OSError, SM.MapError) as exc:
+            failed_targets.add(target)
+            row.update(problem="error", archive_eligible=False, error=str(exc))
+    _archive_batch(root, rows, dry=False, disabled=args.no_archive)
 
-        if args.no_archive:
-            row["docs_note"] = "остались на месте (--no-archive)"
-            continue
-        to_archive.append(row)
 
-    # Архивация — ПОСЛЕ всей пачки. Доки фикса лежат внутри папки стори, и её перенос уносит
-    # их с собой: архивируя стори сразу после её слияния, следующую в пачке дельту фикса
-    # увозили в архив неслитой (её merge падал на «нет дельты»), а стейт фикса оставался в
-    # ground/statements/ сиротой. Сливать при этом надо в хронологии (стори, потом её фиксы):
-    # обратный порядок перетёр бы правку фикса старой дельтой стори.
-    batch = {r["slug"] for r in to_archive}
-    for row in to_archive:
-        story = _story_of(row["slug"])
-        if story in batch:
-            # Стори уезжает в этой же пачке и унесёт фикс целиком — доки вместе со стейтом.
-            row["docs_note"] = f"уедут в архив вместе со стори {story}"
-            continue
-        a = _archive_one(root, row["slug"], dry_run=args.dry_run)
-        row.update(archived=a["ok"], archive_target=a["target"], archive_error=a["error"])
-        if a["ok"]:
-            row["docs_note"] = (f"{'dry-run: ' if args.dry_run else ''}"
-                                f"{a['source']} → {a['target']}")
-        else:
-            row["docs_note"] = (f"остались на месте: {a['error']}"
-                                f"  (когда будет готово: /forge-archive put {row['short']})")
-    for row in to_archive:
-        story = _story_of(row["slug"])
-        if story in batch:
-            host = next(r for r in to_archive if r["slug"] == story)
-            row["archived"] = host["archived"]
-            if host["archived"]:
-                row["docs_note"] = (f"{'dry-run: ' if args.dry_run else ''}уехали вместе со "
-                                    f"стори {story} → {host['archive_target']}")
-            else:
-                row["docs_note"] = (f"остались на месте вместе со стори {story}: "
-                                    f"{host['archive_error']}")
-
-    first = next((r for r in rows if r.get("spec")), None)
+def _merge_report(rows, args, rc, *, plan_id=None, problem=None, error=None, preview=False):
+    first = next((r for r in rows if r.get("spec")), {})
     if args.json:
-        print(json.dumps({"mode": "master-first" if verify else "delta-first",
-                          "spec": first["spec"] if first else None,
-                          "capability": first["capability"] if first else None,
-                          "dry_run": bool(args.dry_run), "exit": rc,
+        print(json.dumps({"mode": "master-first" if args.master_first else "delta-first",
+                          "spec": first.get("spec"), "capability": first.get("capability"),
+                          "dry_run": preview, "exit": rc, "plan_id": plan_id,
+                          "problem": problem, "error": error,
                           "features": [{k: v for k, v in r.items()
-                                        if k not in ("master_note", "docs_note")} for r in rows],
+                                        if k not in ("master_note", "docs_note", "archive_eligible")} for r in rows],
                           "choices": [c for r in rows for c in _choices(r)]},
                          ensure_ascii=False, indent=2))
-        return rc
-
-    _print_report(rows, verify, bool(args.dry_run))
-    for spec in dict.fromkeys(r["spec"] for r in rows if r.get("spec")):
-        _remind(Path(spec))
-    if not any(r.get("spec") for r in rows):
-        print("   Коммит/push мастер-репо — на тебе, forge не коммитит.")
+    else:
+        if problem:
+            print(f"✗ {problem}: {error}")
+        if plan_id:
+            print(f"plan_id={plan_id}")
+        if rows:
+            _print_report(rows, args.master_first, preview)
+        if not preview:
+            for spec in dict.fromkeys(r["spec"] for r in rows if r.get("spec")):
+                _remind(Path(spec))
     return rc
+
+
+def cmd_merge(args) -> int:
+    root = Path(args.project_root).resolve()
+    if not _master_enabled(root):
+        if args.plan_id and not args.dry_run:
+            return _stale_merge([], args, None)
+        return _merge_report([], args, 3, problem="master-disabled",
+                             error="требования-мастер выключен (docs.master.enabled=false)",
+                             preview=args.dry_run)
+    targets = _targets(root, args)
+    if targets is None:
+        if args.plan_id and not args.dry_run:
+            return _stale_merge([], args, None)
+        return _merge_report([], args, 2, problem="no-delta", error="не найдена дельта для слияния",
+                             preview=args.dry_run)
+    feats = _features(root)
+    rows, writes, originals, plan_id, _ = _prepare_batch(root, args, feats, targets)
+    if args.dry_run:
+        return _merge_report(rows, args, _merge_exit(rows), plan_id=plan_id, preview=True)
+    if args.plan_id and args.plan_id != plan_id:
+        return _stale_merge(rows, args, plan_id)
+    if not writes and not any(row["archive_planned"] for row in rows):
+        return _merge_report(rows, args, _merge_exit(rows), plan_id=plan_id)
+    if not args.plan_id and not args.yes:
+        prompt = sys.stderr if args.json else sys.stdout
+        with redirect_stdout(prompt):
+            print(f"plan_id={plan_id}")
+            _print_report(rows, args.master_first, True)
+        if not _confirm(f"Применить план {plan_id}?", prompt):
+            return _merge_report([], args, 3, plan_id=plan_id, problem="cancelled",
+                                 error="применение отменено")
+
+    # Lock shared masters in canonical path order. Re-plan before any write to
+    # detect a changed target, map, delta, evidence, or batch membership.
+    with ExitStack() as locks:
+        for path in sorted({*originals, SM.map_path(root).resolve()}):
+            locks.enter_context(engine.master_lock(path))
+        if not _master_enabled(root):
+            return _stale_merge([], args, None)
+        latest = _targets(root, args)
+        if latest is None:
+            return _stale_merge([], args, None)
+        _GRAMMAR_CACHE.clear()
+        rows, writes, _, current_id, sources = _prepare_batch(root, args, _features(root), latest)
+        if current_id != plan_id:
+            return _stale_merge(rows, args, current_id)
+        if any(_optional_bytes(path) != original for path, original in (sources | originals).items()):
+            return _stale_merge([], args, None)
+        if any(Path(w["spec"]).resolve() != target for target, _, w, _, _ in writes.values()):
+            return _stale_merge([], args, None)
+        if args.plan_id:
+            import forge_events
+            consent = forge_events.approval(root, f"merge-plan-{plan_id}")
+            if not consent or forge_events.consent_quote_problem(consent.get("evidence") or ""):
+                return _merge_report(rows, args, 3, plan_id=plan_id, problem="approval-required",
+                                     error=f"нужно подтверждение merge-plan-{plan_id}", preview=True)
+        _apply_batch(root, args, rows, writes, latest)
+    return _merge_report(rows, args, _merge_exit(rows), plan_id=plan_id)
+
+
+def _merge_exit(rows):
+    if any(row["problem"] == "error" for row in rows):
+        return 2
+    return 3 if any(row["problem"] for row in rows) else 0
+
+
+def _stale_merge(rows, args, plan_id):
+    return _merge_report(rows, args, 3, plan_id=plan_id, problem="stale-plan",
+                         error="входы или план изменились, требуется новый предпросмотр",
+                         preview=True)
 
 
 def cmd_remove(args) -> int:
@@ -1312,6 +1409,7 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--yes", "-y", action="store_true", help="не спрашивать подтверждения")
     m.add_argument("--dry-run", action="store_true",
                    help="показать план слияния и предстоящий перенос доков, ничего не записать")
+    m.add_argument("--plan-id", help="SHA-256 согласованного предпросмотра")
     m.add_argument("--no-archive", action="store_true",
                    help="не убирать доки сведённой фичи в <docs_base>/archive/")
     m.add_argument("--allow-unimplemented", action="store_true",
