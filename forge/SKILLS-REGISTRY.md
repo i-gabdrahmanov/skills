@@ -54,6 +54,7 @@
 | grounding-evidence | @team | 2026-12 | пишет evidence чтения grounding-excerpt — по нему gate-guard снимает блок фазы `01-grounding` | test_grounding-evidence.py |
 | file-journal | @team | 2026-12 | журнал изменённых файлов фичи — скоуп восстановления кода для `rollback.py` | test_file-journal.py |
 | state-recorder / context-injector / phase-gate | @team | 2026-12 | state/context/stop | run-evals.py |
+| context_metrics | @team | 2026-12 | Stop/SubagentStop, метрики контекста и локальный отчёт | test_context_metrics.py |
 
 > При изменении любого скилла/хука — обнови строку (validity, evals). Реестр ревьюится на каждой
 > validity-дате; протухшие артефакты деактивируются, а не оставляются «как есть».
