@@ -241,9 +241,9 @@ sequenceDiagram
 - **Гейт 3** + `check_jira.py` (паритет: 1 Story + задача на каждую запись task-plan).
 
 ### Фаза 3 — Build (per task, TDD RED→GREEN)
-1. **RED** — тестописатель (§4.1): тесты ОБЯЗАНЫ падать на runtime-assert'ах. `check_tests_red.py` (compile OK + fail).
-   `red-judge` (§7.2) + `run_judge.py red <slug> --recheck`.
-2. **Стабы** сигнатур (§4.2).
+1. **Тесты** — тестописатель (§4.1) пишет тесты текущей задачи. Для нового Java-класса создай минимальную сигнатуру (§4.2).
+2. **RED** — передай вердикт `red-judge` (§7.2) в `run_judge.py red <slug> --step-id 04-test-<taskId> --from-output verdict.json`.
+   `check_tests_red.py` подтверждает успешную компиляцию и падение тестов задачи.
 3. **GREEN** — `java-spring-dev` (§4.3).
 4. `build-judge` (гибрид, §7.3): сохранить verdict.json → `run_judge.py build --from-output` → `--recheck`.
    Ингест сам применяет детерминированный пол stubs (`INGEST_FLOOR_PHASES`) — LLM-PASS на стабах

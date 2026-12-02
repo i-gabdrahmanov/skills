@@ -98,6 +98,8 @@ class GoldenStateCycle(unittest.TestCase):
             FE.append_event(self.proj, "feature-pipeline", feature, "judge",
                             judge=name, layer="final", step_id="04-build-TASK1", passed=True,
                             verdict="PASS")
+        FE.append_event(self.proj, "feature-pipeline", feature, "judge", judge="red-judge",
+                        step_id="04-test-TASK1", layer="final", passed=True, verdict="PASS")
         # маркеры утверждения доков (их пишет record_approval после «да» пользователя) —
         # update._check_doc_approval не закроет документные фазы без них
         appr = self.proj / "ground/approvals"

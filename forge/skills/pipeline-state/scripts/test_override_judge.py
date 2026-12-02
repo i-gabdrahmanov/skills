@@ -76,6 +76,12 @@ class TestOverrideJudge(unittest.TestCase):
             "summary": "ok" if passed else "fail",
             "evaluated_at": "2026-01-01T00:00:00Z",
         }
+        if judge == "red-judge":
+            payload = {key: value for key, value in verdict.items()
+                       if key not in ("produced_by", "judge")}
+            up_mod.FE.append_event(self.project, self.skill, self.feature, "judge",
+                                   judge=judge, step_id="04-test-T1", layer="final", **payload)
+            return
         (self.judges_dir / f"{judge}.json").write_text(
             json.dumps(verdict), encoding="utf-8"
         )

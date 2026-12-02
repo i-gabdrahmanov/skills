@@ -35,13 +35,10 @@ agent(
 )
 ```
 
-> **Объём прогона — только затронутое, не полный `cleanTest`-сьют.** Гоняй тесты ИЗМЕНЁННЫХ модулей
-> и тест-классы фичи (`./gradlew :module:test --tests '*Foo*'`), а не весь проект. `cleanTest` на
-> весь репозиторий в проекте с интеграционными тестами (Kafka/внешние сервисы) стирает кэш и роняет
-> десятки ЧУЖИХ тестов, требующих внешней инфры — сигнал становится непригоден (на прогоне #3 так
-> «упало» 102 несвязанных теста). **Сними baseline pre-existing-падений ДО своих правок** (тот же
-> набор тестов на исходном коде) и сравнивай: чужие падения, воспроизводящиеся в baseline, — НЕ твои.
-> coverage-judge и так считает покрытие только по изменённым файлам (`git diff`).
+> Для итогового покрытия используй полный прогон тестов затронутых модулей. Для Gradle
+> команда coverage с `--refresh-coverage` сама формирует и проверяет свежие отчёты.
+> Для Maven тестраннер формирует полный JaCoCo XML затронутых модулей перед судьёй.
+> Предварительные отказы тестов учитывай через baseline регрессии из фазы 04.
 
 ### 8.3 Judge-gate coverage (обязательно, перед закрытием `05-tests`)
 
@@ -49,7 +46,7 @@ agent(
 сохраняет вердикт coverage-judge в журнал прогона `events.jsonl` (имя совпадает с `required_judges`
 шага `05-tests`, иначе `update.py` не даст закрыть шаг):
 ```bash
-python3 <project>/.gigacode/skills/feature-pipeline/scripts/run_judge.py coverage <slug> --recheck
+python3 <project>/.gigacode/skills/feature-pipeline/scripts/run_judge.py coverage <slug> --refresh-coverage --recheck
 ```
 - **exit 0** — закрой `05-tests` (status completed).
 - **exit 1** — покрытие ниже порога → верни тестописателя на доработку (в пределах лимита).
@@ -138,7 +135,8 @@ python3 <project>/.gigacode/skills/feature-pipeline/scripts/check_architecture.p
   ```
 `exit 2` любого — blocking: почини нарушения и перезапусти (`--strict` ужесточает warnings).
 `exit 0` — зафиксируй verify-гейт через раннер и закрой `05-tests` (только когда coverage +
-regression + arch-гейт все PASS; без evidence от `record_gate` update.py шаг не закроет):
+regression + arch-гейт все PASS). Команда записи evidence использует JaCoCo XML,
+полученный в §8.3:
 ```bash
 python3 <project>/.gigacode/skills/pipeline-state/scripts/record_gate.py \
     --project <project> --skill feature-pipeline --feature <slug> --step-id 05-tests \

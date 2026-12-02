@@ -343,7 +343,7 @@ def cmd_batch(args, project: Path) -> int:
         to_write = []
         for item in items:
             judge = item["judge"]
-            if judge in FE.TASK_JUDGES:
+            if judge in FE.SCOPED_JUDGES and (item["payload"]["step_id"] or "").startswith("04-"):
                 exists = FE.override(project, skill, feature, judge, events=events,
                                      step_id=item["payload"]["step_id"]) is not None
             else:

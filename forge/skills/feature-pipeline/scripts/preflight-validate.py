@@ -28,6 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pipeline_phases as pp
 import skill_paths  # find_project_root — ре-экспорт из hooks/_project
+import forge_events as FE
 
 # Единый источник истины фаз — pipeline_phases.
 PREFIX_PHASE = pp.PREFIX_PHASE
@@ -79,9 +80,8 @@ def _check_prev_step_judges(manifest: dict, project_root: str, feature: str,
     # Собираем статусы шагов для lookup
     step_map = {s["id"]: s for s in steps}
 
-    judges_dir = os.path.join(
-        project_root, "ground", "statements", skill, feature, "judges"
-    )
+    root = Path(project_root)
+    events = FE.read_events(root, skill, feature)
 
     all_ok = True
     for dep_id in depends_on:
@@ -98,18 +98,19 @@ def _check_prev_step_judges(manifest: dict, project_root: str, feature: str,
 
         blocking = []
         for judge_name in required:
-            verdict_path = os.path.join(judges_dir, f"{judge_name}.json")
-            if not os.path.exists(verdict_path):
-                blocking.append(f"'{judge_name}.json' не найден")
+            task_scoped = judge_name in FE.TASK_JUDGES or (
+                judge_name == "red-judge" and dep_id.startswith("04-test-"))
+            scope = dep_id if task_scoped or judge_name == "design-judge" else None
+            verdict = FE.judge(root, skill, feature, judge_name, events, step_id=scope)
+            if verdict is None and judge_name == "red-judge" and task_scoped:
+                verdict = FE.legacy_completed_red(root, skill, feature, dep_id, events)
+            if verdict and verdict.get("layer") != "llm" and verdict.get("passed") is True:
                 continue
-            try:
-                with open(verdict_path, encoding="utf-8") as f:
-                    verdict = json.load(f)
-            except (json.JSONDecodeError, OSError) as e:
-                blocking.append(f"'{judge_name}.json' повреждён: {e}")
+            if FE.override(root, skill, feature, judge_name, events,
+                           step_id=scope if task_scoped else None):
                 continue
-            if not verdict.get("passed", False):
-                blocking.append(f"'{judge_name}.json' — FAIL")
+            problem = "вердикт не найден" if verdict is None else "нет итогового PASS"
+            blocking.append(f"{judge_name}: {problem}")
 
         if blocking:
             all_ok = False
@@ -122,7 +123,7 @@ def _check_prev_step_judges(manifest: dict, project_root: str, feature: str,
     return all_ok
 
 
-def check_phase_subagent(manifest: dict, step_id: str) -> bool:
+def check_phase_subagent(manifest: dict, step_id: str, state: Path | None = None) -> bool:
     """Проверяет, что фазы Design/Build/Verify/Document делались через субагента."""
     # Соглашение «какие фазы требуют субагента» — единое, из pipeline_phases.
     if not pp.requires_subagent(step_id):
@@ -135,8 +136,14 @@ def check_phase_subagent(manifest: dict, step_id: str) -> bool:
             status = step.get("status", "")
 
             # Если шаг ещё не завершён (in_progress/pending) — пропускаем (первый запуск)
-            if status in ("in_progress", "pending"):
+            if status in ("in_progress", "pending", "skipped"):
                 return True
+
+            if status != "completed":
+                print(f"preflight-validate: FAIL — шаг '{step_id}' в статусе {status!r}. "
+                      "Для повторного запуска переоткрой шаг через update.py --status in_progress.",
+                      file=sys.stderr)
+                return False
 
             # Пробуем прочитать output: сначала из step.output, затем из output_file
             output = step.get("output", {})
@@ -144,20 +151,22 @@ def check_phase_subagent(manifest: dict, step_id: str) -> bool:
                 import json as _json
                 try:
                     output_file = Path(step["output_file"])
+                    if state and not output_file.is_absolute():
+                        output_file = state / output_file
                     if output_file.exists():
                         output = _json.loads(output_file.read_text(encoding="utf-8"))
                 except Exception:
                     output = {}
 
             # Если шаг завершён — проверяем, есть ли step_id в output
-            if "step_id" in output:
+            if isinstance(output, dict) and output.get("step_id") == step_id:
                 return True
 
             # Шаг завершён, но step_id нет — inline!
             print(
                 f"preflight-validate: FAIL — step '{step_id}' completed WITHOUT step_id in output. "
                 f"Это признак inline-выполнения (байпас субагента). "
-                f"Output keys: {list(output.keys())}",
+                f"Output keys: {list(output) if isinstance(output, dict) else []}",
                 file=sys.stderr,
             )
             return False
@@ -310,7 +319,8 @@ def main():
     if not _check_prev_step_judges(manifest, args.project, args.feature, args.step_id, skill=args.skill):
         sys.exit(1)
 
-    result = check_phase_subagent(manifest, args.step_id)
+    result = check_phase_subagent(manifest, args.step_id,
+                                 FE.state_dir(Path(args.project), args.skill, args.feature))
     if result:
         print(f"preflight-validate: PASS — step '{args.step_id}' ready for subagent")
         sys.exit(0)

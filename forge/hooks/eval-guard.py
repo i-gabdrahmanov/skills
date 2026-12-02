@@ -188,6 +188,11 @@ def main() -> int:
     if not targets:
         return 0
 
+    if len(targets) == 1 and "src/main/java/" in targets[0].replace("\\", "/"):
+        from _tdd_stub import allows
+        if allows(root, cwd, tool_name, tool_input):
+            return 0
+
     # 3. Находим активную фичу
     mp = R.active_manifest(root)
     if not mp or not mp.exists():

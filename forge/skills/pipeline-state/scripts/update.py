@@ -160,12 +160,14 @@ def _check_judges(step: dict, project: Path, skill: str, feature: str):
     for judge_name in required:
         # Вердикт — из журнала прогона (kind:"judge", produced_by:"run_judge"); при его
         # отсутствии — из старой раскладки judges/<name>.json (прогон до миграции).
-        scoped = judge_name in FE.TASK_JUDGES or judge_name == "design-judge"
+        task_scoped = judge_name in FE.TASK_JUDGES or (
+            judge_name == "red-judge" and step_id.startswith("04-test-"))
+        scoped = task_scoped or judge_name == "design-judge"
         verdict = FE.judge(project, skill, feature, judge_name, events=events,
                            step_id=step_id if scoped else None,
                            layer="final" if scoped else None)
         ov = FE.override(project, skill, feature, judge_name, events=events,
-                         step_id=step_id if judge_name in FE.TASK_JUDGES else None)
+                         step_id=step_id if task_scoped else None)
 
         # 1. Вердикта нет: судья не запускался, либо запись/файл нечитаемы, либо провенанс
         # чужой (подделка не отличается от отсутствия — и в обоих случаях шаг не закрыть).

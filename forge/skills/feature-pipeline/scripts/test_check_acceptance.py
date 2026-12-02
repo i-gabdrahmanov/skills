@@ -149,6 +149,24 @@ class TestGreen(Base):
         rc, out = self._main("--task", "T1", "--expect", "green", "--test-cmd", cmd)
         self.assertEqual(rc, 0, out)
 
+    def test_display_name_containing_period_matches_junit(self):
+        path = self.tdir / "ReportServiceTest.java"
+        path.write_text(JAVA.replace('пустой период")', 'пустой период. Ошибка")'), encoding="utf-8")
+        cmd = self._runner([("com.x.ReportServiceTest", "shouldBuildReport()", "green"),
+                            ("com.x.ReportServiceTest", "пустой период. Ошибка", "green")])
+        rc, out = self._main("--task", "T1", "--expect", "green", "--test-cmd", cmd)
+        self.assertEqual(rc, 0, out)
+
+    def test_duplicate_display_name_reports_candidates(self):
+        path = self.tdir / "ReportServiceTest.java"
+        path.write_text(JAVA.replace("void unrelated()", '@DisplayName("пустой период")\n    void unrelated()'),
+                        encoding="utf-8")
+        cmd = self._runner([("com.x.ReportServiceTest", "shouldBuildReport()", "green"),
+                            ("com.x.ReportServiceTest", "пустой период", "green")])
+        rc, out = self._main("--task", "T1", "--expect", "green", "--test-cmd", cmd)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("неоднозначный @DisplayName: shouldRejectEmptyPeriod, unrelated", out)
+
     def test_failed_criterion_test_fails_gate(self):
         """Сьюта «в целом» могла быть зелёной раньше — здесь падение теста критерия = FAIL."""
         cmd = self._runner([("com.x.ReportServiceTest", "shouldBuildReport()", "green"),

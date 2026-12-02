@@ -231,6 +231,8 @@ def _phase_artifact(step_id: str, norm: str) -> str | None:
     elif step_id.startswith("04-test"):
         if "src/test/" in norm:
             return "запись тестов в src/test/"
+        if "src/main/java/" in norm:
+            return "запись Java-сигнатуры в фазе RED"
     elif step_id.startswith("04-build"):
         if "src/main/" in norm or norm.endswith(".java"):
             return "запись кода в src/main/ (*.java)"
