@@ -658,6 +658,26 @@ def main() -> int:
             files[p] = ""
 
     verdict = analyze(files, package_root)
+    inherited = []
+    for violation in verdict["violations"]:
+        if violation["rule"] != "layer-dependency":
+            continue
+        path = Path(violation["file"])
+        if path.is_absolute():
+            try:
+                path = path.relative_to(root)
+            except ValueError:
+                continue
+        baseline = _git_show(root, args.base, path.as_posix())
+        if violation in analyze_file(violation["file"], baseline, package_root):
+            inherited.append(violation)
+    if inherited:
+        verdict["inherited"] = inherited
+        verdict["violations"] = [v for v in verdict["violations"] if v not in inherited]
+        for v in inherited:
+            verdict["counts"][v["severity"]] -= 1
+        verdict["status"] = "fail" if verdict["counts"]["error"] else "pass"
+
 
     # Гейт межмодульных зависимостей (по git diff build-файлов) — независим от --changed/слоёв.
     # Phase 0 v2 refactor: load_project_config — двойной рид policy.json → pipeline.json.
@@ -698,6 +718,8 @@ def main() -> int:
         for x in verdict["violations"]:
             flag = "✗" if x["severity"] == "error" else "⚠"
             print(f"  {flag} [{x['rule']}] {x['file']}: {x['detail']}")
+        for x in inherited:
+            print(f"  · [{x['rule']}] {x['file']}: {x['detail']} (уже в {args.base})")
     return 2 if failed else 0
 
 

@@ -80,7 +80,8 @@ pre-existing и НЕ будет считаться твоей виной (но �
 > выполнился ≥1 тест и ВСЕ выполненные упали. Exit-кода раннера НЕдостаточно: один красный
 > тест валит весь прогон, и N зелёных новых тестов (вакуумных — проходят без реализации)
 > сходили бы за RED. Все тесты проходят — это GREEN; есть зелёные в прогоне — FAIL
-> (перепиши их падающими). Скоупь прогон на тест-классы задачи через `--test-filter`.
+> (перепиши их падающими). Укажи задачу через `--task`. `--test-filter` доступен
+> для точечной диагностики.
 
 Контракт `4.1` первым делом читает скилл `test-writer` (персона тестописателя: правила RED/GREEN
 + конвенции тестовой базы проекта, кэшируемые при первом запуске в
@@ -95,7 +96,9 @@ agent(
 )
 ```
 
-**После возврата субагента**, до стабов — выполни red-judge:
+**После возврата тестописателя** проверь наличие тестируемого типа. Если Java-класс ещё
+не создан, перед red-judge вызови контракт `get_prompt.py 4.2` для записи сигнатуры. Для
+существующего типа сразу запускай red-judge.
 ```
 agent(subagent_type="general-purpose", description="red-judge for <taskId>",
       prompt="<вывод `get_prompt.py 7.2` (red-judge)>")
@@ -105,7 +108,7 @@ red-judge — гибрид: детерминированный пол (прог�
 JSON субагента в файл и ингестни** — ингест сам пересчитывает пол и AND-ит с вердиктом:
 ```bash
 # verdict.json — JSON, который вернул субагент red-judge ({"passed":..., "blocking_issues":[...]})
-python3 <project>/.gigacode/skills/feature-pipeline/scripts/run_judge.py red <slug> --from-output verdict.json
+python3 <project>/.gigacode/skills/feature-pipeline/scripts/run_judge.py red <slug> --step-id 04-test-<taskId> --from-output verdict.json
 ```
 > Отдельный `--recheck` здесь НЕ нужен: ингест уже прогнал детерминированный слой, а он
 > запускает тестовый сьют — второй прогон стоит времени и ничего не добавляет. Ре-итерация
@@ -117,10 +120,10 @@ python3 <project>/.gigacode/skills/feature-pipeline/scripts/run_judge.py red <sl
 ```bash
 python3 <project>/.gigacode/skills/pipeline-state/scripts/record_gate.py \
     --project <project> --skill feature-pipeline --feature <slug> --step-id 04-test-<taskId> \
-    --cmd "python3 <project>/.gigacode/skills/feature-pipeline/scripts/check_tests_red.py <папка>/task-plan.json --root <project> --task <taskId> --test-filter '<имя нового тест-класса задачи>'"
+    --cmd "python3 <project>/.gigacode/skills/feature-pipeline/scripts/check_tests_red.py <папка>/task-plan.json --root <project> --task <taskId>"
 ```
-`--test-filter` ОБЯЗАТЕЛЕН: без него прогоняется весь сьют, зелёные СТАРЫЕ тесты провалят
-по-тестовый RED-гейт. Фильтр — glob по новым тест-классам задачи (напр. `OrderExportServiceTest`).
+В Gradle классы и модули по умолчанию выбираются по критериям `--task`. При передаче
+своей команды тестов настрой её фильтр на эти классы.
 ```bash
 python3 <project>/.gigacode/skills/pipeline-state/scripts/update.py \
     --skill feature-pipeline --feature <slug> --step-id 04-test-<taskId> --status completed
@@ -128,14 +131,11 @@ python3 <project>/.gigacode/skills/pipeline-state/scripts/update.py \
 
 ### 7.2 Per-task: стабы сигнатур (оркестратор)
 
-После прохождения red-judge — запусти субагента для создания стабов. Контракт: `get_prompt.py 4.2`:
-```
-agent(
-  subagent_type="general-purpose",
-  description="Stubs for <taskId> in <slug>",
-  prompt="<вывод `get_prompt.py 4.2`; подставь: taskId, slug>"
-)
-```
+Сигнатуру нового класса создай перед исполняемым RED. Тестописатель сначала возвращает
+`step_id` и `test_files`. Для нового файла, перечисленного в `artifacts` этой задачи,
+субагент записывает через Write пакет и public class с минимальными сигнатурами. Тела
+методов содержат только `throw new java.lang.UnsupportedOperationException();`.
+После RED реализация заменяет сигнатуру в том же файле. Тесты сохраняют прямые вызовы.
 
 ### 7.3 Per-task: GREEN — реализация (субагент java-spring-dev)
 

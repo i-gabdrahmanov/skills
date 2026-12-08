@@ -36,6 +36,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import fnmatch
+import shlex
 import re
 import sys
 from datetime import datetime, timezone
@@ -64,6 +66,7 @@ BRD_OVERRIDE: Path | None = None  # явный путь к brd.md (--brd) для
 REUSE_SCAN_OVERRIDE: Path | None = None  # явный путь к scan/reuse.json (--reuse-scan)
 DIFF_BASE: str = "HEAD"  # база git diff для фазы reuse (--diff-base)
 JUDGE_STEP_ID: str | None = None
+REFRESH_COVERAGE = False
 
 # Слои, непокрываемые юнит-тестами при test_layer=service-unit (data-holders / framework-generated):
 # repository (Spring Data — тело генерит фреймворк), entity (data-класс), dto, config. Coverage-гейт
@@ -160,7 +163,7 @@ def _save_verdict(slug: str, judge_name: str, verdict: dict, layer: str = "final
     payload = {k: v for k, v in verdict.items() if k != "judge"}
     if judge_name == "design-judge":
         payload["step_id"] = "02-design"
-    elif judge_name in FE.TASK_JUDGES and JUDGE_STEP_ID:
+    elif judge_name in FE.SCOPED_JUDGES and JUDGE_STEP_ID:
         payload["step_id"] = JUDGE_STEP_ID
     FE.append_event(PROJECT_ROOT, SKILL_NAME, slug, "judge",
                     judge=judge_name, layer=layer, **payload)
@@ -196,6 +199,7 @@ def _save_errors(slug: str, judge_name: str, new_errors: list) -> Path:
     store["iterations"].append({
         "iteration": iteration_num,
         "judge": judge_name,
+        "step_id": JUDGE_STEP_ID,
         "evaluated_at": datetime.now(timezone.utc).isoformat(),
         "errors": new_errors,
     })
@@ -239,7 +243,8 @@ def _load_project_config(project_root: Path) -> dict:
 def _judge_iteration_count(slug: str, judge_name: str) -> int:
     """Сколько раз ЭТОТ судья уже падал (по errors.json) — для лимита ре-итераций."""
     store = _load_json(_find_errors_store(slug)) or {}
-    return sum(1 for it in store.get("iterations", []) if it.get("judge") == judge_name)
+    return sum(1 for it in store.get("iterations", []) if it.get("judge") == judge_name
+               and (judge_name != "red-judge" or it.get("step_id") == JUDGE_STEP_ID))
 
 
 def _maybe_escalate(slug: str, judge_name: str, project_root: Path) -> bool:
@@ -330,9 +335,9 @@ def _merge_saved_llm(judge_name: str, slug: str, det: dict) -> dict:
     собственный итог — детерминированный FAIL AND-ился сам с собой и не снимался уже никогда.
     """
     llm = FE.judge(PROJECT_ROOT, SKILL_NAME, slug, judge_name, layer="llm",
-                   step_id=JUDGE_STEP_ID if judge_name in FE.TASK_JUDGES else None)
+                   step_id=JUDGE_STEP_ID if judge_name in FE.SCOPED_JUDGES else None)
     if not llm:
-        if judge_name in FE.TASK_JUDGES and JUDGE_STEP_ID:
+        if judge_name in FE.SCOPED_JUDGES and JUDGE_STEP_ID:
             detail = f"Нет вердикта субагента {judge_name} для {JUDGE_STEP_ID}"
             return _make_verdict(
                 judge_name, slug, False,
@@ -552,6 +557,30 @@ def check_eval(slug: str, feature_dir: Path | None) -> dict:
         e.get("threshold", 0) for e in evals
         if e["type"] == "coverage" and e.get("threshold") is not None
     ]
+    policy_quality = (_load_project_config(PROJECT_ROOT) or {}).get("quality") or {}
+    policy_threshold, policy_excludes = _coverage_settings(policy_quality)
+    for entry in evals:
+        if entry.get("type") != "coverage":
+            continue
+        command = entry.get("command") or ""
+        try:
+            tokens = shlex.split(command)
+        except ValueError:
+            tokens = []
+        excludes = [tokens[i + 1] for i, token in enumerate(tokens[:-1]) if token == "--exclude"]
+        excludes += [token.split("=", 1)[1] for token in tokens if token.startswith("--exclude=")]
+        cli_threshold = next((token.split("=", 1)[1] for token in tokens
+                              if token.startswith("--threshold=")), entry.get("threshold"))
+        cli_threshold = next((tokens[i + 1] for i, token in enumerate(tokens[:-1])
+                              if token == "--threshold"), cli_threshold)
+        try:
+            same_threshold = float(cli_threshold) == policy_threshold
+        except (ValueError, TypeError):
+            same_threshold = False
+        if not same_threshold or set(excludes) != set(policy_excludes):
+            warnings.append(f"{entry.get('id')}: coverage eval использует порог {cli_threshold} "
+                            f"и исключения {excludes}; итоговый судья использует порог "
+                            f"{policy_threshold} и исключения {policy_excludes} из политики прогона.")
     low_thresholds = [t for t in cov_thresholds if t < 0.5]
     if low_thresholds:
         warnings.append(f"Низкие пороги coverage: {low_thresholds} (минимальный: {min(low_thresholds)})")
@@ -669,61 +698,76 @@ def _class_glob_from_path(path: str) -> str:
     return f"*{base}"
 
 
-def _feature_test_classes(feature_dir: Path | None, slug: str) -> dict:
-    """Тест-классы ИМЕННО этой фичи, сгруппированные по модулю.
+def _red_test_files(feature_dir: Path | None, slug: str, step_id: str | None) -> dict[str, list]:
+    """Тест-файлы из плана и отчёта тестописателя для выбранного шага."""
+    files = {}
+    task_id = step_id.removeprefix("04-test-") if step_id else None
+    tp = (_load_json(feature_dir / "task-plan.json") or {}) if feature_dir else {}
 
-    Возвращает {canonical-module-key|None: sorted ['*ClassA', ...]}.
-    Источники: task-plan tasks[].artifacts (src/test *.java) + output шагов 04-test-*
-    (поле test_files тестописателя). Нужно, чтобы red-judge гонял только тесты фичи,
-    а не все тесты модуля (иначе чужой упавший тест роняет судью всей фичи).
-    """
-    result: dict = {}
+    def add(artifacts, modules):
+        for artifact in artifacts:
+            if not isinstance(artifact, str):
+                continue
+            path = artifact.replace("\\", "/")
+            if "src/test/" in path and path.endswith(".java"):
+                files.setdefault(path, modules)
 
-    def add(modkey, glob):
-        result.setdefault(modkey, set()).add(glob)
-
-    def ingest_artifact(art, modkeys):
-        if not isinstance(art, str):
-            return
-        norm = art.replace("\\", "/")
-        if "src/test" not in norm or not norm.endswith(".java"):
-            return
-        glob = _class_glob_from_path(norm)
-        keys = modkeys if modkeys else [_module_from_test_path(norm)]
-        for k in keys:
-            add(k, glob)
-
-    # 1. task-plan artifacts
-    if feature_dir:
-        tp_path = feature_dir / "task-plan.json"
-        if tp_path.exists():
-            try:
-                tp = json.loads(tp_path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
-                tp = {}
-            for task in tp.get("tasks", []):
-                modkeys = []
-                mods = task.get("modules")
-                if isinstance(mods, list):
-                    modkeys = [_canon_module(m) for m in mods if m]
-                elif isinstance(task.get("module"), str) and task["module"]:
-                    modkeys = [_canon_module(task["module"])]
-                for art in task.get("artifacts", []):
-                    ingest_artifact(art, modkeys)
-
-    # 2. output шагов 04-test-* (test_files от тестописателя) — best-effort
+    for task in tp.get("tasks", []):
+        if task_id and task.get("id") != task_id:
+            continue
+        mods = task.get("modules")
+        if not isinstance(mods, list):
+            mods = [task.get("module")]
+        add(task.get("artifacts", []), [_canon_module(m) for m in mods if m])
     if PROJECT_ROOT:
-        stmts = PROJECT_ROOT / "ground" / "statements" / SKILL_NAME / slug
-        if stmts.is_dir():
-            for outp in stmts.glob("04-test-*.json"):
-                try:
-                    data = json.loads(outp.read_text(encoding="utf-8"))
-                except (json.JSONDecodeError, OSError):
-                    continue
-                for tf in data.get("test_files", []):
-                    ingest_artifact(tf, [])
+        if step_id:
+            origin = FE.origin(PROJECT_ROOT, SKILL_NAME, slug, step_id) or {}
+            add(origin.get("test_files") or [], [])
+        state = FE.state_dir(PROJECT_ROOT, SKILL_NAME, slug)
+        for output in (state.glob(f"{step_id}.json") if step_id else state.glob("04-test-*.json")):
+            data = _load_json(output) or {}
+            add(data.get("test_files") or [], [])
+    return files
 
-    return {k: sorted(v) for k, v in result.items()}
+
+def _feature_test_classes(feature_dir: Path | None, slug: str, step_id: str | None = None) -> dict:
+    groups: dict = {}
+    for path, modules in _red_test_files(feature_dir, slug, step_id).items():
+        if step_id:
+            if Path(path).is_absolute() or ".." in Path(path).parts:
+                continue
+            directory, _, source = path.partition("src/test/")
+            if not source.startswith("java/"):
+                continue
+            directory = directory.strip("/")
+            keys = [":" + directory.replace("/", ":") if directory else None]
+            local = PROJECT_ROOT / path
+            try:
+                content = local.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            package = re.search(r"^\s*package\s+([\w.]+)\s*;", content, re.M)
+            selector = f"{package.group(1)}.{local.stem}" if package else local.stem
+        else:
+            keys = modules or [_module_from_test_path(path)]
+            selector = _class_glob_from_path(path)
+        for key in keys:
+            groups.setdefault(key, set()).add(selector)
+    return {key: sorted(selectors) for key, selectors in groups.items()}
+
+
+def _scoped_red_failures(root: Path, label: str, groups: dict, started: float) -> bool:
+    junit_scripts = Path(__file__).resolve().parents[2] / "pipeline-state" / "scripts"
+    if str(junit_scripts) not in sys.path:
+        sys.path.insert(0, str(junit_scripts))
+    import junit_report
+    keys = list(groups) if label == "maven" else [None if label == "root" else label]
+    for key in keys:
+        module_dir = root / (key or "").lstrip(":").replace(":", "/")
+        report = junit_report.summarize(root, since=started - 1, roots=[module_dir])
+        if any(state == "failed" and cls in groups[key] for cls, _, state in report["cases"]):
+            return True
+    return False
 
 
 def check_red(slug: str, feature_dir: Path | None) -> dict:
@@ -737,7 +781,7 @@ def check_red(slug: str, feature_dir: Path | None) -> dict:
     # а не все тесты модуля — иначе чужой упавший тест роняет судью всей фичи
     # (DEBAG-ORDERS P1/P2: KafkaSendEventListenerTest валил фичу). Ключ — канонический
     # модуль ('service-taskservice') или None (корень одномодульного проекта).
-    feat_classes = _feature_test_classes(feature_dir, slug)
+    feat_classes = _feature_test_classes(feature_dir, slug, JUDGE_STEP_ID)
 
     # Читаем test_layer + build-систему из policy.json (legacy: pipeline.json), default=service-unit/gradle.
     test_layer = "service-unit"
@@ -755,7 +799,7 @@ def check_red(slug: str, feature_dir: Path | None) -> dict:
     # Phase 0 v2 refactor: load_project_config — двойной рид policy.json → pipeline.json.
     _cfg = _load_project_config(project_root) or {}
     _tp = _load_json(feature_dir / "task-plan.json") if feature_dir else None
-    if _tp:
+    if _tp and not JUDGE_STEP_ID:
         _relevant = [t for t in _tp.get("tasks", [])
                      if _pp.task_touches_code(t) and not _pp.task_is_test_exempt(t, _cfg)]
         if not _relevant:
@@ -775,7 +819,8 @@ def check_red(slug: str, feature_dir: Path | None) -> dict:
     # Детерминированный флор: запрещённые аннотации в тест-файлах.
     # Блокирует ДО запуска gradle — быстрее и точнее.
     ann_checks, ann_blocking, ann_warnings = _check_forbidden_test_annotations(
-        feature_dir, test_layer
+        feature_dir, test_layer,
+        test_paths=_red_test_files(feature_dir, slug, JUDGE_STEP_ID) if JUDGE_STEP_ID else None,
     )
     checks.extend(ann_checks)
     blocking_issues.extend(ann_blocking)
@@ -791,7 +836,8 @@ def check_red(slug: str, feature_dir: Path | None) -> dict:
     # `test:exempt`), поэтому пустой scope — это дефект плана, а не легальный случай.
     # Deny-first: не смог проверить — не пропускай (найдено e2e-прогоном full-ветки).
     if not feat_classes:
-        detail = ("не удалось определить тест-классы фичи: в task-plan.json у задач нет "
+        subject = JUDGE_STEP_ID or "фичи"
+        detail = (f"не удалось определить тест-классы {subject}: в task-plan.json у задач нет "
                   "файлов из src/test/**.java в `artifacts`, и шаги 04-test-* не отдали "
                   "`test_files`. Без scope судья либо проверит ЧУЖИЕ тесты, либо не проверит "
                   "ничего — оба варианта делают вердикт бессмысленным. Впиши тест-файлы "
@@ -818,13 +864,14 @@ def check_red(slug: str, feature_dir: Path | None) -> dict:
                 "-Dsurefire.failIfNoSpecifiedTests=false",
             ]))
     else:
+        gradlew = "gradlew.bat" if sys.platform == "win32" else "./gradlew"
         for module in feat_classes:
             test_flags = []
             for glob in feat_classes[module]:
                 test_flags += ["--tests", glob]
             if module is None:
                 # Одномодульный проект — тесты в корне (без :module: префикса).
-                jobs.append(("root", ["./gradlew", "test", *test_flags, "--no-daemon"]))
+                jobs.append(("root", [gradlew, "test", *test_flags, "--no-daemon"]))
             else:
                 # Нормализация имени модуля: 'service-taskservice' → ':service:taskservice'.
                 gradle_path = module
@@ -838,11 +885,18 @@ def check_red(slug: str, feature_dir: Path | None) -> dict:
                         gradle_path = f":{parts[0]}:{parts[1]}"
                     else:
                         gradle_path = f":{gradle_path}"
-                jobs.append((module, ["./gradlew", f"{gradle_path}:test", *test_flags, "--no-daemon"]))
+                jobs.append((module, [gradlew, f"{gradle_path}:test", *test_flags, "--no-daemon"]))
 
     runner_name = "mvn" if build_system == "maven" else "gradlew"
     for label, cmd in jobs:
         try:
+            if JUDGE_STEP_ID:
+                from time import time
+                if build_system == "gradle":
+                    task = cmd[1]
+                    cmd.insert(1, task[:-4] + "cleanTest")
+                print(f"RED {JUDGE_STEP_ID}: {shlex.join(cmd)}", file=sys.stderr)
+                started = time()
             r = subprocess.run(
                 cmd, cwd=str(project_root),
                 capture_output=True, text=True, timeout=300,
@@ -868,6 +922,15 @@ def check_red(slug: str, feature_dir: Path | None) -> dict:
                           "ещё не реализованном поведении")
                 blocking_issues.append(f"RED-judge {label}: {detail}")
                 all_passed = False
+            elif JUDGE_STEP_ID and not _scoped_red_failures(
+                    project_root, label, feat_classes, started):
+                passed = False
+                detail = "команда завершилась с ошибкой, но свежего JUnit XML с падением теста задачи нет"
+                tail = (r.stderr or r.stdout or "").strip()[-1000:]
+                if tail:
+                    detail += f" (exit {r.returncode}): {tail}"
+                blocking_issues.append(f"RED-judge {label}: {detail}")
+                all_passed = False
             else:
                 passed = True
                 detail = f"тесты фичи красные (exit {r.returncode}) — корректное RED-состояние"
@@ -891,7 +954,7 @@ def check_red(slug: str, feature_dir: Path | None) -> dict:
             })
             blocking_issues.append(f"RED-judge {label}: timeout")
             all_passed = False
-        except FileNotFoundError:
+        except OSError:
             checks.append({
                 "name": f"test:{label}",
                 "status": "FAIL",
@@ -910,24 +973,38 @@ def check_red(slug: str, feature_dir: Path | None) -> dict:
     return _merge_saved_llm("red-judge", slug, det)
 
 
-def _changed_src_files(base: str = "HEAD", main_only: bool = True) -> list:
-    """Изменённые *.java файлы (vs base). main_only — только src/main."""
+def _git_sources(*args: str) -> str:
     import subprocess
     try:
-        r = subprocess.run(["git", "diff", "--name-only", base, "--", "*.java"],
-                           cwd=str(PROJECT_ROOT), capture_output=True, text=True, timeout=30)
-    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
-        return []
-    if r.returncode != 0:
-        return []
-    files = []
-    for f in r.stdout.splitlines():
-        if main_only and "src/main" not in f:
-            continue
-        p = PROJECT_ROOT / f
-        if p.exists():
-            files.append(p)
-    return files
+        result = subprocess.run(["git", *args], cwd=PROJECT_ROOT, capture_output=True,
+                                text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"Git: {exc}") from exc
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or f"git exit {result.returncode}")
+    return result.stdout
+
+
+def _source_diff_base(base: str) -> str:
+    try:
+        return _git_sources("rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}").strip()
+    except RuntimeError as exc:
+        raise RuntimeError(f"базовая ревизия {base!r}: {exc}") from exc
+
+
+def _untracked_java() -> set[str]:
+    return set(_git_sources("ls-files", "-z", "--others", "--exclude-standard",
+                            "--", "*.java").split("\0")) - {""}
+
+
+def _changed_src_files(base: str = "HEAD", main_only: bool = True) -> list:
+    """Изменённые и новые Java-файлы рабочей копии."""
+    revision = _source_diff_base(base)
+    names = set(_git_sources("diff", "--relative", "--name-only", "-z",
+                             revision, "--", "*.java").split("\0"))
+    names = (names - {""}) | _untracked_java()
+    return [PROJECT_ROOT / name for name in sorted(names)
+            if (not main_only or "src/main/" in name) and (PROJECT_ROOT / name).is_file()]
 
 
 _STUB_RE = re.compile(r"UnsupportedOperationException|not\s+implemented", re.IGNORECASE)
@@ -969,6 +1046,8 @@ def _find_test_class_file(project_root: Path, simple_name: str) -> "Path | None"
 def _check_forbidden_test_annotations(
     feature_dir: Path | None,
     test_layer: str,
+    *,
+    test_paths=None,
 ) -> tuple:
     """Детерминированный флор red-judge: запрещённые аннотации в тест-файлах.
 
@@ -977,27 +1056,14 @@ def _check_forbidden_test_annotations(
     При других значениях → warning (в проекте может быть настроен контекст).
     """
     checks, blocking, warnings = [], [], []
-    if not feature_dir:
-        return checks, blocking, warnings
-
-    taskplan_path = feature_dir / "task-plan.json"
-    if not taskplan_path.exists():
-        return checks, blocking, warnings
-
-    try:
-        tp = json.loads(taskplan_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return checks, blocking, warnings
-
-    # Собираем пути тест-файлов из artifacts
-    test_artifacts: list[Path] = []
     project_root = PROJECT_ROOT or skill_paths.find_project_root()
-    for task in tp.get("tasks", []):
-        for artifact in task.get("artifacts", []):
-            if "src/test" in artifact and artifact.endswith(".java"):
-                p = project_root / artifact
-                if p.exists():
-                    test_artifacts.append(p)
+    if test_paths is None:
+        tp = (_load_json(feature_dir / "task-plan.json") or {}) if feature_dir else {}
+        test_paths = [artifact for task in tp.get("tasks", [])
+                      for artifact in task.get("artifacts", [])
+                      if "src/test/" in artifact and artifact.endswith(".java")]
+    test_artifacts = [project_root / path for path in test_paths
+                      if not Path(path).is_absolute() and ".." not in Path(path).parts]
 
     if not test_artifacts:
         return checks, blocking, warnings
@@ -1076,12 +1142,21 @@ def _check_forbidden_test_annotations(
 def _build_floor() -> tuple:
     """Детерминированный пол build-judge: ловит stubs даже без/при битом LLM-вердикте."""
     checks, blocking, warnings = [], [], []
-    files = _changed_src_files()
+    try:
+        files = _changed_src_files(DIFF_BASE)
+    except RuntimeError as exc:
+        detail = f"Не удалось получить production-изменения: {exc}"
+        return [{"name": "Git production diff", "status": "FAIL",
+                 "detail": detail, "severity": "error"}], [detail], []
     stubs, todos = [], []
     for p in files:
         try:
             txt = p.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        except OSError as exc:
+            detail = f"Не удалось прочитать {p}: {exc}"
+            blocking.append(detail)
+            checks.append({"name": "Чтение production-файла", "status": "FAIL",
+                           "detail": detail, "severity": "error"})
             continue
         for ln in txt.splitlines():
             if _STUB_RE.search(ln):
@@ -1792,6 +1867,49 @@ def _tautology_floor(project_root: Path, quality_cfg: dict) -> tuple:
             [f"тавтологичные/пустые тесты: {detail}"], [])
 
 
+def _coverage_settings(quality: dict) -> tuple[float, list]:
+    try:
+        threshold = float(quality.get("coverage_threshold", 0.80))
+    except (ValueError, TypeError):
+        threshold = 0.80
+    excludes = quality.get("coverage_exclude_globs")
+    if excludes is None:
+        layer = quality.get("test_layer", "service-unit")
+        excludes = DEFAULT_SERVICE_UNIT_COVERAGE_EXCLUDES if layer == "service-unit" else []
+    return threshold, excludes
+
+
+def _refresh_gradle_coverage(root: Path, excludes: list) -> list[Path]:
+    """Запускает полный test каждого модуля и возвращает отчёты именно этого запуска."""
+    import subprocess
+    from time import time
+    modules = set()
+    for path in _changed_src_files(DIFF_BASE):
+        relative = path.relative_to(root).as_posix()
+        if not any(fnmatch.fnmatch(relative, glob) for glob in excludes):
+            modules.add(relative.partition("src/main/")[0].strip("/"))
+    reports = []
+    for module in sorted(modules):
+        project = ":" + module.replace("/", ":") if module else ""
+        gradlew = "gradlew.bat" if sys.platform == "win32" else "./gradlew"
+        cmd = [gradlew, *(f"{project}:{task}" for task in ("cleanTest", "cleanJacocoTestReport", "test", "jacocoTestReport")),
+               "--no-daemon"]
+        report = root / module / "build/reports/jacoco/test/jacocoTestReport.xml"
+        started = time()
+        print(f"Coverage: {shlex.join(cmd)}", file=sys.stderr)
+        try:
+            run = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=600)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError(f"{module or 'root'}: {exc}") from exc
+        if run.returncode:
+            raise RuntimeError(f"{module or 'root'}: Gradle exit {run.returncode}: "
+                               f"{(run.stderr or run.stdout)[-500:].strip()}")
+        if not report.is_file() or report.stat().st_mtime < started - 1:
+            raise RuntimeError(f"{module or 'root'}: прогон не создал свежий JaCoCo XML: {report}")
+        reports.append(report)
+    return reports
+
+
 def check_coverage(slug: str, feature_dir: Path | None) -> dict:
     """Запускает check_coverage.py (JaCoCo gate) и собирает вердикт coverage-judge.
 
@@ -1807,21 +1925,9 @@ def check_coverage(slug: str, feature_dir: Path | None) -> dict:
         if check_cov_script and check_cov_script.is_relative_to(project_root) \
         else str(check_cov_script)
 
-    # Порог из policy.json/pipeline.json quality.coverage_threshold (fallback 0.80)
-    threshold = 0.80
     pipeline_cfg = _load_project_config(project_root) or {}
-    quality_cfg = pipeline_cfg.get("quality", {}) if isinstance(pipeline_cfg, dict) else {}
-    try:
-        threshold = float(quality_cfg.get("coverage_threshold", threshold))
-    except (TypeError, ValueError):
-        pass
-
-    # Исключения покрытия: явный список из pipeline.json, иначе дефолт для service-unit
-    # (репозитории/энтити/dto/config не покрываемы юнит-тестом — см. DEFAULT_..._EXCLUDES).
-    test_layer = quality_cfg.get("test_layer", "service-unit")
-    cov_excludes = quality_cfg.get("coverage_exclude_globs")
-    if cov_excludes is None:
-        cov_excludes = DEFAULT_SERVICE_UNIT_COVERAGE_EXCLUDES if test_layer == "service-unit" else []
+    quality_cfg = pipeline_cfg.get("quality") or {}
+    threshold, cov_excludes = _coverage_settings(quality_cfg)
 
     if not check_cov_script.exists():
         return _make_verdict(
@@ -1834,7 +1940,16 @@ def check_coverage(slug: str, feature_dir: Path | None) -> dict:
 
     import subprocess
     cmd = [sys.executable, str(check_cov_script), "--root", str(project_root),
-           "--threshold", str(threshold), "--strict", "--json"]
+           "--base", DIFF_BASE, "--threshold", str(threshold), "--strict", "--json"]
+    if REFRESH_COVERAGE and (pipeline_cfg.get("project") or {}).get("build_system") != "maven":
+        try:
+            for report in _refresh_gradle_coverage(project_root, cov_excludes):
+                cmd += ["--report", str(report)]
+        except (RuntimeError, OSError) as exc:
+            detail = f"Не удалось сформировать полный JaCoCo-отчёт: {exc}"
+            return _make_verdict("coverage-judge", slug, False,
+                                 [{"name": "JaCoCo module suite", "status": "FAIL",
+                                   "detail": detail, "severity": "error"}], [detail], [], detail)
     for g in cov_excludes:
         cmd += ["--exclude", g]
     try:
@@ -1850,14 +1965,18 @@ def check_coverage(slug: str, feature_dir: Path | None) -> dict:
 
     # check_coverage.py (--strict): exit 0 = pass, 2 = LOW/MISSING/JaCoCo-отчёт не найден
     cov_passed = r.returncode == 0
-    detail = (r.stdout.strip() or r.stderr.strip() or f"exit {r.returncode}")[:300]
-    checks = [{
-        "name": "check_coverage",
-        "status": "PASS" if cov_passed else "FAIL",
-        "detail": detail,
-        "severity": "error",
-    }]
-    cov_block = [] if cov_passed else [f"Покрытие ниже порога {threshold}: {detail}"]
+    try:
+        report = json.loads(r.stdout)
+    except ValueError:
+        report = {"reason": (r.stderr or r.stdout).strip()[:300]}
+    issues = [f"{item['path']}: {item['status']} ({item['coverage']})"
+              for item in report.get("files", []) if item["status"] in ("LOW", "MISSING")]
+    detail = (f"порог={threshold}, исключения={cov_excludes}, "
+              f"отчёты={report.get('reports', [])}")
+    checks = [{"name": "check_coverage", "status": "PASS" if cov_passed else "FAIL",
+               "detail": detail, "severity": "error"}]
+    cov_block = [] if cov_passed else [
+        *issues, f"{report.get('reason') or 'check_coverage exit ' + str(r.returncode)}. {detail}"]
 
     # Floor «GREEN любой ценой»: ловит ослабление СУЩЕСТВУЮЩИХ тестов (фаза Verify — типичное
     # место, где модель гнёт тест/прод-код под зелёное). Блокирует, даже если покрытие прошло.
@@ -2094,23 +2213,21 @@ REUSE_PATTERNS = [
 
 def _git_diff_added(base: str) -> list:
     """Список (file, added_line) добавленных строк по `git diff <base>` для *.java."""
-    import subprocess
-    try:
-        r = subprocess.run(
-            ["git", "diff", "--unified=0", base, "--", "*.java"],
-            cwd=str(PROJECT_ROOT), capture_output=True, text=True, timeout=60,
-        )
-    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
-        return []
-    if r.returncode != 0:
-        return []
+    diff = _git_sources("-c", "core.quotePath=false", "diff", "--no-ext-diff",
+                        "--relative", "--unified=0", _source_diff_base(base), "--", "*.java")
     out = []
     cur = None
-    for line in r.stdout.splitlines():
+    for line in diff.splitlines():
         if line.startswith("+++ b/"):
-            cur = line[6:]
+            cur = line[6:].rstrip("\t")
         elif line.startswith("+") and not line.startswith("+++"):
             out.append((cur or "?", line[1:]))
+    for name in sorted(_untracked_java()):
+        try:
+            lines = (PROJECT_ROOT / name).read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError as exc:
+            raise RuntimeError(f"{name}: {exc}") from exc
+        out.extend((name, line) for line in lines)
     return out
 
 
@@ -2145,7 +2262,13 @@ def check_reuse(slug: str, feature_dir: Path | None) -> dict:
     reuse-judge через --from-output. Здесь — дешёвый regex по git diff, работает и standalone
     (minor-defect-fix) через --diff-base.
     """
-    added = [(f, t) for (f, t) in _git_diff_added(DIFF_BASE) if "src/main" in (f or "")]
+    try:
+        added = [(f, t) for f, t in _git_diff_added(DIFF_BASE) if "src/main/" in f]
+    except RuntimeError as exc:
+        detail = f"Не удалось получить production-изменения: {exc}"
+        return _make_verdict("reuse-judge", slug, False,
+                             [{"name": "Git production diff", "status": "FAIL",
+                               "detail": detail, "severity": "error"}], [detail], [], detail)
     checks: list = []
     blocking_issues: list = []
     warnings: list = []
@@ -2331,7 +2454,8 @@ def main():
                         help="Корень проекта (по умолчанию cwd)")
     parser.add_argument("--skill", default=None,
                         help="Имя скилла для резолвинга ground/statements/<skill>/")
-    parser.add_argument("--step-id", help="Шаг 04-build-<taskId> для build/reuse")
+    parser.add_argument("--refresh-coverage", action="store_true", help="Полный прогон Gradle-модулей перед coverage")
+    parser.add_argument("--step-id", help="Шаг 04-test-<taskId> для red или 04-build-<taskId> для build/reuse")
     parser.add_argument("--feature-docs", default=None,
                         help="Путь к docs/feature-pipeline (по умолчанию <project-root>/docs/feature-pipeline)")
     parser.add_argument("--brd", default=None,
@@ -2358,27 +2482,31 @@ def main():
     args.skill = _resolve_skill_ns(project_root, args.skill)
     _set_paths(project_root, skill=args.skill)
 
-    global JUDGE_STEP_ID
+    global JUDGE_STEP_ID, REFRESH_COVERAGE
+    REFRESH_COVERAGE = args.refresh_coverage
+    if REFRESH_COVERAGE and args.phase != "coverage":
+        parser.error("--refresh-coverage поддерживается для coverage")
     JUDGE_STEP_ID = None
-    if f"{args.phase}-judge" in FE.TASK_JUDGES:
+    if f"{args.phase}-judge" in FE.SCOPED_JUDGES:
         manifest_path = FE.state_dir(project_root, args.skill, args.slug) / "manifest.json"
         if manifest_path.exists():
             manifest = _load_json(manifest_path)
             if manifest is None:
                 parser.error(f"Не читается {manifest_path}")
+            prefix = "04-test-" if args.phase == "red" else "04-build-"
             candidates = [s["id"] for s in manifest.get("steps", [])
-                          if _pp.build_task_id(s.get("id"))]
+                          if str(s.get("id", "")).startswith(prefix)]
             if not args.step_id and len(candidates) == 1:
                 args.step_id = candidates[0]
             if candidates and args.step_id not in candidates:
-                parser.error(f"Укажите --step-id одного из шагов сборки: {', '.join(candidates)}")
+                parser.error(f"Укажите --step-id одного из шагов: {', '.join(candidates)}")
             if args.step_id and args.step_id not in candidates:
                 parser.error(f"Шаг {args.step_id} не найден в манифесте")
             JUDGE_STEP_ID = args.step_id
         elif args.step_id:
             parser.error("--step-id требует манифест фичи")
     elif args.step_id:
-        parser.error("--step-id поддерживается для build и reuse")
+        parser.error("--step-id поддерживается для red, build и reuse")
 
     # docs-пути уже резолвлены в _set_paths по docs-конфигу; CLI-флаги переопределяют точечно
     if args.feature_docs:
@@ -2461,6 +2589,9 @@ def main():
         print(f"  Verdict saved: {out_path}")
         for issue in verdict.get("blocking_issues", []):
             print(f"  BLOCKING: {issue}")
+        if args.phase == "eval":
+            for warning in verdict.get("warnings", []):
+                print(f"  WARN: {warning}")
         # Лимит ре-итераций форсится и здесь. Ингест был единственной веткой run_judge, которая
         # НИКОГДА не отдавала exit 3, хотя SKILL.md §0.6 обещает «run_judge сам это форсит»:
         # оркестратор, гоняющий судью через --from-output, крутил ре-итерации без тормоза.
@@ -2503,6 +2634,9 @@ def main():
             print(f"  Summary: {verdict['summary']}")
             for issue in verdict.get("blocking_issues", []):
                 print(f"  BLOCKING: {issue}")
+            if args.phase == "eval":
+                for warning in verdict.get("warnings", []):
+                    print(f"  WARN: {warning}")
             if awaiting:
                 _print_awaiting_analyst(awaiting, project_root)
             elif not verdict["passed"] and _maybe_escalate(args.slug, f"{args.phase}-judge",

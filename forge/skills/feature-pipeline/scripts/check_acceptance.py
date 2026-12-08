@@ -70,6 +70,7 @@ MARKER_RE = re.compile(r"@acceptance\s+((?:[\w.-]+:[\w-]+\.\d+)(?:\s*,\s*[\w.-]+
 _ID_RE = re.compile(r"[\w.-]+:[\w-]+\.\d+")
 # Объявление тест-метода: Java `void name(`, Kotlin `fun name(` / fun `name with spaces`(
 _METHOD_RE = re.compile(r"\b(?:void|fun)\s+(`[^`]+`|[A-Za-z_]\w*)\s*\(")
+_DISPLAY_RE = re.compile(r'@(?:org\.junit\.jupiter\.api\.)?DisplayName\(\s*"((?:[^"\\]|\\.)*)"\s*\)')
 _PKG_RE = re.compile(r"^\s*package\s+([\w.]+)", re.M)
 _TEST_EXT = (".java", ".kt")
 _SKIP = {"build", "out", "target", ".gradle", ".idea", "node_modules", ".git"}
@@ -145,26 +146,43 @@ def scan(root: Path, feature: "str | None" = None) -> dict:
             continue
         m = _PKG_RE.search(text)
         cls = (m.group(1) + "." if m else "") + f.stem
-        lines = text.splitlines()
-        pending: list = []
-        for line in lines:
+        pending = []
+        display_name = None
+        aliases = {}
+        entries = []
+        for line in text.splitlines():
             mk = MARKER_RE.search(line)
             if mk:
                 pending += _ID_RE.findall(mk.group(1))
                 continue
-            if not pending:
-                continue
+            display = _DISPLAY_RE.search(line)
+            if display:
+                try:
+                    display_name = json.loads('"' + display.group(1) + '"')
+                except ValueError:
+                    display_name = None
+                line = line[display.end():]
             mm = _METHOD_RE.search(line)
             if not mm:
+                if "{" in line and display_name:
+                    display_name = None
                 continue
             name = mm.group(1).strip("`")
-            for ac in pending:
-                if feature and not ac.startswith(feature + ":"):
-                    continue
-                out.setdefault(ac, []).append({
-                    "test": f"{cls}.{name}", "class": cls, "method": name,
-                    "file": str(f.relative_to(root)).replace("\\", "/")})
-            pending = []
+            entry = {"test": f"{cls}.{name}", "class": cls, "method": name,
+                     "file": f.relative_to(root).as_posix()}
+            if display_name:
+                entry["display_name"] = display_name
+                aliases.setdefault(display_name, set()).add(name)
+            entries.append((pending, entry))
+            pending, display_name = [], None
+        for ids, entry in entries:
+            display = entry.get("display_name")
+            candidates = aliases.get(display, set())
+            if len(candidates) > 1:
+                entry["display_candidates"] = sorted(candidates)
+            for ac in ids:
+                if not feature or ac.startswith(feature + ":"):
+                    out.setdefault(ac, []).append(entry)
     return out
 
 
@@ -214,6 +232,22 @@ def analyze(plan: dict, feature: str, found: dict, cfg: dict, task_id: "str | No
     return {"rows": rows, "errors": errors}
 
 
+def is_default_gradle_test(command: str | None) -> bool:
+    return command in (None, "", "./gradlew test", "gradlew.bat test",
+                       "./gradlew test jacocoTestReport", "gradlew.bat test jacocoTestReport")
+
+
+def gradle_test_groups(found: dict, tests: set[str]) -> dict[str, set[str]]:
+    groups: dict[str, set[str]] = {}
+    for entries in found.values():
+        for entry in entries:
+            if entry["test"] in tests:
+                directory = entry["file"].partition("src/test/")[0].strip("/")
+                module = ":" + directory.replace("/", ":") if directory else ""
+                groups.setdefault(module, set()).add(entry["class"])
+    return groups
+
+
 def _test_cmd(cfg: dict, classes: list, override: "str | None") -> str:
     base = override or (cfg.get("quality") or {}).get("test_command") or ""
     maven = ((cfg.get("project") or {}).get("build_system") == "maven")
@@ -225,6 +259,34 @@ def _test_cmd(cfg: dict, classes: list, override: "str | None") -> str:
     return base + "".join(f" --tests {shlex.quote(c)}" for c in classes)
 
 
+def report_states(found: dict, report: dict) -> dict[str, str]:
+    """Связывает результаты JUnit с методами, на которые указывают маркеры."""
+    cases = report.get("cases")
+    if cases is None:
+        cases = [(cls, name, state)
+                 for key, state in (("red", "failed"), ("green", "passed"))
+                 for cls, _, name in (item.rpartition(".") for item in report.get(key, []))]
+    result = {}
+    for entries in found.values():
+        for entry in entries:
+            cls, method = entry["class"], entry["method"]
+            display = entry.get("display_name")
+            states = set()
+            ambiguous = []
+            for xml_class, xml_name, state in cases:
+                if xml_class != cls and xml_class != cls.rsplit(".", 1)[-1]:
+                    continue
+                if xml_name == display and entry.get("display_candidates"):
+                    ambiguous = entry["display_candidates"]
+                elif xml_name == display or xml_name.split("(", 1)[0] == method:
+                    states.add(state)
+            if ambiguous:
+                result[entry["test"]] = f"неоднозначный @DisplayName: {', '.join(ambiguous)}"
+            elif states:
+                result[entry["test"]] = "failed" if "failed" in states else "passed"
+    return result
+
+
 def run_check(root: Path, rows: list, found: dict, cfg: dict, expect: str,
               test_cmd: "str | None", timeout: int = 1800) -> list:
     """Прогон маркированных тестов; проставляет rows[].result. Возвращает нарушения."""
@@ -233,40 +295,40 @@ def run_check(root: Path, rows: list, found: dict, cfg: dict, expect: str,
     if not tests:
         return []
     classes = sorted({t.rsplit(".", 1)[0] for t in tests})
-    cmd = _test_cmd(cfg, classes, test_cmd)
+    quality = cfg.get("quality") or {}
+    maven = (cfg.get("project") or {}).get("build_system") == "maven"
+    scoped_gradle = not (test_cmd or maven) and is_default_gradle_test(quality.get("test_command"))
+    groups = gradle_test_groups(found, set(tests)) if scoped_gradle else {}
+    if groups:
+        commands = [_test_cmd(cfg, sorted(group), f"{_GRADLEW} {shlex.quote(module + ':cleanTest')} {shlex.quote(module + ':test')}")
+                    for module, group in sorted(groups.items())]
+    else:
+        commands = [_test_cmd(cfg, classes, test_cmd)]
     started = time.time()
-    try:
-        subprocess.run(cmd, shell=True, cwd=str(root), capture_output=True, text=True,
-                       timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return [f"прогон тестов не уложился в {timeout} с: {cmd}"]
+    failed_commands = []
+    for cmd in commands:
+        try:
+            completed = subprocess.run(cmd, shell=True, cwd=str(root), capture_output=True,
+                                       text=True, timeout=timeout)
+            if expect == "green" and completed.returncode:
+                failed_commands.append(f"Команда завершилась с кодом {completed.returncode}: {cmd}")
+        except subprocess.TimeoutExpired:
+            return [f"прогон тестов не уложился в {timeout} с: {cmd}"]
     t = junit_report.summarize(root, since=started - 2)
-    red, green = set(t["red"]), set(t["green"])
-
-    def _state(name: str) -> str:
-        cls, meth = name.rsplit(".", 1)
-        simple = cls.rsplit(".", 1)[-1]
-        for pool, st in ((red, "failed"), (green, "passed")):
-            for n in pool:
-                c, _, m = n.rpartition(".")
-                # JUnit5 пишет имя метода с () и displayName; класс — FQN либо простое имя
-                if (c == cls or c.rsplit(".", 1)[-1] == simple or c.endswith("$" + simple)) \
-                        and m.split("(")[0] == meth:
-                    return st
-        return "not-run"
+    states = report_states(found, t)
 
     errors = []
     want = "passed" if expect == "green" else "failed"
     for r in rows:
         if r["status"] != "covered":
             continue
-        res = {x: _state(x) for x in r["tests"]}
+        res = {x: states.get(x, "not-run") for x in r["tests"]}
         r["result"] = res
         bad = [f"{x} ({s})" for x, s in res.items() if s != want]
         if bad:
             errors.append(f"{r['id']} «{r['text']}»: тест не {'прошёл' if want == 'passed' else 'упал'}"
                           f" — {', '.join(bad)}")
-    return errors
+    return errors or failed_commands
 
 
 def main(argv=None) -> int:

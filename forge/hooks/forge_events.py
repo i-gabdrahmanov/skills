@@ -236,6 +236,7 @@ def gate(root: Path, skill: str, feature: str, step_id: str,
 
 
 TASK_JUDGES = frozenset(("build-judge", "reuse-judge"))
+SCOPED_JUDGES = TASK_JUDGES | {"red-judge"}
 
 
 def judge(root: Path, skill: str, feature: str, name: str,
@@ -279,6 +280,19 @@ def judge(root: Path, skill: str, feature: str, name: str,
     if boundary >= 0:
         return None  # фаза откачена — вердикт прошлой попытки не засчитывается
     return _legacy_marker(judge_path(root, skill, feature, name), produced_by="run_judge")
+
+
+def legacy_completed_red(root: Path, skill: str, feature: str, step: str,
+                         events: list[dict]) -> Optional[dict]:
+    """Совместимость для зависимости, закрытой до привязки RED-вердиктов к задаче."""
+    if _reopen_boundary(events, step=step) >= 0:
+        return None
+    boundary = _reopen_boundary(events, judge_name="red-judge")
+    verdict = _last(events, "judge",
+                    match={"judge": "red-judge", "step_id": None}, boundary=boundary)
+    if verdict is not None or boundary >= 0:
+        return verdict
+    return _legacy_marker(judge_path(root, skill, feature, "red-judge"), produced_by="run_judge")
 
 
 def override(root: Path, skill: str, feature: str, name: str,

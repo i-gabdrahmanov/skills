@@ -277,6 +277,11 @@ def main() -> int:
     if not target:
         return 0
 
+    if role == "test" and "src/main/java/" in target.replace("\\", "/"):
+        from _tdd_stub import allows
+        if allows(root, data.get("cwd", ""), tool_name, tool_input):
+            return 0
+
     norm = target.replace("\\", "/")
     step_id = _active_step_id(root) or "<шаг>"
     for blocked_pattern in policy.get("blocked_paths", []):

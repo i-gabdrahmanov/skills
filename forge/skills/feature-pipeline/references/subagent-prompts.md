@@ -263,12 +263,11 @@ TDD, фаза RED. Реализации ещё НЕТ — твоя задача 
 3. **Валидные, реалистичные данные:** стройте сущности билдерами/конструкторами с корректными типами и
    связями (как в домене), а не заглушками-нулями. Тест должен быть осмысленным, не «assertTrue(true)».
 4. Тесты ССЫЛАЮТСЯ на ещё не существующие методы/классы из контракта tech-design — это норма для RED
-   (компилятор увидит их, когда появится код; на этом шаге допустимо, что не компилится ИМЕННО из-за
-   отсутствия целевого метода — гейт это учитывает; всё ОСТАЛЬНОЕ должно быть корректно).
+   (до запуска RED оркестратор организует запись минимальной сигнатуры нового типа).
 5. Не запускай тесты и не пиши production-код. Только тесты.
 
 Верни JSON:
-{ "step_id": "04-test-<id>", "test_files": ["src/test/java/.../FooServiceTest.java"],
+{ "step_id": "04-test-<id>", "status": "unit-done", "test_files": ["src/test/java/.../FooServiceTest.java"],
   "cases": [{"name":"...","acceptance":"<ID критерия>"}], "layer": "service-unit",
   "notes": "что НЕ покрыть без инфраструктуры" }
 ```
@@ -320,28 +319,13 @@ checkstyle, если есть — на падении форматировани
 
 ---
 
-## 4.2 Стабы сигнатур (TDD — перед GREEN)
+## 4.2 Сигнатура нового Java-класса
 
-Зови после red-judge и до реализации. Создаёт минимальные сигнатуры классов/методов,
-чтобы тесты компилировались и падали.
-
-```
-description: "Stubs for task <id>"
-subagent_type: general-purpose
-
-prompt:
-Ты — java-spring-dev разработчик. Прочитай <project>/.gigacode/skills/java-spring-dev/SKILL.md.
-
-Создай ТОЛЬКО сигнатуры классов/методов из tech-design.md §3 с телом-заглушкой.
-Цель: тесты (из 04-test-<taskId>) компилируются и падают.
-Не добавляй лишних слоёв.
-
-Gate: ./gradlew compileTestJava (должен пройти, тесты должны падать).
-python3 <project>/.gigacode/skills/feature-pipeline/scripts/check_tests_red.py <папка>/task-plan.json --root . --task <taskId>
-
-Выходной JSON:
-  {"step_id": "stubs-<taskId>", "status": "completed", "compiles": true, "tests_fail": true}
-```
+После возврата тестописателя создай сигнатуру нового класса перед исполняемым RED.
+Путь должен быть указан в `artifacts` текущей задачи. Возьми сигнатуры из техдизайна.
+Одним вызовом Write создай новый `public class` с пакетом и минимальными сигнатурами.
+Для внешних типов указывай полные имена. В теле каждого метода оставь одну инструкцию
+`throw new java.lang.UnsupportedOperationException();`. Верни путь созданного файла.
 
 ---
 
@@ -495,8 +479,15 @@ structure.md). **НЕ редактируй `*/sdd.md`, `*/brd.md`, `*/tech-desig
    (коммитит пользователь сам после пайплайна).
 
 Верни JSON (`files_changed` НЕ должен содержать `sdd.md`/`brd.md`/`tech-design.md`):
-{"no_changes":false,
+{"step_id":"06-spec","status":"completed","no_changes":false,
  "files_changed":["system-analysis/api.md","system-analysis/domain.md"],"summary":"...","uncovered_in_spec":[]}
+```
+
+Если правки не нужны, верни результат той же фазы:
+
+```json
+{"step_id":"06-spec","status":"completed","no_changes":true,
+ "files_changed":[],"summary":"Разделы проверены","uncovered_in_spec":[]}
 ```
 
 ---
@@ -574,7 +565,7 @@ prompt:
 
 ### 7.2 red-judge — проверка RED-тестов (фаза 3, после тестописателя)
 
-Зови после того, как субагент-тестописатель написал тесты, ДО стабов и ДО кода.
+Зови после написания тестов и минимальной сигнатуры нового класса, перед реализацией.
 Проверяет, что тесты — настоящие, специфицируют acceptance, не тривиальны.
 
 ```
@@ -620,7 +611,9 @@ prompt:
 
 Верни JSON:
 {
-  "step_id": "red-judge-<slug>-<taskId>",
+  "step_id": "04-test-<taskId>",
+  "feature_slug": "<slug>",
+  "judge": "red-judge",
   "verdict": "PASS" | "WARN" | "FAIL",
   "passed": true | false,
   "checks": [
@@ -946,7 +939,7 @@ python3 <project>/.gigacode/skills/feature-pipeline/scripts/run_judge.py reuse <
 |------|-------|---------------|-----------|
 | 0 (после BRD) | brd-judge | brd.md создан, ДО Гейта 1 | Шаг `00-brd` не закрывается |
 | 2.5 (после eval-plan) | eval-judge | eval-plan.json создан | Шаг `02-eval-plan` не закрывается |
-| 3 — RED (после тестов) | red-judge | Тесты написаны, ДО стабов | Шаг `04-test-<taskId>` не закрывается |
+| 3 — RED (после тестов) | red-judge | Тесты и нужные сигнатуры готовы | Шаг `04-test-<taskId>` не закрывается |
 | 3 — GREEN (после кода) | build-judge | Код написан, тесты зелёные | Шаг `04-build-<taskId>` не закрывается |
 | 3 — GREEN (после build-judge) | reuse-judge | Код написан, build-judge PASS | Шаг `04-build-<taskId>` не закрывается |
 | 5 (после spec) | spec-judge | Спецадаптер завершён | Шаг `06-spec` не закрывается |

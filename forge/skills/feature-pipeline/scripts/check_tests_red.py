@@ -195,16 +195,15 @@ def _acceptance_red(root: Path, plan_path: Path, plan: dict, tasks: list, cfg: d
         res = CA.analyze(plan, feature, found, cfg, str(task.get("id")))
         errors += res["errors"]
         rows += res["rows"]
-    red = t["red"]
+    states = CA.report_states(found, t)
     for r in rows:
         if r["status"] != "covered":
             continue
-        hit = [x for x in r["tests"]
-               if any(n.rsplit(".", 1)[-1].split("(")[0] == x.rsplit(".", 1)[-1]
-                      and x.rsplit(".", 1)[0].rsplit(".", 1)[-1] in n for n in red)]
-        if not hit:
+        tests = {name: states.get(name, "not-run") for name in r["tests"]}
+        r["result"] = tests
+        if any(state.startswith("неоднозначный") for state in tests.values()) or "failed" not in tests.values():
             errors.append(f"{r['id']}: тесты критерия не упали в этом прогоне "
-                          f"({', '.join(r['tests'])}) — не попали в --test-filter?")
+                          f"({', '.join(f'{name}: {state}' for name, state in tests.items())})")
     result["acceptance"] = rows
     if not errors:
         return None
@@ -263,7 +262,9 @@ def main() -> int:
         print(f"RED gate: FAIL — задачи '{args.task}' нет в task-plan ({args.plan}). Опечатка в "
               f"--task давала пустой список и «PASS»; возьми id из task-plan.tasks[].id.")
         return 2
-    cfg = _load_json(args.pipeline_config or "") or {}
+    from _config_loader import load_project_config
+    cfg = (_load_json(args.pipeline_config) if args.pipeline_config
+           else load_project_config(root)) or {}
 
     # allow_invariants / invariant_pattern: CLI > policy.json|pipeline.json > дефолт.
     # Источник для дефолта — quality.red_gate в переданном config (или ground/{policy.json|pipeline.json}
@@ -314,6 +315,32 @@ def main() -> int:
         print(f"RED gate: PASS (нет задач, требующих тестов — не код/освобождены), filter={args.task}")
         return 0
 
+    test_commands = [full_test_cmd]
+    if args.task and build_system == "gradle":
+        import check_acceptance as CA
+        feature = CA.feature_of(Path(args.plan))
+        found = CA.scan(root, feature)
+        expected = CA.analyze(plan, feature, found, cfg, args.task)
+        tests = {t for row in expected["rows"] if row["status"] == "covered" for t in row["tests"]}
+        groups = CA.gradle_test_groups(found, tests)
+        if groups:
+            compile_config = (cfg.get("quality") or {}).get("compile_test_command")
+            if not args.compile_cmd and compile_config in (None, "", f"{_GRADLEW} compileTestJava"):
+                compile_cmd = _GRADLEW + "".join(
+                    " " + shlex.quote(module + ":compileTestJava") for module in sorted(groups))
+            test_config = (cfg.get("quality") or {}).get("test_command")
+            if not args.test_cmd and CA.is_default_gradle_test(test_config):
+                test_commands = []
+                for module, classes in sorted(groups.items()):
+                    base = f"{_GRADLEW} {shlex.quote(module + ':cleanTest')} {shlex.quote(module + ':test')}"
+                    if args.test_filter and args.test_filter not in ("*", "*Test.java"):
+                        test_commands.append(_apply_test_filter(base, build_system, args.test_filter))
+                    else:
+                        test_commands.append(base + "".join(" --tests " + shlex.quote(c)
+                                                             for c in sorted(classes)))
+                if not module_roots:
+                    module_roots = [root / m.lstrip(":").replace(":", "/") for m in groups]
+
     # Шаг 1: компиляция тестов (обязательно ДО тестов — ранний выход при ошибке)
     rc_compile, compile_out = _run_cmd(compile_cmd, str(root))
     compile_ok = rc_compile == 0
@@ -325,7 +352,7 @@ def main() -> int:
         "tests_ran": None,
         "tasks_checked": [t.get("id") for t in tasks],
         "compile_cmd": compile_cmd,
-        "test_cmd": full_test_cmd,
+        "test_cmd": "\n".join(test_commands),
         "allow_invariants": allow_inv,
         "invariant_pattern": inv_pattern,
         "scope_module": args.scope_module,
@@ -343,7 +370,10 @@ def main() -> int:
     else:
         # Шаг 2: запуск тестов (только если compile OK)
         started = time.time()
-        rc_test, test_out = _run_cmd(full_test_cmd, str(root))
+        rc_test = 0
+        for command in test_commands:
+            code, _ = _run_cmd(command, str(root))
+            rc_test = rc_test or code
 
         # Шаг 3: ПО-ТЕСТОВЫЙ вердикт по JUnit XML текущего прогона (-2s — гранулярность
         # mtime). Exit-код/грепы вывода недостаточны: 1 red + N green проходил как «RED»,

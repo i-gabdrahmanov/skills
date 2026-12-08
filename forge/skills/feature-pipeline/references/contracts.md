@@ -105,7 +105,7 @@ ground/approvals.jsonl   # согласия человека (проектные
 0. **brd-judge**: после создания `brd.md`, перед Гейтом 1 (закрытием `00-brd`).
    Гибрид: детерминированный `run_judge.py brd` (код-токены) + LLM-субагент (стиль БТ vs спека).
 1. **eval-judge**: после `build_evals_from_design.py`, перед закрытием `02-eval-plan`
-2. **red-judge**: после субагента-тестописателя, ДО стабов, перед закрытием `04-test-<taskId>`
+2. **red-judge**: после тестописателя и минимальной сигнатуры нового класса, перед закрытием `04-test-<taskId>`
 3. **build-judge**: после реализации + зелёных тестов, перед закрытием `04-build-<taskId>`
 3b. **reuse-judge**: после build-judge (PASS), перед закрытием `04-build-<taskId>` —
     гибрид: `run_judge.py reuse` (regex велосипедов по git diff) + LLM по каталогу `scan/reuse.json`

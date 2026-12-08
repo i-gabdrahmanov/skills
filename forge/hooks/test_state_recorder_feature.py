@@ -123,6 +123,21 @@ class ResolveRunByStep(unittest.TestCase):
             self.assertFalse((state / "events.jsonl").exists())
             self.assertEqual(manifest.read_bytes(), original)
 
+    def test_spec_adapter_no_changes_records_origin_and_completes(self):
+        from forge_events import origin
+        step_id = "06-spec"
+        self._run("feature-pipeline", "FORGE-1", [(step_id, "in_progress")], time.time())
+        payload = json.dumps({"hook_event_name": "SubagentStop", "cwd": str(self.root),
+                              "last_assistant_message": json.dumps({"step_id": step_id,
+                                  "status": "completed", "no_changes": True, "files_changed": []})})
+        result = subprocess.run([sys.executable, str(Path(SR.__file__))], input=payload,
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNotNone(origin(self.root, "feature-pipeline", "FORGE-1", step_id))
+        manifest = self.root / "ground/statements/feature-pipeline/FORGE-1/manifest.json"
+        self.assertEqual(json.loads(manifest.read_text())["steps"][0]["status"], "completed",
+                         result.stderr)
+
     def test_empty_project_gets_no_phantom_namespace(self):
         payload = json.dumps({"hook_event_name": "SubagentStop", "cwd": str(self.root),
                               "last_assistant_message": '{"step_id": "01-grounding", '

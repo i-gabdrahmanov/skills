@@ -79,6 +79,8 @@ class MultiFeatureGate(unittest.TestCase):
         for name in FE.TASK_JUDGES:
             FE.append_event(self.proj, "feature-pipeline", feat, "judge", judge=name,
                             step_id="04-build-TASK1", layer="final", passed=True, verdict="PASS")
+        FE.append_event(self.proj, "feature-pipeline", feat, "judge", judge="red-judge",
+                        step_id="04-test-TASK1", layer="final", passed=True, verdict="PASS")
         FE.append_approval(self.proj, f"design-approved-{feat}", design_sha256=inputs["design_sha256"])
         # маркеры утверждения доков (их пишет record_approval после «да» пользователя) —
         # update._check_doc_approval не закроет 00-brd/02-sdd без них

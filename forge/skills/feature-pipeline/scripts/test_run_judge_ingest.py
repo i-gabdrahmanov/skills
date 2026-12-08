@@ -31,6 +31,10 @@ class Ingest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.proj = Path(self._tmp.name)
         (self.proj / "docs/feature-pipeline/feat").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=self.proj, check=True)
+        subprocess.run(["git", "-c", "user.name=Forge tests", "-c", "user.email=forge@example.invalid",
+                        "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "base"],
+                       cwd=self.proj, check=True)
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -49,6 +53,40 @@ class Ingest(unittest.TestCase):
         # recheck подтверждает
         r2 = _run(["build", "feat", "--recheck", "--project-root", self.proj], self.proj)
         self.assertEqual(r2.returncode, 0, r2.stderr)
+
+    def test_untracked_production_stub_checked_before_and_after_staging(self):
+        path = self.proj / "src/main/java/Resolver.java"
+        path.parent.mkdir(parents=True)
+        path.write_text("class Resolver { void run() { throw new UnsupportedOperationException(); } }",
+                        encoding="utf-8")
+        args = ["build", "feat", "--from-output", "-", "--project-root", self.proj]
+        payload = json.dumps({"passed": True, "summary": "ok"})
+        for staged in (False, True):
+            with self.subTest(staged=staged):
+                if staged:
+                    subprocess.run(["git", "add", "--", str(path)], cwd=self.proj, check=True)
+                result = _run(args, self.proj, stdin=payload)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(any("stub в production: Resolver.java" in issue
+                                    for issue in self._verdict("build-judge")["blocking_issues"]))
+
+    def test_reuse_considers_untracked_and_invalid_revision(self):
+        path = self.proj / "src/main/java/Resolver.java"
+        path.parent.mkdir(parents=True)
+        (self.proj / "reuse.json").write_text('{"dependencies": [{"artifact": "commons-collections4"}]}')
+        path.write_text("class Resolver { boolean empty(java.util.List<?> xs) "
+                        "{ return xs == null || xs.isEmpty(); } }\n", encoding="utf-8")
+        base_args = ["reuse", "feat", "--from-output", "-", "--project-root", self.proj,
+                     "--reuse-scan", self.proj / "reuse.json"]
+        for staged in (False, True):
+            if staged:
+                subprocess.run(["git", "add", "--", str(path)], cwd=self.proj, check=True)
+            result = _run(base_args, self.proj, stdin='{"passed": true}')
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("CollectionUtils", str(self._verdict("reuse-judge")["blocking_issues"]))
+        denied = _run([*base_args, "--diff-base", "missing-ref"], self.proj, stdin='{"passed": true}')
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn("missing-ref", str(self._verdict("reuse-judge")["blocking_issues"]))
 
     def test_recheck_without_ingest_fails(self):
         r = _run(["build", "feat", "--recheck", "--project-root", self.proj], self.proj)

@@ -178,7 +178,7 @@ def main() -> int:
         if not isinstance(obj, dict):
             return 0
         judge_name = obj.get("judge")
-        if isinstance(judge_name, str) and judge_name in FE.TASK_JUDGES:
+        if isinstance(judge_name, str) and judge_name in FE.SCOPED_JUDGES:
             # step_id вердикта адресует проверяемую задачу. Запись вердикта делает run_judge.
             return 0
 
@@ -202,7 +202,7 @@ def main() -> int:
             # Evidence-маркер происхождения: пишем ДО update.py, т.к. его _check_subagent_origin
             # теперь требует наличия _origins/<step_id>.json (а не доверяет --closed-by).
             # Это единственное место, где маркер рождается — на реальном SubagentStop.
-            _write_origin_marker(root, skill, feature, step_id, data)
+            _write_origin_marker(root, skill, feature, step_id, data, obj)
             if unit:
                 return 0
             # SubagentStop вызывается отдельным процессом на каждый шаг — буферизация
@@ -218,19 +218,21 @@ def main() -> int:
     return 0
 
 
-def _write_origin_marker(root: Path, skill: str, feature: str, step_id: str, data: dict) -> None:
+def _write_origin_marker(root: Path, skill: str, feature: str, step_id: str, data: dict, output: dict | None = None) -> None:
     """Записать evidence «шаг закрыл реальный SubagentStop» — строкой в журнал прогона.
     update._check_subagent_origin требует его для subagent-фаз.
 
     Раньше это был отдельный файл _origins/<step_id>.json — по файлу на шаг, содержимое
     которого читатель не смотрел вовсе (чистый .exists()). Теперь одна строка с провенансом,
     и свёртка её проверяет. Никогда не роняет прогон (хук пост-событийный)."""
+    test_files = (output or {}).get("test_files") if step_id.startswith("04-test-") else None
+    extra = {"test_files": [p for p in test_files if isinstance(p, str)]} if isinstance(test_files, list) else {}
     try:
         FE.append_event(root, skill, feature, "origin",
                         step_id=step_id,
                         agent_id=data.get("agent_id"),
                         agent_type=data.get("agent_type"),
-                        agent_transcript_path=data.get("agent_transcript_path"))
+                        agent_transcript_path=data.get("agent_transcript_path"), **extra)
     except Exception as e:
         print(f"[state-recorder] не удалось записать origin-evidence для '{step_id}': {e}",
               file=sys.stderr)
