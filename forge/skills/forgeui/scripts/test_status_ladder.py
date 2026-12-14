@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_status_ladder.py — daiver_status: лестница трека и предупреждения (задача 1.10; спека §3.2, §15.7;
+"""test_status_ladder.py — forge_ui_status: лестница трека и предупреждения (задача 1.10; спека §3.2, §15.7;
 INV C1, A13; QG S2, X4).
 
 Пинит: карту «артефакты на диске → ступень кадра» таблицей по сочетаниям (S2) — от пустого кадра до clean,
@@ -34,11 +34,11 @@ sys.path.insert(0, str(HERE))
 HOOKS = HERE.parents[2] / "hooks"
 
 import _testkit as K  # noqa: E402
-from daiver import canon as C  # noqa: E402
-from daiver import init as I  # noqa: E402
-from daiver import status as ST  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
+from forge_ui import canon as C  # noqa: E402
+from forge_ui import init as I  # noqa: E402
+from forge_ui import status as ST  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
 
 FIXTURE = HERE.parent / "fixtures" / "pixso-modal" / "dsl.json"
 URL = "https://pixso.example/a?item-id=2:1"
@@ -184,7 +184,7 @@ def init_repo(root, source="storybook-mcp") -> None:
 
 
 def status(root) -> dict:
-    st = T.call("daiver_status", Path(root), {})
+    st = T.call("forge_ui_status", Path(root), {})
     json.dumps(st, ensure_ascii=False)          # ответ уходит в MCP как JSON — обязан сериализоваться
     return st
 
@@ -353,7 +353,7 @@ class Ladder(Env):
         canon.unlink()
         t, st = self.one()
         self.assertEqual(t["stage"], "requirement")
-        self.assertIn("daiver_normalize", t["nextStep"])
+        self.assertIn("forge_ui_normalize", t["nextStep"])
         self.assertEqual(codes(st), [], "пропавший канон — не повреждение: тихо опускаем ступень")
         canon.write_bytes(saved)
         self.assertEqual(self.one()[0]["stage"], "clean")
@@ -488,7 +488,7 @@ class Warnings(Env):
         t, st = self.one()
         self.assertEqual(codes(st), ["requirement-stale"])
         text = warning(st, "requirement-stale")
-        for part in ("«main»", TRACK, "изменён мимо pull", "daiver_pixso_pull"):
+        for part in ("«main»", TRACK, "изменён мимо pull", "forge_ui_pixso_pull"):
             self.assertIn(part, text)
         self.assertEqual(t["frames"][0]["requirementStatus"], "stale")
         self.assertIn("Сначала warnings: requirement-stale", t["nextStep"])
@@ -500,7 +500,7 @@ class Warnings(Env):
         self.assertTrue(st["warnings"][0].startswith("requirement-stale-built:"),
                         "громкое идёт первым, хотя кадр «a» раньше в манифесте")
         text = warning(st, "requirement-stale-built")
-        for part in ("СОБРАН", "versions/", "«b»", "daiver_pixso_pull", "из git"):
+        for part in ("СОБРАН", "versions/", "«b»", "forge_ui_pixso_pull", "из git"):
             self.assertIn(part, text)
 
     def test_a_saved_version_does_not_quiet_a_stale_built_frame(self):
@@ -554,7 +554,7 @@ class Warnings(Env):
         text = warning(st, "art-svg-missing")
         self.assertIn("hero-banner", text)
         self.assertNotIn("logo", text, "зарегистрированный арт не перечисляется")
-        self.assertIn("daiver_svg_assets", text)
+        self.assertIn("forge_ui_svg_assets", text)
 
     def test_art_with_files_or_under_an_opaque_layer_is_silent(self):
         self.track(frame(arts=["hero", ("covered", True)], svgs=["hero"]))
@@ -578,7 +578,7 @@ class Warnings(Env):
         self.track(frame(canon="stale"))
         st = self.one()[1]
         self.assertEqual(codes(st), ["canonical-stale"])
-        self.assertIn("daiver_normalize", warning(st, "canonical-stale"))
+        self.assertIn("forge_ui_normalize", warning(st, "canonical-stale"))
 
     def test_url_not_recorded_after_built(self):
         cases = [
@@ -613,15 +613,15 @@ class Warnings(Env):
                 self.assertEqual(codes(st), expect)
                 if expect:
                     text = warning(st, "implementation-url-missing")
-                    self.assertIn("daiver_track_manifest", text)
+                    self.assertIn("forge_ui_track_manifest", text)
 
     def test_specs_not_in_place(self):
         self.track(frame(), story_spec=False)
         st = status(self.root)
         self.assertEqual(codes(st), ["specs-missing"])
         self.assertIn("docs/feature-pipeline/STOR-100/ui-spec.md", warning(st, "specs-missing"))
-        T.call("daiver_spec", self.root, {"feature": TRACK})       # тот же путь, что видит daiver_spec
-        files = T.call("daiver_spec", self.root, {"feature": TRACK})["files"]
+        T.call("forge_ui_spec", self.root, {"feature": TRACK})       # тот же путь, что видит forge_ui_spec
+        files = T.call("forge_ui_spec", self.root, {"feature": TRACK})["files"]
         self.assertEqual([(f["path"], f["exists"]) for f in files], [("docs/feature-pipeline/STOR-100/ui-spec.md", False)])
 
     def test_registered_specs(self):
@@ -645,7 +645,7 @@ def warning_for(st, code, key) -> str:
 
 
 class DesignSystem(Env):
-    DOCS = (".daiver/design-system-requirements.json", ".daiver/design-system-requirements.details.json")
+    DOCS = (".forge-ui/design-system-requirements.json", ".forge-ui/design-system-requirements.details.json")
 
     def test_project_not_initialized_has_no_design_system(self):
         st = status(self.root)
@@ -687,7 +687,7 @@ class DesignSystem(Env):
 
 class TrackLevel(Env):
     def test_track_without_manifest_and_manifest_without_frames(self):
-        (self.root / ".daiver" / "tracks" / "EMPTY-1").mkdir(parents=True)
+        (self.root / ".forge-ui" / "tracks" / "EMPTY-1").mkdir(parents=True)
         TR.save(self.root, TR.new_manifest("EMPTY-2", created=NOW))
         st = status(self.root)
         for key in ("EMPTY-1", "EMPTY-2"):
@@ -705,7 +705,7 @@ class TrackLevel(Env):
                "чужое имя трека": "track: OTHER-1\nschema: 1\ncreated: x\nframes: []\n"}
         for what, text in bad.items():
             with self.subTest(what):
-                _write(self.root / ".daiver" / "tracks" / "BAD-1" / "track.yaml", text)
+                _write(self.root / ".forge-ui" / "tracks" / "BAD-1" / "track.yaml", text)
                 st = status(self.root)
                 self.assertEqual(track_of(st, "GOOD-1")["stage"], "planned", "соседний трек жив")
                 t = track_of(st, "BAD-1")
@@ -717,8 +717,8 @@ class TrackLevel(Env):
 
     def test_only_valid_track_names_are_tracks(self):
         for bad in (".hidden", "bad name", "x" * 70):
-            (self.root / ".daiver" / "tracks" / bad).mkdir(parents=True)
-        _write(self.root / ".daiver" / "tracks" / "stray.txt", "x")
+            (self.root / ".forge-ui" / "tracks" / bad).mkdir(parents=True)
+        _write(self.root / ".forge-ui" / "tracks" / "stray.txt", "x")
         self.track(frame())
         self.assertEqual([t["name"] for t in status(self.root)["tracks"]], [TRACK])
 
@@ -731,14 +731,14 @@ class TrackLevel(Env):
             with tempfile.TemporaryDirectory() as tmp:
                 make_track(tmp, [frame(**kw)])
                 texts[stage] = track_of(status(tmp))["nextStep"]
-        self.assertIn("daiver_pixso_pull", texts["empty"])
-        self.assertIn("daiver_normalize", texts["requirement"])
+        self.assertIn("forge_ui_pixso_pull", texts["empty"])
+        self.assertIn("forge_ui_normalize", texts["requirement"])
         self.assertIn("плана нет", texts["normalized"])
         self.assertIn("подпись плана — решение человека", texts["normalized"])
         self.assertIn("после подписи плана", texts["planned"])
         self.assertIn("секций готово 0 из 1", texts["building"])
         self.assertIn("начать первую итерацию", texts["built"])
-        self.assertNotIn("daiver_verify_state", texts["built"], "инструмента verify к ступени built может ещё не быть")
+        self.assertNotIn("forge_ui_verify_state", texts["built"], "инструмента verify к ступени built может ещё не быть")
         self.assertIn("чинить / стоп", texts["verifying"])
         self.assertIn("блокирующих дефектов 2", texts["verifying"])
         self.assertEqual(len(set(texts.values())), len(texts))
@@ -792,15 +792,15 @@ class TopLevel(Env):
         self.assertTrue(st["nextStep"].endswith("начни с ui-spec"), st["nextStep"])
 
     def test_tool_schema_still_takes_no_arguments(self):
-        self.assertEqual(T.TOOLS["daiver_status"]["schema"]["properties"], {})
+        self.assertEqual(T.TOOLS["forge_ui_status"]["schema"]["properties"], {})
         with self.assertRaises(T.ToolError) as cm:
-            T.call("daiver_status", self.root, {"track": TRACK})
+            T.call("forge_ui_status", self.root, {"track": TRACK})
         self.assertIn("неизвестный аргумент", str(cm.exception))
 
     def test_init_embeds_the_same_status(self):
         _write(self.root / "package.json", "{}")
         self.track(frame(build=["pending"]))
-        self.assertEqual(T.call("daiver_init", self.root, {})["status"], status(self.root))
+        self.assertEqual(T.call("forge_ui_init", self.root, {})["status"], status(self.root))
 
     def test_every_warning_code_is_reachable(self):
         """Реестр кодов полон: один запутанный репо поднимает ВСЕ коды, громкое — первым."""
@@ -816,7 +816,7 @@ class TopLevel(Env):
               frame("f9", plan="nope"),
               frame("f10", canon="stale")]
         self.track(*fs, story_spec=False)
-        _write(self.root / ".daiver" / "tracks" / "BAD-1" / "track.yaml", "frames: [\n")
+        _write(self.root / ".forge-ui" / "tracks" / "BAD-1" / "track.yaml", "frames: [\n")
         st = status(self.root)
         self.assertEqual(sorted(set(codes(st))), sorted(ST.WARNING_CODES))
         self.assertEqual(len(ST.WARNING_CODES), len(set(ST.WARNING_CODES)))
@@ -900,7 +900,7 @@ class Contract(Env):
         init_repo(self.root, "stories")
         self.track(frame("a", build=["done"], verify=CLEAN, arts=["hero"]),
                    frame("b", req="stale", build=["pending"], plan="nope"))
-        _write(self.root / ".daiver" / "tracks" / "BAD-1" / "track.yaml", "frames: [\n")
+        _write(self.root / ".forge-ui" / "tracks" / "BAD-1" / "track.yaml", "frames: [\n")
 
         def snap():
             return {p.relative_to(self.root).as_posix(): (p.stat().st_size, p.stat().st_mtime_ns)
@@ -928,18 +928,18 @@ class SampleFlow(Env):
         key = "STOR-1"
         _write(self.root / "docs" / "feature-pipeline" / key / "ui-spec.md", "# spec\n")
         shutil.copy(str(FIXTURE), str(self.root / "dsl.json"))
-        T.call("daiver_pixso_pull", self.root, {"track": key, "dslPath": "dsl.json", "frameUrl": URL})
+        T.call("forge_ui_pixso_pull", self.root, {"track": key, "dslPath": "dsl.json", "frameUrl": URL})
         st = status(self.root)
         t = track_of(st, key)
         self.assertEqual((t["stage"], t["frame"], codes(st)), ("requirement", "main", ["goal-image-missing"]))
         self.assertEqual(t["frames"][0], {"name": "main", "role": "screen", "stage": "requirement", "dir": ".",
                                          "requirement": "pixso", "goalImage": False})
-        T.call("daiver_normalize", self.root, {"track": key})
+        T.call("forge_ui_normalize", self.root, {"track": key})
         t = track_of(status(self.root), key)
         self.assertEqual(t["stage"], "normalized")
         self.assertIn("плана нет", t["nextStep"])
         _write(self.root / "goal.png", K.png_bytes(648, 293))
-        T.call("daiver_track_manifest", self.root, {"track": key, "frame": "main", "rasterPath": "goal.png"})
+        T.call("forge_ui_track_manifest", self.root, {"track": key, "frame": "main", "rasterPath": "goal.png"})
         st = status(self.root)
         self.assertEqual(st["warnings"], [], "канон образца — без артов, goal image и спека на месте")
         self.assertTrue(track_of(st, key)["frames"][0]["goalImage"])
@@ -952,7 +952,7 @@ class SampleFlow(Env):
         _write(paths["buildState"], _build_value(["done"]))
         st = status(self.root)
         self.assertEqual((track_of(st, key)["stage"], codes(st)), ("built", ["implementation-url-missing"]))
-        T.call("daiver_track_manifest", self.root, {"track": key, "set": {"implementation": {"url": PAGE}}})
+        T.call("forge_ui_track_manifest", self.root, {"track": key, "set": {"implementation": {"url": PAGE}}})
         st = status(self.root)
         self.assertEqual((track_of(st, key)["stage"], codes(st)), ("built", []))
         self.assertEqual(track_of(st, key)["frames"][0]["url"], PAGE)

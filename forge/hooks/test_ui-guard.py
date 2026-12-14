@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Тесты hooks/ui-guard.py — запреты daiver (слой F, §18.6) кодом: задача 3.3, INV F1, F2, F5, F12, C8, C9;
+"""Тесты hooks/ui-guard.py — запреты forge_ui (слой F, §18.6) кодом: задача 3.3, INV F1, F2, F5, F12, C8, C9;
 QG N1, N3, N6, N9, N12.
 
 Каждый запрет проверяется вместе с РАЗРЕШЁННЫМ двойником (иначе тест удовлетворил бы хук, запрещающий всё):
@@ -15,7 +15,7 @@ QG N1, N3, N6, N9, N12.
 
 Мир — НАСТОЯЩИЙ образец «Modal» (Pixso) с подписанным планом из `test_plan_contract.ModalWorld`: подпись
 здесь проверяет не заглушка, а `plan_contract.signature_state`. Сырой экспорт образца лежит в
-`.daiver/inbox/main.dsl.json` — именно туда его кладёт бриф ui-design, поэтому по голове файла хук обязан
+`.forge-ui/inbox/main.dsl.json` — именно туда его кладёт бриф ui-design, поэтому по голове файла хук обязан
 узнавать его и там, и под любым другим именем. Кеш подписи проверяется поведением: любое изменение входа
 (в том числе подгонка mtime при тех же размере и содержимом по длине) снимает старый вердикт.
 
@@ -44,16 +44,16 @@ sys.path.insert(0, str(HOOKS))
 sys.path.insert(0, str(SCRIPTS))
 
 import test_plan_contract as TPC  # noqa: E402  — мир «Modal» с подписанным планом
-from daiver import plan_contract as PC  # noqa: E402
-from daiver import svg_assets as SA  # noqa: E402
-from daiver import tools as T  # noqa: E402
+from forge_ui import plan_contract as PC  # noqa: E402
+from forge_ui import svg_assets as SA  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
 
 KEY = TPC.TRACK
-TRACK_DIR = f".daiver/tracks/{KEY}"
+TRACK_DIR = f".forge-ui/tracks/{KEY}"
 CANON = f"{TRACK_DIR}/visual-requirements.canonical.json"
 SLIM = f"{TRACK_DIR}/visual-requirements.pixso.json"
 RAW = f"{TRACK_DIR}/visual-requirements.pixso.raw.json"
-DSL = ".daiver/inbox/main.dsl.json"
+DSL = ".forge-ui/inbox/main.dsl.json"
 MODULE = "src/modules/Modal"
 CODE = f"{MODULE}/Modal.tsx"
 STEPS = ["ui-spec", "ui-design", "ui-build", "ui-verify"]
@@ -165,7 +165,7 @@ class Noop(UiWorld):
 
     def test_unrelated_tools_and_garbage_input_inside_a_live_run(self):
         for tool, ti in (("glob", {"pattern": "**/*.json"}), ("web_fetch", {"url": "https://example.com"}),
-                         ("mcp__forge-ui__daiver_outline", {"track": KEY}), ("list_directory", {"path": TRACK_DIR})):
+                         ("mcp__forge-ui__forge_ui_outline", {"track": KEY}), ("list_directory", {"path": TRACK_DIR})):
             with self.subTest(tool=tool):
                 self.allowed(self.hook(tool, ti))
         for raw in ("", "not json", "[]", '"x"', '{"tool_name": "read_file", "tool_input": []}'):
@@ -186,7 +186,7 @@ class ReadBan(UiWorld):
             for rel in (CANON, SLIM, RAW, f"{TRACK_DIR}/visual-requirements.json",
                         f"{TRACK_DIR}/visual-requirements.html", "exports/modal.canonical.json"):
                 with self.subTest(tool=tool, rel=rel):
-                    self.denied(self.read(rel, tool), "daiver_outline", "daiver_section", "daiver_source_nodes")
+                    self.denied(self.read(rel, tool), "forge_ui_outline", "forge_ui_section", "forge_ui_source_nodes")
 
     def test_the_names_match_without_case_and_in_a_frame_subdir(self):
         self.put(f"{TRACK_DIR}/frames/main/VISUAL-REQUIREMENTS.CANONICAL.JSON", "{}")
@@ -210,12 +210,12 @@ class ReadBan(UiWorld):
         for rel, body in variants.items():
             self.put(rel, body)
             with self.subTest(rel=rel):
-                self.denied(self.read(rel), "daiver_source_nodes")
+                self.denied(self.read(rel), "forge_ui_source_nodes")
         self.denied(self.read(DSL))
 
     def test_the_denial_names_the_replacement_and_leaks_nothing(self):
         r = self.read(DSL)
-        self.denied(r, "daiver_outline", "daiver_section", "daiver_source_nodes")
+        self.denied(r, "forge_ui_outline", "forge_ui_section", "forge_ui_source_nodes")
         for leaked in ("converterVersion", "dslVersion", "Modal", "main.dsl.json", "pixTreeDslNodes"):
             self.assertNotIn(leaked, r.stderr, "отказ не должен пересказывать ни содержимое, ни имя файла")
 
@@ -233,8 +233,8 @@ class ReadBan(UiWorld):
         self.put("notes/word.json", '{"name":"converterVersion"}')
         self.put("notes/empty.json", "")
         for rel in (f"{TRACK_DIR}/plan.md", f"{TRACK_DIR}/ui-plan.md", f"{TRACK_DIR}/resolution-report.md",
-                    f"{TRACK_DIR}/track.yaml", f"{TRACK_DIR}/plan.json", ".daiver/config.yaml",
-                    ".daiver/component-map.yaml", "docs/feature-pipeline/STOR-100/ui-spec.md", "package.json",
+                    f"{TRACK_DIR}/track.yaml", f"{TRACK_DIR}/plan.json", ".forge-ui/config.yaml",
+                    ".forge-ui/component-map.yaml", "docs/feature-pipeline/STOR-100/ui-spec.md", "package.json",
                     "src/modules/Modal/Modal.tsx", "notes/other.json", "notes/word.json", "notes/empty.json",
                     f"{TRACK_DIR}/visual-requirements.png", "does/not/exist.json"):
             with self.subTest(rel=rel):
@@ -247,22 +247,22 @@ class ReadBan(UiWorld):
         r = self.hook("read_file", {"file_path": self.abs("pipe.json")})        # open() на FIFO повесил бы хук
         self.allowed(r)
 
-    def test_grep_search_on_a_file_and_on_directories_inside_daiver(self):
+    def test_grep_search_on_a_file_and_on_directories_inside_forge_ui(self):
         deny = [{"path": self.abs(CANON), "pattern": "x"}, {"path": self.abs(TRACK_DIR), "pattern": "x"},
                 {"path": self.abs(TRACK_DIR), "pattern": "x", "glob": "*.json"},
-                {"path": self.abs(".daiver"), "pattern": "x"},
-                {"path": self.abs(".daiver/inbox"), "pattern": "x"},
+                {"path": self.abs(".forge-ui"), "pattern": "x"},
+                {"path": self.abs(".forge-ui/inbox"), "pattern": "x"},
                 {"path": self.abs(TRACK_DIR), "pattern": "x", "glob": "*.{md,json}"},
                 {"path": self.abs(TRACK_DIR), "pattern": "x", "include": "**/*.canonical.json"}]
         for ti in deny:
             for tool in ("grep_search", "search_file_content", "Grep"):
                 with self.subTest(tool=tool, ti=ti):
-                    self.denied(self.hook(tool, ti), "daiver_outline")
+                    self.denied(self.hook(tool, ti), "forge_ui_outline")
         self.denied(self.hook("grep_search", {"path": self.abs(TRACK_DIR), "pattern": "x"}), "glob=*.md")
         allow = [{"path": self.abs(f"{TRACK_DIR}/plan.md"), "pattern": "x"},
                  {"path": self.abs(TRACK_DIR), "pattern": "x", "glob": "*.md"},
                  {"path": self.abs(TRACK_DIR), "pattern": "x", "glob": "{plan,ui-plan}.md"},
-                 {"path": self.abs(".daiver/inbox"), "pattern": "x", "glob": "*.md"},
+                 {"path": self.abs(".forge-ui/inbox"), "pattern": "x", "glob": "*.md"},
                  {"path": self.abs("src"), "pattern": "x"}, {"path": self.abs("src/modules/Modal"), "pattern": "x"},
                  {"path": self.abs("docs"), "pattern": "x"}]
         for ti in allow:
@@ -270,24 +270,24 @@ class ReadBan(UiWorld):
                 self.allowed(self.hook("grep_search", ti))
 
     def test_known_limit_a_repo_wide_search_is_not_denied(self):
-        """Поиск от корня репо (каталог, СОДЕРЖАЩИЙ .daiver) не отказывает: иначе недоступен любой grep по репо.
+        """Поиск от корня репо (каталог, СОДЕРЖАЩИЙ .forge-ui) не отказывает: иначе недоступен любой grep по репо.
         Тест пинит это границей, а не достоинством — см. «Не покрыто» в докстринге хука."""
         self.allowed(self.hook("grep_search", {"pattern": "Button"}))
         self.allowed(self.hook("grep_search", {"pattern": "Button", "path": str(self.root)}))
 
     def test_read_many_files(self):
-        """Шаблоны сверяются с файлами `.daiver/` по правилам рантайма (точка в имени не мешает `**`), а не по
+        """Шаблоны сверяются с файлами `.forge-ui/` по правилам рантайма (точка в имени не мешает `**`), а не по
         диску: Python glob и оболочка скрытые каталоги пропускают, `read_many_files` — нет."""
-        for paths in ([CANON], [f"{TRACK_DIR}/*.json"], [f"{TRACK_DIR}/visual-req*"], [".daiver/**/*.json"],
-                      ["**/*.json"], ["**/visual-requirements.*"], [".daiver/*/*/*.canonical.json"], [".daiver/{inbox,tracks}/**"],
-                      [str(self.root / ".daiver" / "**" / "*.json")], [".daiver/inbox"], ["src/**/*.tsx", CANON],
+        for paths in ([CANON], [f"{TRACK_DIR}/*.json"], [f"{TRACK_DIR}/visual-req*"], [".forge-ui/**/*.json"],
+                      ["**/*.json"], ["**/visual-requirements.*"], [".forge-ui/*/*/*.canonical.json"], [".forge-ui/{inbox,tracks}/**"],
+                      [str(self.root / ".forge-ui" / "**" / "*.json")], [".forge-ui/inbox"], ["src/**/*.tsx", CANON],
                       ["src/*/*.canonical.json"]):
             with self.subTest(paths=paths):
                 self.denied(self.hook("read_many_files", {"paths": paths}))
         self.denied(self.hook("read_many_files", {"paths": ["src"], "include": [f"{TRACK_DIR}/*.canonical.json"]}))
         self.denied(self.hook("ReadManyFiles", {"paths": ["**/*.json"]}))
         for paths in (["src/**/*.tsx"], [f"{TRACK_DIR}/*.md"], ["docs/**/*.md", "package.json"], ["*.json"],
-                      [".daiver/*.yaml"], [".daiver/**/*.md"], ["[z-a].json"], ["**/*.tsx"]):
+                      [".forge-ui/*.yaml"], [".forge-ui/**/*.md"], ["[z-a].json"], ["**/*.tsx"]):
             with self.subTest(paths=paths):
                 self.allowed(self.hook("read_many_files", {"paths": paths}))
 
@@ -305,12 +305,12 @@ class ShellReaders(UiWorld):
                  f"sh -c 'cat {CANON}'", f"bash -c \"head -c 5 {CANON}\"", f"sudo cat {CANON}", f"env A=1 cat {CANON}",
                  f"timeout 5 cat {CANON}", f"cat {CANON} | head -c 10", f"echo ok && cat {CANON}",
                  f"cat {TRACK_DIR}/*.canonical.json", f"cat {TRACK_DIR}/visual-req*", f"cat {TRACK_DIR}/*",
-                 f"cat .daiver/tracks/*/visual-requirements.canonical.json", f"cat {DSL}", f"head -c 100 {DSL}",
+                 f"cat .forge-ui/tracks/*/visual-requirements.canonical.json", f"cat {DSL}", f"head -c 100 {DSL}",
                  f"python3 -c \"print(open('{DSL}').read(10))\"", f"jq keys {DSL}", f"echo x > {CANON}",
                  f"tee {CANON}", f"cat <{CANON}", f"cat --file={CANON}"]
         for cmd in cases:
             with self.subTest(cmd=cmd):
-                self.denied(self.sh(cmd), "daiver_outline", "daiver_source_nodes")
+                self.denied(self.sh(cmd), "forge_ui_outline", "forge_ui_source_nodes")
 
     def test_a_raw_export_is_recognised_by_head_under_any_name_in_a_command(self):
         self.put("exports/anything.bin", (self.root / DSL).read_text(encoding="utf-8")[:2000])
@@ -320,18 +320,18 @@ class ShellReaders(UiWorld):
             with self.subTest(cmd=cmd):
                 self.denied(self.sh(cmd))
 
-    def test_directories_inside_daiver_are_denied_for_readers_but_listed_freely(self):
-        for cmd in ("grep -rn Button .daiver", "grep -rn Button .daiver/tracks", f"grep -rn x {TRACK_DIR}",
-                    "rg Button .daiver/inbox", f"cat {TRACK_DIR}/../../inbox/main.dsl.json"):
+    def test_directories_inside_forge_ui_are_denied_for_readers_but_listed_freely(self):
+        for cmd in ("grep -rn Button .forge-ui", "grep -rn Button .forge-ui/tracks", f"grep -rn x {TRACK_DIR}",
+                    "rg Button .forge-ui/inbox", f"cat {TRACK_DIR}/../../inbox/main.dsl.json"):
             with self.subTest(cmd=cmd):
                 self.denied(self.sh(cmd))
-        for cmd in ("ls .daiver", "ls -la .daiver/inbox", f"ls -la {TRACK_DIR}/", "ls -R .daiver",
-                    "find .daiver -name '*.canonical.json'", "find .daiver -type f"):
+        for cmd in ("ls .forge-ui", "ls -la .forge-ui/inbox", f"ls -la {TRACK_DIR}/", "ls -R .forge-ui",
+                    "find .forge-ui -name '*.canonical.json'", "find .forge-ui -type f"):
             with self.subTest(cmd=cmd):
                 self.allowed(self.sh(cmd))
 
     def test_find_with_exec_is_a_reader(self):
-        self.denied(self.sh("find .daiver -name '*.json' -exec cat {} +"))
+        self.denied(self.sh("find .forge-ui -name '*.json' -exec cat {} +"))
         self.denied(self.sh(f"find {TRACK_DIR} -name '*.canonical.json' -execdir head {{}} ;"))
 
     def test_listing_and_measuring_is_allowed(self):
@@ -345,7 +345,7 @@ class ShellReaders(UiWorld):
     def test_allowed_twins_for_shell(self):
         self.put("notes/other.json", '{"dsl":{"other":1}}')
         for cmd in (f"cat {TRACK_DIR}/plan.md", f"head -n 20 {TRACK_DIR}/ui-plan.md", f"tail {TRACK_DIR}/resolution-report.md",
-                    "cat .daiver/config.yaml", f"jq . {TRACK_DIR}/plan.json", f"grep -n Button {TRACK_DIR}/plan.md",
+                    "cat .forge-ui/config.yaml", f"jq . {TRACK_DIR}/plan.json", f"grep -n Button {TRACK_DIR}/plan.md",
                     "grep -rn Button src", "grep -rn Button .", "cat package.json", "cat notes/other.json",
                     f"cat {TRACK_DIR}/*.md", "git status", "git diff --stat", "npm run build", "npx tsc --noEmit",
                     "python3 -c \"print(1)\"", "echo hello", "ls -la src/modules", "cat does/not/exist.json",
@@ -441,7 +441,7 @@ class WriteStep(UiWorld):
         self.allowed(self.sh("npm run build > build.log 2>&1"))
 
     def test_the_directory_comes_from_the_config_and_matching_ignores_case_and_symlinks(self):
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace('outputDir: "src/modules"', 'outputDir: "app/ui"'),
                        encoding="utf-8")
         self.step("ui-verify")
@@ -463,7 +463,7 @@ class WriteStep(UiWorld):
 
     def test_a_broad_output_dir_does_not_swallow_control_plane_and_task_documents(self):
         """outputDir «.» делает модулем весь репозиторий; control-plane, харнес и документы задачи — не код модуля."""
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace('outputDir: "src/modules"', 'outputDir: "."'), encoding="utf-8")
         self.step("ui-verify")
         self.denied(self.write("src/Page.tsx"), "ui-build")
@@ -476,7 +476,7 @@ class WriteStep(UiWorld):
         self.denied(self.sh("echo x > src/Page.tsx"), "ui-build")
 
     def test_default_directory_when_the_project_is_not_initialised(self):
-        (self.root / ".daiver" / "config.yaml").unlink()
+        (self.root / ".forge-ui" / "config.yaml").unlink()
         self.step("ui-verify")
         self.denied(self.write(f"src/modules/X/X.tsx"), "ui-build")
 
@@ -497,7 +497,7 @@ class PageSources(UiWorld):
     def setUp(self):
         super().setUp()
         self.put(self.PAGE, "export default function Orders() { return null; }\n")
-        T.call("daiver_track_manifest", self.root, {"track": KEY, "frame": "main", "set": {"sources": [self.PAGE], "scope": "change"}})
+        T.call("forge_ui_track_manifest", self.root, {"track": KEY, "frame": "main", "set": {"sources": [self.PAGE], "scope": "change"}})
 
     def test_page_files_are_written_only_on_ui_build(self):
         for step in ("ui-design", "ui-verify"):
@@ -558,7 +558,7 @@ class WriteNeedsASignature(UiWorld):
         self.allowed(self.write())
         self.repull()
         self.deny_unsigned("устарела")
-        self.call("daiver_normalize", track=KEY)
+        self.call("forge_ui_normalize", track=KEY)
         self.write_plan()
         self.contract()                                              # писатель снимает прежнее согласие
         self.deny_unsigned("не подписан")
@@ -612,7 +612,7 @@ class SignatureCache(UiWorld):
         entry = self.cache()
         self.assertEqual((entry["schema"], entry["state"]), (1, "ok"))
         self.assertEqual(entry["fp"], mod._fingerprint(self.root, entry["extras"]))
-        self.assertIn("docs/feature-pipeline/STOR-100/ui-spec.md", entry["extras"], "спека стори — вход подписи вне .daiver/")
+        self.assertIn("docs/feature-pipeline/STOR-100/ui-spec.md", entry["extras"], "спека стори — вход подписи вне .forge-ui/")
 
     def test_a_corrupt_or_foreign_cache_is_recomputed(self):
         self.allowed(self.write())
@@ -638,7 +638,7 @@ class SignatureCache(UiWorld):
         spec = T._story_spec_path(self.root, KEY)
         probes = {
             "артефакт трека": self.paths()["planMd"],
-            "конфиг": self.root / ".daiver" / "config.yaml",
+            "конфиг": self.root / ".forge-ui" / "config.yaml",
             "журнал согласий": self.root / "ground" / "approvals.jsonl",
             "спека стори": spec,
         }
@@ -653,18 +653,18 @@ class SignatureCache(UiWorld):
             with self.subTest(input=name):
                 self.assertNotEqual(before, after)
         with tempfile.TemporaryDirectory() as td:                    # «код движка» — вход подписи (обновление форжа)
-            fake = Path(td) / "daiver"
+            fake = Path(td) / "forge_ui"
             fake.mkdir()
             (fake / "x.py").write_text("x = 1\n", encoding="utf-8")
             mod._ENGINE_DIR = Path(td)
             before = mod._fingerprint(self.root, base["extras"])
             (fake / "x.py").write_text("x = 2\n", encoding="utf-8")
             self.assertNotEqual(before, mod._fingerprint(self.root, base["extras"]), "код движка")
-        newfile = self.root / ".daiver" / "tracks" / KEY / "assets" / "hero.svg"
+        newfile = self.root / ".forge-ui" / "tracks" / KEY / "assets" / "hero.svg"
         before = mod._fingerprint(self.root, base["extras"])
         newfile.parent.mkdir(parents=True, exist_ok=True)
         newfile.write_text("<svg/>", encoding="utf-8")
-        self.assertNotEqual(before, mod._fingerprint(self.root, base["extras"]), "новый файл в .daiver/")
+        self.assertNotEqual(before, mod._fingerprint(self.root, base["extras"]), "новый файл в .forge-ui/")
         newfile.unlink()
 
     def test_restoring_mtime_does_not_hide_a_changed_file(self):
@@ -705,7 +705,7 @@ class InlineSvg(UiWorld):
     def test_n1_an_inline_svg_icon_is_denied_in_every_code_file(self):
         for suffix in (".tsx", ".jsx", ".vue", ".svelte", ".ts", ".js", ".mjs", ".html", ".TSX"):
             with self.subTest(suffix=suffix):
-                self.denied(self.write(f"{MODULE}/Close{suffix}", self.ICON), "INV-F5", "daiver_svg_assets",
+                self.denied(self.write(f"{MODULE}/Close{suffix}", self.ICON), "INV-F5", "forge_ui_svg_assets",
                             "data-art-placeholder")
 
     def test_every_write_form_is_checked(self):
@@ -744,7 +744,7 @@ class InlineSvg(UiWorld):
         self.allowed(self.sh(f"grep -c '<svg' {CODE}"))                       # чтение, целей записи нет
 
     def test_n6_the_marked_placeholder_of_an_art_is_allowed_a_drawn_one_is_not(self):
-        live = SA.placeholder("hero", 120, 80)                                # то, что выдаёт daiver_svg_assets
+        live = SA.placeholder("hero", 120, 80)                                # то, что выдаёт forge_ui_svg_assets
         self.allowed(self.write(f"{MODULE}/Hero.tsx", f"export const A = () => ({live});\n"))
         self.allowed(self.write(f"{MODULE}/Hero2.tsx", f"export const A = () => (\n  {self.PLACEHOLDER_SVG}\n);\n"))
         self.allowed(self.write(f"{MODULE}/Hero3.tsx", '<svg data-art-placeholder="hero-big" aria-label="ART MISSING: hero-big.svg" />'))
@@ -798,7 +798,7 @@ class FailClosed(UiWorld):
         dst = Path(tempfile.mkdtemp(prefix="bundle-", dir=str(self.root.parent)))
         shutil.copytree(HOOKS, dst / "hooks", ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "tests", "evals"))
         if engine:
-            shutil.copytree(SCRIPTS / "daiver", dst / "skills" / "forgeui" / "scripts" / "daiver",
+            shutil.copytree(SCRIPTS / "forge_ui", dst / "skills" / "forgeui" / "scripts" / "forge_ui",
                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         return dst
 
@@ -844,7 +844,7 @@ class FailClosed(UiWorld):
 
     def test_engine_that_does_not_import_denies(self):
         b = self.bundle()
-        (b / "skills" / "forgeui" / "scripts" / "daiver" / "plan_contract.py").write_text(
+        (b / "skills" / "forgeui" / "scripts" / "forge_ui" / "plan_contract.py").write_text(
             "raise ImportError('simulated broken engine')\n", encoding="utf-8")
         r = self.run_in(b, "write_file", {"file_path": self.abs(CODE), "content": "x"})
         self.assertEqual(r.returncode, 2, r.stderr)
@@ -852,7 +852,7 @@ class FailClosed(UiWorld):
 
     def test_an_unexpected_error_in_a_check_denies_with_the_reason(self):
         b = self.bundle()
-        cfg = b / "skills" / "forgeui" / "scripts" / "daiver" / "config.py"
+        cfg = b / "skills" / "forgeui" / "scripts" / "forge_ui" / "config.py"
         cfg.write_text(cfg.read_text(encoding="utf-8") + "\n\ndef load(root):\n    raise RuntimeError('boom')\n",
                        encoding="utf-8")
         r = self.run_in(b, "write_file", {"file_path": self.abs(CODE), "content": "x"})
@@ -970,7 +970,7 @@ class PureFunctions(unittest.TestCase):
         m = self.mod
         for pat, yes, no in (("*.json", ["a.json"], ["d/a.json"]), ("**/*.json", ["a.json", "d/a.json", ".d/e/a.json"], ["a.js"]),
                              ("src/**/*.tsx", ["src/a.tsx", "src/x/y/a.tsx"], ["lib/a.tsx"]),
-                             (".daiver/*/vis*", [".daiver/tracks/visual-x"], [".daiver/tracks/k/visual-x"]),
+                             (".forge-ui/*/vis*", [".forge-ui/tracks/visual-x"], [".forge-ui/tracks/k/visual-x"]),
                              ("a?.md", ["ab.md", "AB.MD"], ["abc.md", "a/b.md"]), ("[ab].md", ["a.md"], ["c.md"]),
                              ("[!ab].md", ["c.md"], ["a.md"]), ("a/**", ["a/b", "a/b/c"], ["b/a"]), ("[z-a]", ["[z-a]"], ["z"])):
             r = m._glob_to_re(pat)

@@ -144,19 +144,19 @@ class ConsumersSeeEveryBranch(unittest.TestCase):
 class PhaseToolsRegistry(unittest.TestCase):
     """Поле реестра `phase_tools` (задача 3.4): продуктивные MCP-инструменты шага, которые главный агент не вызывает."""
 
-    # инструментов ещё нет — шаблоны ждут задач 4.x (daiver_screenshot появился в 4.2) (после них эти имена обязаны найтись в движке)
-    PLANNED = {"daiver_verify_*"}
+    # инструментов ещё нет — шаблоны ждут задач 4.x (forge_ui_screenshot появился в 4.2) (после них эти имена обязаны найтись в движке)
+    PLANNED = {"forge_ui_verify_*"}
     # читающие и «оркестраторские» инструменты: в phase_tools не входят (иначе оркестратор заблокировал бы собственную работу)
-    FREE = {"daiver_status", "daiver_init", "daiver_map_append", "daiver_map_lookup", "daiver_outline", "daiver_section",
-            "daiver_source_nodes", "daiver_ds_inventory", "daiver_ds_lookup", "daiver_ds_details", "daiver_ds_requirements",
-            "daiver_color_tokens", "daiver_spec", "daiver_track_manifest", "daiver_capabilities", "daiver_verify_decide", "daiver_frame_states",
-            "daiver_frame_baseline", "daiver_propose_sources", "daiver_directive", "daiver_run"}
+    FREE = {"forge_ui_status", "forge_ui_init", "forge_ui_map_append", "forge_ui_map_lookup", "forge_ui_outline", "forge_ui_section",
+            "forge_ui_source_nodes", "forge_ui_ds_inventory", "forge_ui_ds_lookup", "forge_ui_ds_details", "forge_ui_ds_requirements",
+            "forge_ui_color_tokens", "forge_ui_spec", "forge_ui_track_manifest", "forge_ui_capabilities", "forge_ui_verify_decide", "forge_ui_frame_states",
+            "forge_ui_frame_baseline", "forge_ui_propose_sources", "forge_ui_directive", "forge_ui_run"}
     EXPECTED_UI = {
-        "ui-design": ("daiver_pixso_pull", "daiver_normalize", "daiver_resolve_*", "daiver_plan_write", "daiver_plan_contract"),
-        "ui-build": ("daiver_build_state", "daiver_build_state_set", "daiver_svg_assets"),
-        "ui-verify": ("daiver_screenshot", "daiver_code_compare", "daiver_verify_compare", "daiver_verify_state",
-                      "daiver_verify_state_record", "daiver_render_reference", "daiver_visual_diff", "daiver_visual_review", "daiver_verify_report",
-                      "daiver_e2e_plan", "daiver_e2e_run"),
+        "ui-design": ("forge_ui_pixso_pull", "forge_ui_normalize", "forge_ui_resolve_*", "forge_ui_plan_write", "forge_ui_plan_contract"),
+        "ui-build": ("forge_ui_build_state", "forge_ui_build_state_set", "forge_ui_svg_assets"),
+        "ui-verify": ("forge_ui_screenshot", "forge_ui_code_compare", "forge_ui_verify_compare", "forge_ui_verify_state",
+                      "forge_ui_verify_state_record", "forge_ui_render_reference", "forge_ui_visual_diff", "forge_ui_visual_review", "forge_ui_verify_report",
+                      "forge_ui_e2e_plan", "forge_ui_e2e_run"),
     }
 
     # spec-graph (ветка specgraph): свободные инструменты движка — читающие, оркестраторские и механика без решений модели
@@ -169,7 +169,7 @@ class PhaseToolsRegistry(unittest.TestCase):
         scripts = str(SKILLS / "forgeui" / "scripts")
         if scripts not in sys.path:
             sys.path.insert(0, scripts)
-        from daiver import tools as T
+        from forge_ui import tools as T
         return sorted(T.TOOLS)
 
     @staticmethod
@@ -217,7 +217,7 @@ class PhaseToolsRegistry(unittest.TestCase):
         for step, patterns in self.ui_steps().items():
             for pattern in patterns:
                 with self.subTest(step=step, pattern=pattern):
-                    self.assertRegex(pattern, r"^daiver_[a-z0-9_]+\*?$")
+                    self.assertRegex(pattern, r"^forge_ui_[a-z0-9_]+\*?$")
         tools = self.engine_tools()
         for step, patterns in self.ui_steps().items():
             for pattern in patterns:
@@ -232,11 +232,11 @@ class PhaseToolsRegistry(unittest.TestCase):
         cover = {step: [t for t in tools if any(fnmatch.fnmatchcase(t, p) for p in patterns)]
                  for step, patterns in self.ui_steps().items()}
         self.assertEqual(cover, {
-            "ui-design": ["daiver_normalize", "daiver_pixso_pull", "daiver_plan_contract", "daiver_plan_write",
-                          "daiver_resolve_candidates", "daiver_resolve_finalize", "daiver_resolve_query", "daiver_resolve_report"],
-            "ui-build": ["daiver_build_state", "daiver_build_state_set", "daiver_svg_assets"],
-            "ui-verify": ["daiver_code_compare", "daiver_e2e_plan", "daiver_e2e_run", "daiver_render_reference", "daiver_screenshot", "daiver_verify_compare", "daiver_verify_report",
-                          "daiver_verify_state", "daiver_verify_state_record", "daiver_visual_diff", "daiver_visual_review"],
+            "ui-design": ["forge_ui_normalize", "forge_ui_pixso_pull", "forge_ui_plan_contract", "forge_ui_plan_write",
+                          "forge_ui_resolve_candidates", "forge_ui_resolve_finalize", "forge_ui_resolve_query", "forge_ui_resolve_report"],
+            "ui-build": ["forge_ui_build_state", "forge_ui_build_state_set", "forge_ui_svg_assets"],
+            "ui-verify": ["forge_ui_code_compare", "forge_ui_e2e_plan", "forge_ui_e2e_run", "forge_ui_render_reference", "forge_ui_screenshot", "forge_ui_verify_compare", "forge_ui_verify_report",
+                          "forge_ui_verify_state", "forge_ui_verify_state_record", "forge_ui_visual_diff", "forge_ui_visual_review"],
         })
 
     def test_every_engine_tool_has_an_owner(self):
@@ -251,40 +251,40 @@ class PhaseToolsRegistry(unittest.TestCase):
         self.assertEqual(set(self.engine_tools()) & self.FREE, self.FREE, "в FREE остался инструмент, которого в движке нет")
 
     def test_orchestrator_tools_never_become_productive(self):
-        """Оркестратор сам вызывает daiver_init (первый запуск) и daiver_map_append (после «да» пользователя, согласие ui-map-<KEY>)."""
-        for tool in ("daiver_init", "daiver_map_append", "daiver_status"):
+        """Оркестратор сам вызывает forge_ui_init (первый запуск) и forge_ui_map_append (после «да» пользователя, согласие ui-map-<KEY>)."""
+        for tool in ("forge_ui_init", "forge_ui_map_append", "forge_ui_status"):
             for variant in (tool, f"mcp__forge-ui__{tool}"):
                 with self.subTest(tool=variant):
                     self.assertEqual(BR.tool_steps(variant), ())
 
     def test_lookup_by_step_and_tool(self):
-        self.assertEqual(BR.phase_tool("ui-design", "mcp__forge-ui__daiver_resolve_finalize"), "daiver_resolve_*")
-        self.assertEqual(BR.phase_tool("ui-design", "daiver_plan_contract"), "daiver_plan_contract")
-        self.assertIsNone(BR.phase_tool("ui-build", "mcp__forge-ui__daiver_plan_write"), "чужой шаг")
-        self.assertIsNone(BR.phase_tool("ui-design", "mcp__forge-ui__daiver_status"))
-        self.assertIsNone(BR.phase_tool("fix-diag", "mcp__forge-ui__daiver_plan_write"), "у fix-ветки инструментов нет")
-        self.assertIsNone(BR.phase_tool("04-build-T1", "daiver_build_state_set"), "full-путь реестру не принадлежит")
-        self.assertIsNone(BR.phase_tool(None, "daiver_plan_write"))
-        self.assertIsNone(BR.phase_tool(["ui-design"], "daiver_plan_write"), "id шага — строка; нехэшируемое не роняет хук")
-        self.assertIsNone(BR.phase_tool({"id": "ui-design"}, "daiver_plan_write"))
+        self.assertEqual(BR.phase_tool("ui-design", "mcp__forge-ui__forge_ui_resolve_finalize"), "forge_ui_resolve_*")
+        self.assertEqual(BR.phase_tool("ui-design", "forge_ui_plan_contract"), "forge_ui_plan_contract")
+        self.assertIsNone(BR.phase_tool("ui-build", "mcp__forge-ui__forge_ui_plan_write"), "чужой шаг")
+        self.assertIsNone(BR.phase_tool("ui-design", "mcp__forge-ui__forge_ui_status"))
+        self.assertIsNone(BR.phase_tool("fix-diag", "mcp__forge-ui__forge_ui_plan_write"), "у fix-ветки инструментов нет")
+        self.assertIsNone(BR.phase_tool("04-build-T1", "forge_ui_build_state_set"), "full-путь реестру не принадлежит")
+        self.assertIsNone(BR.phase_tool(None, "forge_ui_plan_write"))
+        self.assertIsNone(BR.phase_tool(["ui-design"], "forge_ui_plan_write"), "id шага — строка; нехэшируемое не роняет хук")
+        self.assertIsNone(BR.phase_tool({"id": "ui-design"}, "forge_ui_plan_write"))
         self.assertIsNone(BR.phase_tool("ui-design", None))
         self.assertIsNone(BR.phase_tool("ui-design", ""))
-        self.assertEqual(BR.tool_steps("mcp__forge-ui__daiver_build_state_set"), ("ui-build",))
-        self.assertEqual(BR.tool_steps("mcp__forge-ui__daiver_resolve_anything"), ("ui-design",), "шаблон fnmatch")
-        self.assertEqual(BR.tool_steps("mcp__forge-ui__daiver_verify_state_record"), ("ui-verify",))
-        self.assertEqual(BR.tool_steps("mcp__forge-ui__daiver_verify_decide"), (), "решение человека вносит оркестратор — инструмент свободен")
+        self.assertEqual(BR.tool_steps("mcp__forge-ui__forge_ui_build_state_set"), ("ui-build",))
+        self.assertEqual(BR.tool_steps("mcp__forge-ui__forge_ui_resolve_anything"), ("ui-design",), "шаблон fnmatch")
+        self.assertEqual(BR.tool_steps("mcp__forge-ui__forge_ui_verify_state_record"), ("ui-verify",))
+        self.assertEqual(BR.tool_steps("mcp__forge-ui__forge_ui_verify_decide"), (), "решение человека вносит оркестратор — инструмент свободен")
         self.assertEqual(BR.tool_steps("mcp__atlassian__create_issue"), ())
 
     def test_the_server_prefix_does_not_matter_and_the_case_does(self):
-        self.assertEqual(BR.tool_basename("mcp__forge-ui__daiver_plan_write"), "daiver_plan_write")
-        self.assertEqual(BR.tool_basename("mcp__some__server__daiver_plan_write"), "daiver_plan_write")
-        self.assertEqual(BR.tool_basename("daiver_plan_write"), "daiver_plan_write")
+        self.assertEqual(BR.tool_basename("mcp__forge-ui__forge_ui_plan_write"), "forge_ui_plan_write")
+        self.assertEqual(BR.tool_basename("mcp__some__server__forge_ui_plan_write"), "forge_ui_plan_write")
+        self.assertEqual(BR.tool_basename("forge_ui_plan_write"), "forge_ui_plan_write")
         self.assertEqual(BR.tool_basename(None), "")
-        self.assertEqual(BR.tool_steps("mcp__forge-ui__DAIVER_PLAN_WRITE"), ())
+        self.assertEqual(BR.tool_steps("mcp__forge-ui__FORGE_UI_PLAN_WRITE"), ())
 
     def test_the_brief_leaves_orchestrator_tools_to_the_orchestrator(self):
         brief = (SKILLS / "forgeui" / "SKILL.md").read_text(encoding="utf-8")
-        for tool in ("daiver_map_append", "daiver_init"):
+        for tool in ("forge_ui_map_append", "forge_ui_init"):
             self.assertIn(tool, brief)
             self.assertEqual(BR.tool_steps(tool), (), f"бриф велит оркестратору вызывать {tool} — в phase_tools ему не место")
 

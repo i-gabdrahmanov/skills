@@ -4,8 +4,8 @@
 (interactive: нужное называется один раз и после записи в манифест вопроса нет; autonomous: именованный `blocked` с именем кадра и `supply`); dev-сервер на
 настоящей команде `python -m http.server` (старт, ожидание адреса, гарантированное завершение ВСЕЙ группы вместе с потомками, повтор остановки, чужой работающий
 сервер не стартует и не глушится, сервер не поднялся / умер — `implementation-unreachable` с хвостом вывода, interactive отказывает до запуска любого процесса);
-рецепт открытия: записан `daiver_track_manifest`, переиспользован `daiver_verify_state`; пин рецепта, clip и viewport: первая записанная итерация закрепляет,
-`daiver_screenshot` отказывает на отличающиеся, waitMs и адрес не пинятся.
+рецепт открытия: записан `forge_ui_track_manifest`, переиспользован `forge_ui_verify_state`; пин рецепта, clip и viewport: первая записанная итерация закрепляет,
+`forge_ui_screenshot` отказывает на отличающиеся, waitMs и адрес не пинятся.
 """
 from __future__ import annotations
 
@@ -20,10 +20,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver.verify import devserver as DS  # noqa: E402
-from daiver.verify import implementation as IMPL  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui.verify import devserver as DS  # noqa: E402
+from forge_ui.verify import implementation as IMPL  # noqa: E402
 from test_verify_state import World, defect  # noqa: E402
 
 OPEN = {"actions": [{"verb": "click", "selector": "#open-modal"}], "clipSelector": ".modal"}
@@ -74,7 +74,7 @@ class Resolution(unittest.TestCase):
         r = IMPL.resolve(m, None, "interactive")
         self.assertEqual(len(r["ask"]), 1)
         self.assertIn("ОДИН раз", r["need"][0])
-        self.assertIn("daiver_track_manifest", r["need"][0])
+        self.assertIn("forge_ui_track_manifest", r["need"][0])
         self.assertNotIn("blocked", r)
 
     def test_autonomous_blocks_by_name_with_the_frame_and_supply(self):
@@ -224,9 +224,9 @@ class Recipes(World):
         (d / "snapshot.json").write_text(json.dumps(self.snap(recipe, viewport)), encoding="utf-8")
 
     def shot(self, n, **kw):
-        args = {"track": self.TB.TRACK, "url": "http://127.0.0.1:1/", "iterationDir": f".daiver/tracks/{self.TB.TRACK}/verify/iter-{n}", "waitMs": 2000}
+        args = {"track": self.TB.TRACK, "url": "http://127.0.0.1:1/", "iterationDir": f".forge-ui/tracks/{self.TB.TRACK}/verify/iter-{n}", "waitMs": 2000}
         args.update(kw)
-        return T.call("daiver_screenshot", self.root, args)
+        return T.call("forge_ui_screenshot", self.root, args)
 
     def test_the_open_recipe_is_saved_once_and_reused(self):
         m = TR.load(self.root, self.TB.TRACK)
@@ -234,7 +234,7 @@ class Recipes(World):
         TR.save(self.root, m)
         a = self.opened(frame="popup")
         self.assertEqual(len(a["implementation"]["ask"]), 2, "адрес и рецепт спрошены")
-        T.call("daiver_track_manifest", self.root, {"track": self.TB.TRACK, "frame": "popup", "set": {"url": "https://app/page", "open": OPEN}})
+        T.call("forge_ui_track_manifest", self.root, {"track": self.TB.TRACK, "frame": "popup", "set": {"url": "https://app/page", "open": OPEN}})
         b = self.opened(frame="popup")
         self.assertEqual((b["implementation"]["url"], b["implementation"]["open"]), ("https://app/page", OPEN))
         self.assertNotIn("need", b["implementation"], "вопроса больше нет")
@@ -242,7 +242,7 @@ class Recipes(World):
         self.assertIn("iter-1", b["iterationDir"])
 
     def test_the_state_tool_names_the_blocker_in_autonomous_mode(self):
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace("mode: interactive", "mode: autonomous", 1), encoding="utf-8")
         a = self.opened()
         self.assertEqual((a["mode"], a["blocked"], a["implementation"]["frame"]), ("autonomous", "no-implementation", "main"))
@@ -278,7 +278,7 @@ class Recipes(World):
     def test_viewport_drift_is_refused(self):
         self.fake(1, {})
         self.rec(1)
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         text = cfg.read_text(encoding="utf-8")
         self.assertIn("viewport: { width: 1280, height: 900 }", text)
         cfg.write_text(text.replace("viewport: { width: 1280, height: 900 }", "viewport: { width: 1024, height: 900 }"), encoding="utf-8")

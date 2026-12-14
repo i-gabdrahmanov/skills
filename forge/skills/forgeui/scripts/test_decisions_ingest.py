@@ -1,7 +1,7 @@
 """test_decisions_ingest.py — приём файла решений и ручных меток (задача 5.4, спека §14.10–§14.11, INV-C34, D9, QG-P6).
 
 Пинит: отображение ответов в запись итерации по всем четырём видам (fix с заметкой дословно, skip → declined, false_positive → noise с именем решившего, reported — ручные метки)
-и ту же сводку в ответе `daiver_verify_report`; метка → пункт `source: review`, `zone: vision`, `severity: major`, `problem` = заметка ДОСЛОВНО, `pin` = рамка при `side: impl`
+и ту же сводку в ответе `forge_ui_verify_report`; метка → пункт `source: review`, `zone: vision`, `severity: major`, `problem` = заметка ДОСЛОВНО, `pin` = рамка при `side: impl`
 (`designPin` на макете), `nodeId` → `impl`; метка не блокирует clean (vision) и едет по итерациям со СВОИМ id; метка на несуществующую картинку, метка поверх чужого id и негодная метка
 (пустая заметка, чужая сторона, нечисловая рамка, чужой id) называются поимённо, а не молча теряются; метка другого кадра — в `foreign` и в этом проходе не применяется; позднее
 `decidedAt` выигрывает, при равных кадр сильнее трека; чужая версия схемы — отказ; решение, принятое про другой кадр, — `answeredElsewhere`.
@@ -16,9 +16,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _testkit as K  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver.verify import decisions as DEC  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui.verify import decisions as DEC  # noqa: E402
 from test_verify_state import World, defect  # noqa: E402
 
 
@@ -168,13 +168,13 @@ class Marks(World):
         self.assertEqual(d["c"]["decision"]["note"], "поправить дословно: отступ 16")
         self.assertFalse(d["d"].get("decision"))
         self.assertEqual(d["user-1-1"]["problem"], mark()["note"])
-        rep = T.call("daiver_verify_report", self.root, {"track": self.TB.TRACK, "iterationDir": it.relative_to(self.root).as_posix()})
+        rep = T.call("forge_ui_verify_report", self.root, {"track": self.TB.TRACK, "iterationDir": it.relative_to(self.root).as_posix()})
         self.assertEqual(rep["decisions"], dict(want, rejectedMarks=[]), "отчёт читает файл тем же кодом, что запись итерации")
 
     def test_the_report_names_rejected_marks_and_file_problems(self):
         it = self.iteration(1, picture=True)
         self.put([mark(1), mark(2, it=7, iteration="iter-7"), mark(3, note="")])
-        rep = T.call("daiver_verify_report", self.root, {"track": self.TB.TRACK, "iterationDir": it.relative_to(self.root).as_posix()})
+        rep = T.call("forge_ui_verify_report", self.root, {"track": self.TB.TRACK, "iterationDir": it.relative_to(self.root).as_posix()})
         self.assertEqual(rep["decisions"]["reported"], ["user-1-1"])
         self.assertEqual(len(rep["decisions"]["rejectedMarks"]), 1)
         self.assertIn("user-7-2", rep["decisions"]["rejectedMarks"][0])

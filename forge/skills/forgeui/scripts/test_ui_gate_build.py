@@ -36,10 +36,10 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[2] / "hooks"))
 
 import test_build_state as TB  # noqa: E402 — построители синтетического экрана (panel, screen, build_repo, set_canon)
-from daiver import build_gate as BG  # noqa: E402
-from daiver import init as I  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver import tools as T  # noqa: E402
+from forge_ui import build_gate as BG  # noqa: E402
+from forge_ui import init as I  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
 
 GATE = HERE / "ui_gate.py"
 TRACK = TB.TRACK
@@ -125,8 +125,8 @@ class Gate(unittest.TestCase):
                    "scanPaths": ["lib"], "buildCommand": command or "npm run build"}
         res = I.init(root, answers)
         self.assertTrue(res["ok"], res)
-        if command is None:                              # daiver_init команду требует; без неё конфиг бывает только после правки руками
-            cfg = root / ".daiver" / "config.yaml"
+        if command is None:                              # forge_ui_init команду требует; без неё конфиг бывает только после правки руками
+            cfg = root / ".forge-ui" / "config.yaml"
             cfg.write_text(re.sub(r"(?m)^  buildCommand:.*$", "  buildCommand: null", cfg.read_text(encoding="utf-8")), encoding="utf-8")
         TB.build_repo(root, node if node is not None else TB.screen())
         if verdicts:
@@ -139,16 +139,16 @@ class Gate(unittest.TestCase):
 
     def build_section(self, sid: str, root: Optional[Path] = None) -> None:
         root = root or self.root
-        self.call("daiver_build_state_set", root, sectionId=sid, status="in_progress")
-        h = self.call("daiver_section", root, sectionId=sid, weightBudget=TB.BUDGET)["section"]["hash"]
+        self.call("forge_ui_build_state_set", root, sectionId=sid, status="in_progress")
+        h = self.call("forge_ui_section", root, sectionId=sid, weightBudget=TB.BUDGET)["section"]["hash"]
         rel = f"src/modules/orders/{sid.upper()}.tsx"
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text("export {};\n", encoding="utf-8")
-        self.call("daiver_build_state_set", root, sectionId=sid, status="done", outputs=[rel], hash=h)
+        self.call("forge_ui_build_state_set", root, sectionId=sid, status="done", outputs=[rel], hash=h)
 
     def built(self, command: Optional[str] = "UNSET", ids=("p1", "p2", "p3")) -> Path:
         self.world(command)
-        self.call("daiver_build_state")
+        self.call("forge_ui_build_state")
         for sid in ids:
             self.build_section(sid)
         return self.root
@@ -179,7 +179,7 @@ class Order(Gate):
 
     def test_a_pending_section_means_not_ready_and_the_command_is_not_even_started(self):
         self.world()
-        self.call("daiver_build_state")
+        self.call("forge_ui_build_state")
         self.build_section("p1")
         r = self.gate()
         self.assertEqual(r.returncode, 1)
@@ -193,7 +193,7 @@ class Order(Gate):
         self.marker().unlink()
         TB.set_canon(self.root, TB.screen(edited=("p2",)))
         TB.replan_now(self.root)
-        self.call("daiver_build_state")
+        self.call("forge_ui_build_state")
         r = self.gate()
         self.assertEqual(r.returncode, 1)
         self.assertIn("p2 (stale)", r.stderr)
@@ -231,7 +231,7 @@ class Order(Gate):
         r = self.gate()
         self.assertEqual(r.returncode, 1)
         self.assertIn("build-state нет", r.stderr)
-        self.assertIn("daiver_build_state", r.stderr)
+        self.assertIn("forge_ui_build_state", r.stderr)
 
     def test_a_missing_build_command_is_a_problem_of_its_own_and_nothing_runs(self):
         self.built(command=None)
@@ -250,7 +250,7 @@ class Order(Gate):
         r = self.gate()
         self.assertEqual(r.returncode, 1)
         self.assertIn("трека «STOR-100» нет", r.stderr)
-        self.assertIn("нет .daiver/config.yaml", r.stderr)
+        self.assertIn("нет .forge-ui/config.yaml", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
 
     def test_every_frame_of_the_track_must_be_built_and_the_unbuilt_one_is_named(self):
@@ -266,7 +266,7 @@ class Order(Gate):
 
     def test_a_section_without_code_does_not_hold_the_gate(self):
         self.world(node=TB.decor_screen(named=("p2",)), verdicts={"p2": "ignore"})
-        out = self.call("daiver_build_state")
+        out = self.call("forge_ui_build_state")
         self.assertEqual(out["noCode"], ["p2"])
         self.build_section("p1")
         self.build_section("p3")
@@ -293,7 +293,7 @@ class Command(Gate):
     def test_the_fix_cycle_a_red_gate_turns_green_when_the_command_does(self):
         self.built(self.cmd("fail"))
         self.assertEqual(self.gate().returncode, 1)
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace(" fail", " ok"), encoding="utf-8")
         self.assertEqual(self.gate().returncode, 0)
 
@@ -417,7 +417,7 @@ class Cli(Gate):
         red = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", timeout=120)
         self.assertEqual(red.returncode, 1, red.stdout + red.stderr)
         self.assertIn("ui-build: FAILED", red.stdout)
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace(" fail", " ok"), encoding="utf-8")
         green = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", timeout=120)
         self.assertEqual(green.returncode, 0, green.stdout + green.stderr)
@@ -448,34 +448,34 @@ class ModalSample(Gate):
                             "scanPaths": ["lib"], "buildCommand": self.cmd("ran")})
         self.assertTrue(res["ok"], res)
         TB.write_ds(root, ["ModalHeader", "ModalAction"])
-        inbox = root / ".daiver" / "inbox"
+        inbox = root / ".forge-ui" / "inbox"
         inbox.mkdir(parents=True)
         shutil.copyfile(str(TB.FIXTURE), str(inbox / "main.dsl.json"))
-        self.call("daiver_pixso_pull", dslPath=".daiver/inbox/main.dsl.json", frameUrl=TB.URL, frame="main")
-        self.call("daiver_normalize")
-        fin = lambda v: self.call("daiver_resolve_finalize", verdict=v)                      # noqa: E731
+        self.call("forge_ui_pixso_pull", dslPath=".forge-ui/inbox/main.dsl.json", frameUrl=TB.URL, frame="main")
+        self.call("forge_ui_normalize")
+        fin = lambda v: self.call("forge_ui_resolve_finalize", verdict=v)                      # noqa: E731
         fin({"nodeId": "2:153702", "decision": "local", "confidence": "high", "rationale": "оболочка экрана"})
         fin({"nodeId": "2:153703", "decision": "component", "component": "ModalHeader", "confidence": "high", "rationale": "шапка"})
         fin({"nodeId": "2:153704", "decision": "component", "component": "ModalAction", "confidence": "high", "rationale": "действия"})
-        self.call("daiver_resolve_report")
-        self.call("daiver_plan_write")
+        self.call("forge_ui_resolve_report")
+        self.call("forge_ui_plan_write")
         self.assertEqual(self.gate().returncode, 1, "до сборки гейт красный")
-        self.call("daiver_build_state")
-        self.call("daiver_build_state_set", sectionId="2:153702", status="in_progress")
-        h = self.call("daiver_section", sectionId="2:153702", weightBudget=24000)["section"]["hash"]
+        self.call("forge_ui_build_state")
+        self.call("forge_ui_build_state_set", sectionId="2:153702", status="in_progress")
+        h = self.call("forge_ui_section", sectionId="2:153702", weightBudget=24000)["section"]["hash"]
         files = ["src/modules/modal/Modal.tsx", "src/modules/modal/mocks.ts"]
         for f in files:
             (root / f).parent.mkdir(parents=True, exist_ok=True)
             (root / f).write_text("export {};\n", encoding="utf-8")
         self.assertEqual(self.gate().returncode, 1, "секция начата, но не закрыта")
-        self.call("daiver_build_state_set", sectionId="2:153702", status="done", outputs=files, hash=h)
+        self.call("forge_ui_build_state_set", sectionId="2:153702", status="done", outputs=files, hash=h)
         r = self.gate()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(self.marker().is_file())
 
 
 class Hygiene(unittest.TestCase):
-    PATHS = (HERE / "daiver" / "build_gate.py", HERE / "ui_gate.py")
+    PATHS = (HERE / "forge_ui" / "build_gate.py", HERE / "ui_gate.py")
 
     def test_modules_keep_the_python_floor_and_the_encoding_rule_and_use_no_time_or_randomness(self):
         for path in self.PATHS:
@@ -493,7 +493,7 @@ class Hygiene(unittest.TestCase):
                 self.assertNotIsInstance(n, ast.NamedExpr, f"{path.name}:{getattr(n, 'lineno', '?')}: walrus")
 
     def test_the_gate_module_writes_no_project_files(self):
-        text = (HERE / "daiver" / "build_gate.py").read_text(encoding="utf-8")
+        text = (HERE / "forge_ui" / "build_gate.py").read_text(encoding="utf-8")
         for needle in (".write_text(", ".write_bytes(", "os.environ", "shutil", "unlink", "rmtree"):
             self.assertNotIn(needle, text, f"гейт только читает: {needle}")
 

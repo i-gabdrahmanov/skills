@@ -19,13 +19,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from daiver import canon as C  # noqa: E402
-from daiver import names as N  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver.ingest import detect as DT  # noqa: E402
-from daiver.ingest import pixso as PX  # noqa: E402
-from daiver.pixso import dsl as D  # noqa: E402
+from forge_ui import canon as C  # noqa: E402
+from forge_ui import names as N  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui.ingest import detect as DT  # noqa: E402
+from forge_ui.ingest import pixso as PX  # noqa: E402
+from forge_ui.pixso import dsl as D  # noqa: E402
 
 FIXTURE = HERE.parent / "fixtures" / "pixso-modal" / "dsl.json"
 URL = "https://pixso.example/a?item-id=2:153702"
@@ -67,9 +67,9 @@ class OnFixture(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         shutil.copyfile(str(FIXTURE), str(self.root / "dsl.json"))
-        T.call("daiver_pixso_pull", self.root, {"track": "STOR-100", "dslPath": "dsl.json", "frameUrl": URL})
-        self.out = T.call("daiver_normalize", self.root, {"track": "STOR-100"})
-        self.path = self.root / ".daiver/tracks/STOR-100/visual-requirements.canonical.json"
+        T.call("forge_ui_pixso_pull", self.root, {"track": "STOR-100", "dslPath": "dsl.json", "frameUrl": URL})
+        self.out = T.call("forge_ui_normalize", self.root, {"track": "STOR-100"})
+        self.path = self.root / ".forge-ui/tracks/STOR-100/visual-requirements.canonical.json"
         self.env = C.read_canonical(self.path)
 
     def tearDown(self):
@@ -111,27 +111,27 @@ class OnFixture(unittest.TestCase):
 
     def test_repeat_is_byte_identical(self):
         first = self.path.read_bytes()
-        T.call("daiver_normalize", self.root, {"track": "STOR-100"})
+        T.call("forge_ui_normalize", self.root, {"track": "STOR-100"})
         self.assertEqual(self.path.read_bytes(), first)
 
     def test_refusals(self):
         with self.assertRaises(T.ToolError) as cm:
-            T.call("daiver_normalize", self.root, {"track": "NOPE-1"})
-        self.assertIn("daiver_pixso_pull", str(cm.exception))
-        req = self.root / ".daiver/tracks/STOR-100/visual-requirements.pixso.json"
+            T.call("forge_ui_normalize", self.root, {"track": "NOPE-1"})
+        self.assertIn("forge_ui_pixso_pull", str(cm.exception))
+        req = self.root / ".forge-ui/tracks/STOR-100/visual-requirements.pixso.json"
         original = req.read_text(encoding="utf-8")
         req.write_text(original + " ", encoding="utf-8")
         with self.assertRaises(T.ToolError) as cm:
-            T.call("daiver_normalize", self.root, {"track": "STOR-100"})
+            T.call("forge_ui_normalize", self.root, {"track": "STOR-100"})
         self.assertIn("мимо pull", str(cm.exception))
         req.unlink()
         with self.assertRaises(T.ToolError) as cm:
-            T.call("daiver_normalize", self.root, {"track": "STOR-100"})
+            T.call("forge_ui_normalize", self.root, {"track": "STOR-100"})
         self.assertIn("нет", str(cm.exception))
         with self.assertRaises(T.ToolError):
-            T.call("daiver_normalize", self.root, {"track": "STOR-100", "frame": "ghost"})
+            T.call("forge_ui_normalize", self.root, {"track": "STOR-100", "frame": "ghost"})
         with self.assertRaises(T.ToolError):
-            T.call("daiver_normalize", self.root, {"track": "STOR-100", "outPath": "x.json"})   # outPath не принимается
+            T.call("forge_ui_normalize", self.root, {"track": "STOR-100", "outPath": "x.json"})   # outPath не принимается
 
     def test_unknown_and_figma_formats_are_named_refusals(self):
         m = TR.load(self.root, "STOR-100")
@@ -143,7 +143,7 @@ class OnFixture(unittest.TestCase):
             m["frames"][0]["requirement"]["sha256"] = TR.sha256_file(req)
             TR.save(self.root, m)
             with self.assertRaises(T.ToolError, msg=content) as cm:
-                T.call("daiver_normalize", self.root, {"track": "STOR-100"})
+                T.call("forge_ui_normalize", self.root, {"track": "STOR-100"})
             self.assertIn(needle, str(cm.exception))
 
 

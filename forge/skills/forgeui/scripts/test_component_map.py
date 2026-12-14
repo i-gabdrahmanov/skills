@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_component_map.py — карта компонентов `.daiver/component-map.yaml`: lookup и append (задача 2.1; QG U7, N7).
+"""test_component_map.py — карта компонентов `.forge-ui/component-map.yaml`: lookup и append (задача 2.1; QG U7, N7).
 
 Пинит: сопоставление имени без учёта регистра и разделителей (имена — настоящие, из образца «Modal»:
 «Modal Header», «Modal Action», «Button Function», «Steps=OFF», «Stroke / Arrows / Small_Left»…); все виды
@@ -13,7 +13,7 @@ record_approval.py; поверхность MCP-инструментов (в то
 
 Что НЕ проверено данными: образца боевой карты нет — формы `import` (default / {name} / named ≠ имени),
 регистр regex, роль `variants` и `wrapper.nameMap` выведены из текста спеки (допущения названы в докстринге
-daiver/component_map.py). Правила в тестах синтетические, но имена узлов — настоящие.
+forge_ui/component_map.py). Правила в тестах синтетические, но имена узлов — настоящие.
 """
 from __future__ import annotations
 
@@ -31,16 +31,16 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[2] / "hooks"))
 
 import forge_events as FE  # noqa: E402
-from daiver import component_map as CM  # noqa: E402
-from daiver import init as I  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver.ingest import normalize as NZ  # noqa: E402
-from daiver.pixso import pull as PP  # noqa: E402
+from forge_ui import component_map as CM  # noqa: E402
+from forge_ui import init as I  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui.ingest import normalize as NZ  # noqa: E402
+from forge_ui.pixso import pull as PP  # noqa: E402
 
 FIXTURE = HERE.parent / "fixtures" / "pixso-modal" / "dsl.json"
 RECORD_APPROVAL = HERE.parents[1] / "pipeline-state" / "scripts" / "record_approval.py"
-MCP_SERVER = HERE.parents[2] / "hooks" / "daiver_mcp.py"
+MCP_SERVER = HERE.parents[2] / "hooks" / "forge_ui_mcp.py"
 
 # Схема карты из спеки §5.2 ДОСЛОВНО (4 пробела отступа, комментарии, flow-коллекции, default: true вместе
 # с named): единственный образец формата, который у нас есть.
@@ -142,7 +142,7 @@ class Base(unittest.TestCase):
 
     @property
     def map_path(self) -> Path:
-        return self.root / ".daiver" / "component-map.yaml"
+        return self.root / ".forge-ui" / "component-map.yaml"
 
     def write_map(self, text: str) -> None:
         self.map_path.parent.mkdir(parents=True, exist_ok=True)
@@ -174,6 +174,66 @@ class Base(unittest.TestCase):
 
 
 # ── имена ────────────────────────────────────────────────────────────────────
+
+class DeployedMapFormat(unittest.TestCase):
+    def test_icon_category_path_is_explicit_and_does_not_change_other_icons(self):
+        text = '''icons:
+  import: {path: "@fixture/icons"}
+rules:
+  - match: Close
+    outcome: icon
+    icon: Cancel
+    import: {path: "@fixture/icons/24/Stroke/UserInterface"}
+  - match: Done
+    outcome: icon
+    icon: Approve
+'''
+        parsed = CM.parse_text(text)
+        self.assertEqual(parsed.problems, [])
+        self.assertEqual(parsed.find('Close')['import']['statement'],
+                         'import { Cancel } from "@fixture/icons/24/Stroke/UserInterface";')
+        self.assertEqual(parsed.find('Done')['import']['path'], '@fixture/icons')
+
+    def document(self):
+        return {
+            "library": {"import": {"path": "@fixture/ui", "named": True}},
+            "icons": {"import": {"path": "@fixture/icons", "named": True}, "nameMap": {}, "fallback": "ask"},
+            "rules": [
+                {"match": {"figmaName": name}, "component": component,
+                 "import": {"path": "@fixture/ui", "named": True}, "note": "Заметка: title из text-1"}
+                for name, component in (("Modal Header", "ModalHeader"), ("Divider", "Divider"), ("Switches", "Switch"))
+            ] + [{"match": {"figmaName": name}, "resolution": "local", "note": "Локальный компонент"}
+                 for name in ("_SteperSmall", "Row item", "StatusSticker")]}
+
+    def test_flow_and_block_maps_keep_six_rules_imports_and_notes(self):
+        from forge_ui import yamlite as Y
+        doc = self.document()
+        for text in (json.dumps(doc, ensure_ascii=False, indent=2), Y.dumps(doc)):
+            parsed = CM.parse_text(text)
+            self.assertEqual(parsed.problems, [])
+            self.assertEqual(len(parsed.rules), 6)
+            for raw in doc['rules']:
+                hit = parsed.find(raw['match']['figmaName'])
+                self.assertTrue(hit['hit'])
+                self.assertEqual(hit['rule']['note'], raw['note'])
+                if 'component' in raw:
+                    self.assertEqual(hit['component'], raw['component'])
+                    self.assertEqual(hit['import']['statement'],
+                                     'import { ' + raw['component'] + ' } from "@fixture/ui";')
+                else:
+                    self.assertEqual(hit['outcome'], 'local')
+            self.assertEqual(parsed.rules[0].as_dict()['note'], doc['rules'][0]['note'])
+
+    def test_compatibility_does_not_swallow_unknown_or_conflicting_fields(self):
+        for patch in ({'typo': 1}, {'resolution': 'local', 'outcome': 'component'}, {'note': 42},
+                      {'import': {'path': '@fixture/ui', 'named': False, 'default': False}}):
+            doc = self.document()
+            doc['rules'][0].update(patch)
+            self.assertTrue(CM.parse_text(json.dumps(doc)).problems, patch)
+        doc = self.document()
+        doc['rules'][0]['match']['unknown'] = 'x'
+        self.assertTrue(CM.parse_text(json.dumps(doc)).problems)
+
 
 class NameKeys(unittest.TestCase):
     def test_case_and_separators_do_not_matter(self):
@@ -627,7 +687,7 @@ class StrictReading(Base):
     def test_missing_map_is_a_miss_with_a_pointer_to_init(self):
         r = self.lookup("Badge")
         self.assertFalse(r["hit"])
-        self.assertIn("daiver_init", r["note"])
+        self.assertIn("forge_ui_init", r["note"])
         self.assertFalse(self.map_path.exists(), "lookup ничего не создаёт")
 
     def test_unreadable_files_are_named(self):
@@ -638,13 +698,13 @@ class StrictReading(Base):
         self.map_path.mkdir()
         self.assertIn("не файл", self.refused(self.lookup, "A"))
 
-    def test_map_file_comes_from_config_and_stays_inside_daiver(self):
-        cfg = self.root / ".daiver" / "config.yaml"
+    def test_map_file_comes_from_config_and_stays_inside_forge_ui(self):
+        cfg = self.root / ".forge-ui" / "config.yaml"
         cfg.parent.mkdir(parents=True, exist_ok=True)
         cfg.write_text("library:\n  mapFile: ./shared.yaml\n", encoding="utf-8")
-        (self.root / ".daiver" / "shared.yaml").write_text(BASE_MAP, encoding="utf-8")
+        (self.root / ".forge-ui" / "shared.yaml").write_text(BASE_MAP, encoding="utf-8")
         self.assertTrue(self.lookup("Modal Header")["hit"])
-        self.assertEqual(CM.load(self.root).rel, ".daiver/shared.yaml")
+        self.assertEqual(CM.load(self.root).rel, ".forge-ui/shared.yaml")
         for bad in ("../x.yaml", "/etc/x.yaml", "a\\\\b.yaml", "~/x.yaml"):
             cfg.write_text(f'library:\n  mapFile: "{bad}"\n', encoding="utf-8")
             self.assertIn("library.mapFile", self.refused(self.lookup, "A"), bad)
@@ -740,7 +800,7 @@ class AppendConsent(Base):
     def test_with_consent_the_rule_is_added_and_works(self):
         self.approve()
         res = self.append(NEW_RULE)
-        self.assertEqual((res["ok"], res["file"], res["index"]), (True, ".daiver/component-map.yaml", 7))
+        self.assertEqual((res["ok"], res["file"], res["index"]), (True, ".forge-ui/component-map.yaml", 7))
         self.assertEqual(res["rule"], NEW_RULE)
         self.assertEqual(res["yaml"], "  - match: Counter\n    outcome: component\n    component: Counter")
         hit = self.lookup("counter")
@@ -988,7 +1048,7 @@ class RobustWrite(Base):
             msg = self.refused(self.append, NEW_RULE)
         self.assertSafe(msg, "не удалась")
 
-    def test_lock_lives_in_ground_not_in_the_committed_daiver_dir(self):
+    def test_lock_lives_in_ground_not_in_the_committed_forge_ui_dir(self):
         self.append(NEW_RULE)
         self.assertTrue((self.root / "ground" / "component-map.lock").is_file())
         self.assertEqual(sorted(p.name for p in self.map_path.parent.iterdir()), ["component-map.yaml"])
@@ -1163,7 +1223,7 @@ class ToolSurface(Base):
         return str(cm.exception)
 
     def test_inventory_and_schemas(self):
-        lookup, append = T.TOOLS["daiver_map_lookup"], T.TOOLS["daiver_map_append"]
+        lookup, append = T.TOOLS["forge_ui_map_lookup"], T.TOOLS["forge_ui_map_append"]
         self.assertEqual(sorted(lookup["schema"]["properties"]), ["figmaName", "variants"])
         self.assertEqual(lookup["schema"]["required"], ["figmaName"])
         self.assertEqual(sorted(append["schema"]["properties"]), ["dryRun", "rule", "track"])
@@ -1172,59 +1232,59 @@ class ToolSurface(Base):
             self.assertFalse(tool["schema"]["additionalProperties"])
         self.assertIn("ДОСЛОВНО", lookup["description"])
         self.assertIn("одно «да» — одно правило", append["description"])
-        self.assertNotIn("daiver_plan_sign", T.TOOLS)
+        self.assertNotIn("forge_ui_plan_sign", T.TOOLS)
 
     def test_lookup_through_the_registry(self):
         self.write_map(BASE_MAP)
-        r = self.call("daiver_map_lookup", {"figmaName": "modal header", "variants": {"Steps": "OFF"}})
+        r = self.call("forge_ui_map_lookup", {"figmaName": "modal header", "variants": {"Steps": "OFF"}})
         self.assertEqual(r["component"], "ModalHeader")
         json.dumps(r, ensure_ascii=False)
-        self.assertFalse(self.call("daiver_map_lookup", {"figmaName": "Counter"})["hit"])
+        self.assertFalse(self.call("forge_ui_map_lookup", {"figmaName": "Counter"})["hit"])
 
     def test_bad_arguments_are_tool_errors(self):
         self.write_map(BASE_MAP)
-        self.assertIn("неизвестный аргумент", self.fails("daiver_map_lookup", {"figmaName": "A", "bogus": 1}))
-        self.assertIn("figmaName", self.fails("daiver_map_lookup", {}))
-        self.assertIn("ожидается string", self.fails("daiver_map_lookup", {"figmaName": 5}))
-        self.assertIn("ожидается object", self.fails("daiver_map_lookup", {"figmaName": "A", "variants": "x"}))
-        self.assertIn("figmaName", self.fails("daiver_map_lookup", {"figmaName": "  "}))
-        self.assertIn("track", self.fails("daiver_map_append", {"rule": NEW_RULE}))
-        self.assertIn("rule", self.fails("daiver_map_append", {"track": "STOR-100"}))
-        self.assertIn("ожидается object", self.fails("daiver_map_append", {"track": "STOR-100", "rule": "Counter"}))
-        self.assertIn("ожидается boolean", self.fails("daiver_map_append",
+        self.assertIn("неизвестный аргумент", self.fails("forge_ui_map_lookup", {"figmaName": "A", "bogus": 1}))
+        self.assertIn("figmaName", self.fails("forge_ui_map_lookup", {}))
+        self.assertIn("ожидается string", self.fails("forge_ui_map_lookup", {"figmaName": 5}))
+        self.assertIn("ожидается object", self.fails("forge_ui_map_lookup", {"figmaName": "A", "variants": "x"}))
+        self.assertIn("figmaName", self.fails("forge_ui_map_lookup", {"figmaName": "  "}))
+        self.assertIn("track", self.fails("forge_ui_map_append", {"rule": NEW_RULE}))
+        self.assertIn("rule", self.fails("forge_ui_map_append", {"track": "STOR-100"}))
+        self.assertIn("ожидается object", self.fails("forge_ui_map_append", {"track": "STOR-100", "rule": "Counter"}))
+        self.assertIn("ожидается boolean", self.fails("forge_ui_map_append",
                                                        {"track": "STOR-100", "rule": NEW_RULE, "dryRun": "yes"}))
-        self.assertIn("имя трека", self.fails("daiver_map_append", {"track": "../x", "rule": NEW_RULE}))
+        self.assertIn("имя трека", self.fails("forge_ui_map_append", {"track": "../x", "rule": NEW_RULE}))
 
     def test_broken_map_is_a_tool_error_for_both_tools(self):
         self.write_map(BASE_MAP + "  - match: Oops\n    outcome: componnet\n")
-        self.assertIn("некорректна", self.fails("daiver_map_lookup", {"figmaName": "A"}))
-        self.assertIn("некорректна", self.fails("daiver_map_append", {"track": "STOR-100", "rule": NEW_RULE}))
+        self.assertIn("некорректна", self.fails("forge_ui_map_lookup", {"figmaName": "A"}))
+        self.assertIn("некорректна", self.fails("forge_ui_map_append", {"track": "STOR-100", "rule": NEW_RULE}))
 
     def test_append_through_the_registry(self):
         self.write_map(BASE_MAP)
         before = self.read_map()
-        self.assertIn("нет согласия", self.fails("daiver_map_append", {"track": "STOR-100", "rule": NEW_RULE}))
+        self.assertIn("нет согласия", self.fails("forge_ui_map_append", {"track": "STOR-100", "rule": NEW_RULE}))
         self.assertEqual(self.read_map(), before)
-        preview = self.call("daiver_map_append", {"track": "STOR-100", "rule": NEW_RULE, "dryRun": True})
+        preview = self.call("forge_ui_map_append", {"track": "STOR-100", "rule": NEW_RULE, "dryRun": True})
         self.assertTrue(preview["dryRun"])
         self.assertEqual(self.read_map(), before)
         self.approve()
-        res = self.call("daiver_map_append", {"track": "STOR-100", "rule": NEW_RULE})
+        res = self.call("forge_ui_map_append", {"track": "STOR-100", "rule": NEW_RULE})
         self.assertEqual((res["ok"], res["index"]), (True, 7))
-        self.assertEqual(self.call("daiver_map_lookup", {"figmaName": "counter"})["component"], "Counter")
+        self.assertEqual(self.call("forge_ui_map_lookup", {"figmaName": "counter"})["component"], "Counter")
 
     def test_json_rpc_session(self):
         self.write_map(BASE_MAP)
         out = mcp_session(self.root, [
             {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-            mcp_call(2, "daiver_map_lookup", {"figmaName": "Technical Button"}),
-            mcp_call(3, "daiver_map_append", {"track": "STOR-100", "rule": NEW_RULE}),
-            mcp_call(4, "daiver_map_append", {"track": "STOR-100", "rule": NEW_RULE, "dryRun": True}),
-            mcp_call(5, "daiver_map_lookup", {"figmaName": "A", "nope": 1}),
+            mcp_call(2, "forge_ui_map_lookup", {"figmaName": "Technical Button"}),
+            mcp_call(3, "forge_ui_map_append", {"track": "STOR-100", "rule": NEW_RULE}),
+            mcp_call(4, "forge_ui_map_append", {"track": "STOR-100", "rule": NEW_RULE, "dryRun": True}),
+            mcp_call(5, "forge_ui_map_lookup", {"figmaName": "A", "nope": 1}),
         ])
         self.assertEqual(len(out), 5)
         tools = {t["name"]: t for t in out[0]["result"]["tools"]}
-        self.assertEqual(tools["daiver_map_append"]["inputSchema"]["required"], ["track", "rule"])
+        self.assertEqual(tools["forge_ui_map_append"]["inputSchema"]["required"], ["track", "rule"])
         hit = json.loads(out[1]["result"]["content"][0]["text"])
         self.assertEqual(hit["component"], "TechButton")
         self.assertTrue(out[2]["result"]["isError"])

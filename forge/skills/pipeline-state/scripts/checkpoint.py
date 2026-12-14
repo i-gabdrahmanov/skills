@@ -48,7 +48,7 @@ def _git(project: Path, *args: str, env: dict | None = None,
          timeout: int = 60) -> subprocess.CompletedProcess:
     full_env = {**os.environ, **_GIT_ENV_IDENT, **(env or {})}
     return subprocess.run(["git", "-C", str(project), *args],
-                          capture_output=True, text=True, timeout=timeout, env=full_env)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=full_env)
 
 
 def _is_git_repo(project: Path) -> bool:

@@ -108,13 +108,24 @@ def build_hooks(template: dict, ext: Path, project_root: str, python_cmd: str) -
     """Блок hooks эталона → `<python> <ext>/hooks/_run_hook.py <ext>/hooks/<хук>.py`."""
     hooks_prefix = _cmd_path(ext / "hooks") + "/"
     root = _cmd_path(project_root)
-    via_runner = f"{RHP.PYTHON_PLACEHOLDER} {hooks_prefix}{RUNNER} {hooks_prefix}"
+    runner_path = hooks_prefix + RUNNER
+
+    def _q(p: str) -> str:
+        # Рантайм разбирает command по shlex: путь с пробелом — один аргумент.
+        return f'"{p}"' if " " in p else p
+
+    via_runner = f"{RHP.PYTHON_PLACEHOLDER} {_q(runner_path)} {hooks_prefix}"
 
     def _walk(node):
         if isinstance(node, str):
-            return (node.replace(f"{RHP.PYTHON_PLACEHOLDER} {RHP.PLACEHOLDER}/.gigacode/hooks/", via_runner)
+            out = (node.replace(f"{RHP.PYTHON_PLACEHOLDER} {RHP.PLACEHOLDER}/.gigacode/hooks/", via_runner)
                     .replace(RHP.PLACEHOLDER + "/.gigacode/hooks/", hooks_prefix)
                     .replace(RHP.PLACEHOLDER, root).replace(RHP.PYTHON_PLACEHOLDER, python_cmd))
+            if " " in hooks_prefix:
+                # Уже закавыченный runner не совпадает с lookbehind по пробелу.
+                out = re.sub(r'(?<=\s)' + re.escape(hooks_prefix) + r'(\S+\.py)',
+                             lambda m: f'"{hooks_prefix}{m.group(1)}"', out)
+            return out
         if isinstance(node, dict):
             return {k: _walk(v) for k, v in node.items()}
         if isinstance(node, list):

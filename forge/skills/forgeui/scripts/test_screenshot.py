@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_screenshot.py — захват реализации: dom-snapshot.js, модель реализации, готовность, daiver_screenshot (задача 4.2; спека §14.3,
+"""test_screenshot.py — захват реализации: dom-snapshot.js, модель реализации, готовность, forge_ui_screenshot (задача 4.2; спека §14.3,
 §14.4.1, §14.6, §20.4; INV C22, C23, G10, D6, F13; QG U20).
 
 Без браузера (всегда):
@@ -38,15 +38,15 @@ from typing import Any, Callable, Dict, Iterator, List, Optional
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from daiver import canon as CN  # noqa: E402
-from daiver import recipe as RC  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver.browser import cdp as CD  # noqa: E402
-from daiver.browser import find as BF  # noqa: E402
-from daiver.verify import capture as CP  # noqa: E402
-from daiver.verify import impl_model as IM  # noqa: E402
-from daiver.verify import readiness as RD  # noqa: E402
+from forge_ui import canon as CN  # noqa: E402
+from forge_ui import recipe as RC  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui.browser import cdp as CD  # noqa: E402
+from forge_ui.browser import find as BF  # noqa: E402
+from forge_ui.verify import capture as CP  # noqa: E402
+from forge_ui.verify import impl_model as IM  # noqa: E402
+from forge_ui.verify import readiness as RD  # noqa: E402
 
 REQUIRE_BROWSER = os.environ.get("FORGEUI_TEST_REQUIRE_BROWSER") == "1"
 SRC = CP.script()
@@ -260,7 +260,7 @@ class ImplModel(unittest.TestCase):
                                              font={"family": "Arial", "size": 20, "weight": 700, "lineHeight": 23, "textTransform": "uppercase"})])
         env = IM.to_model(snapshot_of(root))
         self.assertEqual(CN.validate(env), [])
-        self.assertEqual(env["daiver"]["sourceFormat"], "dom")
+        self.assertEqual(env["forge_ui"]["sourceFormat"], "dom")
         r = env["root"]
         self.assertEqual(r["style"]["background"], "rgba(255, 255, 255, 1)")
         self.assertEqual(r["style"]["border"], {"width": 1, "color": "rgba(204, 204, 204, 1)"})
@@ -497,23 +497,23 @@ class ScreenshotTool(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.r = make_repo(Path(self.tmp.name).resolve())
         self.root = self.r["root"]
-        self.args = {"track": "T-1", "url": "http://127.0.0.1:1/", "iterationDir": ".daiver/tracks/T-1/verify/iter-1", "waitMs": 5000}
+        self.args = {"track": "T-1", "url": "http://127.0.0.1:1/", "iterationDir": ".forge-ui/tracks/T-1/verify/iter-1", "waitMs": 5000}
 
     def call(self, **over: Any) -> Dict[str, Any]:
         args = dict(self.args)
         args.update(over)
         with mock.patch.dict(os.environ, NO_BROWSER):
-            return T.call("daiver_screenshot", self.root, args)
+            return T.call("forge_ui_screenshot", self.root, args)
 
     def test_it_is_registered_with_the_required_arguments(self):
-        tool = T.TOOLS["daiver_screenshot"]
+        tool = T.TOOLS["forge_ui_screenshot"]
         self.assertEqual(sorted(tool["schema"]["required"]), ["iterationDir", "track", "url", "waitMs"])
         self.assertFalse(tool["schema"]["additionalProperties"])
         self.assertEqual(tool["schema"]["properties"]["target"]["enum"], ["implementation", "reference"])
         self.assertEqual(tool["schema"]["properties"]["actions"]["items"], {"type": "object"})
 
     def test_the_description_carries_the_rules_a_weak_model_must_obey(self):
-        d = T.TOOLS["daiver_screenshot"]["description"]
+        d = T.TOOLS["forge_ui_screenshot"]["description"]
         for needle in ("ready: false", "НЕ сравнивай", "waitForGone", "ИДЕНТИЧНЫЙ", "underRendered", "blocked: no-browser", "выполнить JS",
                        "clipSelector", "60000", "25000", "5000"):
             self.assertIn(needle, d)
@@ -525,7 +525,7 @@ class ScreenshotTool(unittest.TestCase):
         self.assertIn("неизвестный аргумент «bogus»", msg)
         self.assertIn("«waitMs»: ожидается number", msg)
         with self.assertRaisesRegex(T.ToolError, "нет обязательного аргумента «url»"):
-            T.call("daiver_screenshot", self.root, {"track": "T-1", "iterationDir": "x", "waitMs": 5000})
+            T.call("forge_ui_screenshot", self.root, {"track": "T-1", "iterationDir": "x", "waitMs": 5000})
         with self.assertRaisesRegex(T.ToolError, "«actions»: ожидается список объектов"):
             self.call(actions=["click"])
         with self.assertRaisesRegex(T.ToolError, "«actions»: ожидается список объектов"):
@@ -559,7 +559,7 @@ class ScreenshotTool(unittest.TestCase):
             import _branches as BR
         finally:
             sys.path.remove(hooks)
-        self.assertEqual(BR.tool_steps("mcp__forge-ui__daiver_screenshot"), ("ui-verify",))
+        self.assertEqual(BR.tool_steps("mcp__forge-ui__forge_ui_screenshot"), ("ui-verify",))
 
     def test_no_network_and_no_download_in_the_capture_code(self):
         """N8/F11: захват не ходит в сеть сам и ничего не ставит. Статически: ни сетевых библиотек, ни командных строк."""
@@ -941,13 +941,13 @@ host('old','__reactInternalInstance$y',{tag:5,return:{tag:1,type:{displayName:'L
 
     # ── stamps ──
     def test_stamps_live_outside_the_tree(self):
-        s = self.snap('<div id=s1 data-daiver-id="ref-42" style="width:10px;height:10px;background:#000"></div><p id=s2 data-daiver-id="ref-43">t</p>')
+        s = self.snap('<div id=s1 data-forge_ui-id="ref-42" style="width:10px;height:10px;background:#000"></div><p id=s2 data-forge_ui-id="ref-43">t</p>')
         n1, n2 = self.node(s, "div#s1"), self.node(s, "p#s2")
         self.assertEqual(s["stamps"], {n1["id"]: "ref-42", n2["id"]: "ref-43"})
         tree = json.dumps(s["root"])
         self.assertNotIn("ref-42", tree)
         self.assertNotIn("ref-43", tree)
-        self.assertNotIn("daiver", tree)
+        self.assertNotIn("forge_ui", tree)
         self.assertFalse(any("stamp" in k.lower() for n in walk(s["root"]) for k in n))
 
     # ── стили ──
@@ -1038,8 +1038,8 @@ host('old','__reactInternalInstance$y',{tag:5,return:{tag:1,type:{displayName:'L
     # ── готовность в странице ──
     def poll(self, body: str, head: str = "") -> Dict[str, Any]:
         page = self.page(body, head)
-        page.evaluate("window.__daiver = (" + SRC + ")(); window.__daiver.install()")
-        return page.evaluate("window.__daiver.poll()")
+        page.evaluate("window.__forge_ui = (" + SRC + ")(); window.__forge_ui.install()")
+        return page.evaluate("window.__forge_ui.poll()")
 
     def loading(self, body: str, head: str = "") -> List[str]:
         return [x["reason"] for x in self.poll(body, head)["loading"]]
@@ -1076,53 +1076,53 @@ host('old','__reactInternalInstance$y',{tag:5,return:{tag:1,type:{displayName:'L
         page = self.chrome.new_page("about:blank")
         self.addCleanup(page.close)
         page.navigate(self.site.put(STYLE + f'<img width=20 height=20 src="http://127.0.0.1:{port}/never.png">'), wait="domcontentloaded")
-        page.evaluate("window.__daiver = (" + SRC + ")(); window.__daiver.install()")
-        reasons = [x["reason"] for x in page.evaluate("window.__daiver.poll()")["loading"]]
+        page.evaluate("window.__forge_ui = (" + SRC + ")(); window.__forge_ui.install()")
+        reasons = [x["reason"] for x in page.evaluate("window.__forge_ui.poll()")["loading"]]
         self.assertIn("image-loading", reasons)
         self.assertIn("document", reasons, "load ещё не случился: документ не complete")
 
     def test_dom_changes_reset_the_quiet_clock_and_are_counted(self):
         page = self.page("<p id=p>a</p>")
-        page.evaluate("window.__daiver = (" + SRC + ")(); window.__daiver.install()")
-        first = page.evaluate("window.__daiver.poll()")
+        page.evaluate("window.__forge_ui = (" + SRC + ")(); window.__forge_ui.install()")
+        first = page.evaluate("window.__forge_ui.poll()")
         page.send("Runtime.evaluate", {"expression": "new Promise(r => setTimeout(r, 700))", "awaitPromise": True})
-        quiet = page.evaluate("window.__daiver.poll()")
+        quiet = page.evaluate("window.__forge_ui.poll()")
         self.assertGreaterEqual(quiet["sinceMutationMs"], first["sinceMutationMs"] + 500)
         page.evaluate("document.getElementById('p').textContent = 'changed'")
-        after = page.evaluate("window.__daiver.poll()")
+        after = page.evaluate("window.__forge_ui.poll()")
         self.assertLess(after["sinceMutationMs"], 400, "после правки DOM тишина начинается заново")
         self.assertGreater(after["mutations"], quiet["mutations"])
         self.assertNotEqual(after["sig"], quiet["sig"], "подпись содержимого изменилась")
 
     def test_the_snapshot_itself_does_not_count_as_a_dom_change(self):
         page = self.page('<div class=n>Hello</div>', head="<style>.n{font:20px Arial;line-height:normal}</style>")
-        page.evaluate("window.__daiver = (" + SRC + ")(); window.__daiver.install()")
-        before = page.evaluate("window.__daiver.poll()")["mutations"]
-        page.evaluate("window.__daiver.snapshot({})")
+        page.evaluate("window.__forge_ui = (" + SRC + ")(); window.__forge_ui.install()")
+        before = page.evaluate("window.__forge_ui.poll()")["mutations"]
+        page.evaluate("window.__forge_ui.snapshot({})")
         page.send("Runtime.evaluate", {"expression": "new Promise(r => setTimeout(r, 50))", "awaitPromise": True})
-        self.assertEqual(page.evaluate("window.__daiver.poll()")["mutations"], before, "проба line-height не мешает тишине")
+        self.assertEqual(page.evaluate("window.__forge_ui.poll()")["mutations"], before, "проба line-height не мешает тишине")
 
     # ── помощники рецепта и шрифты ──
     def test_locate_scrolls_and_reports_visibility(self):
         page = self.page('<div style="height:2000px"></div><button id=b style="width:60px;height:20px">B</button><div id=h style="display:none">h</div>')
-        page.evaluate("window.__daiver = (" + SRC + ")()")
-        r = page.evaluate("window.__daiver.locate('#b', true)")
+        page.evaluate("window.__forge_ui = (" + SRC + ")()")
+        r = page.evaluate("window.__forge_ui.locate('#b', true)")
         self.assertTrue(r["found"] and r["visible"])
         self.assertTrue(0 <= r["y"] <= 600, "прокручено в видимую область, координаты — окна")
         self.assertGreater(r["box"]["y"], 1900, "box — в координатах страницы")
-        self.assertEqual(page.evaluate("window.__daiver.locate('#nope', false)"), {"found": False})
-        self.assertFalse(page.evaluate("window.__daiver.locate('#h', false)")["visible"])
-        self.assertTrue(page.evaluate("window.__daiver.locate('##', false)")["bad"])
-        self.assertTrue(page.evaluate("window.__daiver.gone('#h')")["gone"])
-        self.assertTrue(page.evaluate("window.__daiver.gone('#nope')")["gone"])
-        self.assertFalse(page.evaluate("window.__daiver.gone('#b')")["gone"])
+        self.assertEqual(page.evaluate("window.__forge_ui.locate('#nope', false)"), {"found": False})
+        self.assertFalse(page.evaluate("window.__forge_ui.locate('#h', false)")["visible"])
+        self.assertTrue(page.evaluate("window.__forge_ui.locate('##', false)")["bad"])
+        self.assertTrue(page.evaluate("window.__forge_ui.gone('#h')")["gone"])
+        self.assertTrue(page.evaluate("window.__forge_ui.gone('#nope')")["gone"])
+        self.assertFalse(page.evaluate("window.__forge_ui.gone('#b')")["gone"])
 
     def test_fonts_a_missing_family_is_false_and_a_declared_one_follows_the_browser(self):
         page = self.page("<p style=\"font-family:'Local Face'\">x</p>",
                          head='<style>@font-face{font-family:"Local Face";src:local("Arial"),local("Helvetica"),local("DejaVu Sans"),local("Liberation Sans")}'
                               '@font-face{font-family:"Broken Face";src:url(/nope.woff2)}</style>')
-        page.evaluate("window.__daiver = (" + SRC + ")()")
-        got = page.evaluate('window.__daiver.fonts(["Definitely Not A Font 123", "Broken Face", "Local Face"])', await_promise=True, timeout=10)
+        page.evaluate("window.__forge_ui = (" + SRC + ")()")
+        got = page.evaluate('window.__forge_ui.fonts(["Definitely Not A Font 123", "Broken Face", "Local Face"])', await_promise=True, timeout=10)
         self.assertFalse(got["Definitely Not A Font 123"])
         self.assertFalse(got["Broken Face"], "объявлен, но не загрузился")
         oracle = page.evaluate("document.fonts.load('16px \"Local Face\"').then(f => f.length > 0)", await_promise=True)
@@ -1175,7 +1175,7 @@ class CaptureRun(unittest.TestCase):
         self.assertGreaterEqual(out["readiness"]["waitedMs"], 1300, "спиннер держал страницу")
         names = sorted(p.name for p in self.last_dir.iterdir())
         self.assertEqual(names, ["actual.html", "actual.png", "snapshot.json"], "один вызов — три файла, без временных")
-        self.assertEqual(out["files"], {k: f".daiver/tracks/T-1/verify/iter-{self.n}/{v}" for k, v in
+        self.assertEqual(out["files"], {k: f".forge-ui/tracks/T-1/verify/iter-{self.n}/{v}" for k, v in
                                         {"png": "actual.png", "html": "actual.html", "snapshot": "snapshot.json"}.items()})
         snap = self.snapshot_file()
         self.assertIn("Loaded", [n.get("text") for n in walk(snap["root"])])
@@ -1364,17 +1364,17 @@ document.getElementById('pick').onchange=function(e){document.getElementById('pi
                    '<svg width=10 height=10><rect width=10 height=10 /></svg><img width=10 height=10 alt=x src="data:,"><input value="v"></div><p style="text-transform:uppercase">abc</p>')
         env = IM.to_model(self.snapshot_file())
         self.assertEqual(CN.validate(env), [])
-        self.assertEqual(env["daiver"]["sourceFormat"], "dom")
+        self.assertEqual(env["forge_ui"]["sourceFormat"], "dom")
         self.assertTrue(all("box" in n for n in CN.iter_nodes(env["root"])), "box у ВСЕХ узлов модели")
 
     def test_the_reference_target_writes_its_own_files_and_opens_file_urls_only_inside_the_iteration_dir(self):
         d = self.it()
         d.mkdir(parents=True)
-        (d / "reference.html").write_text(STYLE + '<div id=r data-daiver-id="n:1" style="width:50px;height:20px;background:#abc">ref</div>', encoding="utf-8")
+        (d / "reference.html").write_text(STYLE + '<div id=r data-forge_ui-id="n:1" style="width:50px;height:20px;background:#abc">ref</div>', encoding="utf-8")
         out = CP.run(self.root, "T-1", None, (d / "reference.html").resolve().as_uri(), d, 2500, target="reference")
         self.assertEqual(sorted(p.name for p in d.iterdir()), ["reference-snapshot.json", "reference.html", "reference.png"], "html эталона не перезаписан, actual.* нет")
-        self.assertEqual(out["files"], {"png": f".daiver/tracks/T-1/verify/iter-{self.n}/reference.png",
-                                        "snapshot": f".daiver/tracks/T-1/verify/iter-{self.n}/reference-snapshot.json"})
+        self.assertEqual(out["files"], {"png": f".forge-ui/tracks/T-1/verify/iter-{self.n}/reference.png",
+                                        "snapshot": f".forge-ui/tracks/T-1/verify/iter-{self.n}/reference-snapshot.json"})
         snap = json.loads((d / "reference-snapshot.json").read_text(encoding="utf-8"))
         self.assertEqual(list(snap["stamps"].values()), ["n:1"], "стампы эталона лежат в снимке — для маркеров отчёта")
         self.assertNotIn("sanity", out)
@@ -1391,12 +1391,12 @@ document.getElementById('pick').onchange=function(e){document.getElementById('pi
 
     def test_the_tool_runs_end_to_end(self):
         url = self.site.put(STYLE + "<p>via tool</p>")
-        out = T.call("daiver_screenshot", self.root, {"track": "T-1", "url": url, "iterationDir": ".daiver/tracks/T-1/verify/iter-1", "waitMs": 2500})
+        out = T.call("forge_ui_screenshot", self.root, {"track": "T-1", "url": url, "iterationDir": ".forge-ui/tracks/T-1/verify/iter-1", "waitMs": 2500})
         self.assertTrue(out["ready"])
         self.assertEqual(out["target"], "implementation")
         self.assertTrue((self.root / out["files"]["png"]).is_file())
         with self.assertRaisesRegex(T.ToolError, "отказ"):
-            T.call("daiver_screenshot", self.root, {"track": "T-1", "url": url, "iterationDir": ".daiver/tracks/T-1/verify/iter-1", "waitMs": 2500})
+            T.call("forge_ui_screenshot", self.root, {"track": "T-1", "url": url, "iterationDir": ".forge-ui/tracks/T-1/verify/iter-1", "waitMs": 2500})
 
     def test_no_process_or_profile_is_left_behind(self):
         before = {p for p in Path(tempfile.gettempdir()).glob(CD.PROFILE_PREFIX + "*")}

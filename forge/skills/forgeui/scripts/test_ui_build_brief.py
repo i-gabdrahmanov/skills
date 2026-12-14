@@ -3,8 +3,8 @@
 
 Бриф — guidance для слабой модели; то, что обязано держаться, держат инструменты и гейты (`build_state`, `ui_gate.py build`, хук 3.3).
 Поэтому здесь не оценивается текст, а проверяется, что он НЕ ВРЁТ о коде и не оставляет модели невыполнимых команд:
-  • каждый вызов `daiver_x(a, b)` в брифе использует аргументы схемы инструмента и называет все обязательные; бриф называет все
-    инструменты шага и не тянет чужие: резолв и запись плана (план пересобирается на ui-design), verify, подпись плана (`daiver_plan_sign`
+  • каждый вызов `forge_ui_x(a, b)` в брифе использует аргументы схемы инструмента и называет все обязательные; бриф называет все
+    инструменты шага и не тянет чужие: резолв и запись плана (план пересобирается на ui-design), verify, подпись плана (`forge_ui_plan_sign`
     нет и не будет — подпись это согласие человека);
   • поля ответов, на которые бриф опирается (`next`, `weightBudget`, `planMd`, `noCode`, `matched`, `raw`, `section.hash`), названы в
     описаниях инструментов, а разделы плана, на которые он ссылается («Раскладка», «Local-компоненты», «Оболочка над секциями», «Спеки»),
@@ -32,7 +32,7 @@ sys.path.insert(0, str(FORGE / "hooks"))
 
 import test_build_state as TB  # noqa: E402 — построители синтетического экрана для настоящего plan.md
 import test_ui_design_brief as DB  # noqa: E402 — общие помощники линтера брифов (команды, подстановка плейсхолдеров)
-from daiver import tools as T  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
 
 TEXT = DB.TEXT
 BUILD = DB.section("## 4. Сборка", "## 5. Проверка")
@@ -40,16 +40,16 @@ PROMPT = BUILD.split("```")[1]                     # то, что видит с�
 ORCH = BUILD.split("```")[-1]                      # что делает оркестратор
 MAX_BUILD_LINES = 52
 
-BUILD_TOOLS = ("daiver_status", "daiver_build_state", "daiver_build_state_set", "daiver_section", "daiver_color_tokens",
-               "daiver_svg_assets", "daiver_ds_details", "daiver_ds_lookup", "daiver_map_lookup", "daiver_spec")
-NOT_FOR_BUILD = ("daiver_plan_sign", "daiver_plan_write", "daiver_plan_contract", "daiver_resolve_candidates", "daiver_resolve_query",
-                 "daiver_resolve_finalize", "daiver_resolve_report", "daiver_pixso_pull", "daiver_normalize", "daiver_outline",
-                 "daiver_map_append", "daiver_verify_compare", "daiver_screenshot")
+BUILD_TOOLS = ("forge_ui_status", "forge_ui_build_state", "forge_ui_build_state_set", "forge_ui_section", "forge_ui_color_tokens",
+               "forge_ui_svg_assets", "forge_ui_ds_details", "forge_ui_ds_lookup", "forge_ui_map_lookup", "forge_ui_spec")
+NOT_FOR_BUILD = ("forge_ui_plan_sign", "forge_ui_plan_write", "forge_ui_plan_contract", "forge_ui_resolve_candidates", "forge_ui_resolve_query",
+                 "forge_ui_resolve_finalize", "forge_ui_resolve_report", "forge_ui_pixso_pull", "forge_ui_normalize", "forge_ui_outline",
+                 "forge_ui_map_append", "forge_ui_verify_compare", "forge_ui_screenshot")
 
 
 class Tools(unittest.TestCase):
     def test_call_records_use_schema_arguments_and_name_the_required_ones(self):
-        calls = re.findall(r"`(daiver_[a-z_]+)\(([^`()]*)\)`", PROMPT)
+        calls = re.findall(r"`(forge_ui_[a-z_]+)\(([^`()]*)\)`", PROMPT)
         documented = {name for name, _ in calls}
         self.assertEqual(documented - set(BUILD_TOOLS), set(), "вызов записан, а в списке инструментов шага его нет")
         self.assertGreaterEqual(len(documented), 6, sorted(documented))
@@ -67,19 +67,19 @@ class Tools(unittest.TestCase):
             self.assertIn(tool, T.TOOLS)
         for other in NOT_FOR_BUILD:
             self.assertNotIn(other, BUILD, f"{other}: инструмент чужого шага (план пересобирается на ui-design, проверка — ui-verify)")
-        names = set(re.findall(r"\bdaiver_[a-z_]+\b", BUILD))
+        names = set(re.findall(r"\bforge_ui_[a-z_]+\b", BUILD))
         self.assertEqual(sorted(n for n in names if n not in T.TOOLS), [], "бриф называет инструменты, которых нет")
 
     def test_the_response_fields_the_brief_relies_on_are_named_in_the_tool_descriptions(self):
-        want = {"daiver_build_state": ("next", "weightBudget", "planMd", "noCode"), "daiver_color_tokens": ("matched", "raw"),
-                "daiver_build_state_set": ("section.hash", "outputs")}
+        want = {"forge_ui_build_state": ("next", "weightBudget", "planMd", "noCode"), "forge_ui_color_tokens": ("matched", "raw"),
+                "forge_ui_build_state_set": ("section.hash", "outputs")}
         for tool, keys in want.items():
             for key in keys:
                 self.assertIn(key, T.TOOLS[tool]["description"], f"{tool}: описание не называет «{key}», а бриф на него ссылается")
                 self.assertIn(key, PROMPT, f"бриф не называет «{key}»")
 
     def test_the_section_tool_takes_the_budget_the_brief_tells_to_pass(self):
-        props = T.TOOLS["daiver_section"]["schema"]["properties"]
+        props = T.TOOLS["forge_ui_section"]["schema"]["properties"]
         self.assertIn("weightBudget", props)
         self.assertIn("бюджет конфига не подставляй", PROMPT)
 
@@ -108,7 +108,7 @@ class Rules(unittest.TestCase):
         self.assertIn("// TODO(forge-ui): wire business logic", PROMPT)
 
     def test_the_prohibitions_the_engine_and_the_spec_stand_on_are_in_the_text(self):
-        for phrase in ("Инлайн-`<svg>` не пиши никогда", "ближний цвет не подбирай", "Значения (px, цвета, шрифты) — только из `daiver_section`",
+        for phrase in ("Инлайн-`<svg>` не пиши никогда", "ближний цвет не подбирай", "Значения (px, цвета, шрифты) — только из `forge_ui_section`",
                        "не с картинки", "Ничего не выдумывай", "дефолты не передавай", "набор не расширяй", "не разворачивай",
                        "не решай сам", "ТОЛЬКО", "Корневой px-размер кадра не хардкодь"):
             self.assertIn(phrase, PROMPT, phrase)

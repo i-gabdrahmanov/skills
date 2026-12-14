@@ -45,7 +45,7 @@ forge/
 │   └── run_all_tests.py           # единый CI-вход: скиллы + хуки + корень
 ├── forge-ui/               # поставка фронт-репо: /forge фронта (commands/)
 ├── profiles/               # профили поставки: back (install.sh forge) | ui (install.sh forge-ui)
-├── docs/                   # user-guide, troubleshooting, pipeline-*, v2/; daiver/ — спека daiver + образец Pixso
+├── docs/                   # user-guide, troubleshooting, pipeline-*, v2/; forge_ui/ — спека forge_ui + образец Pixso
 ├── tasks/                  # открытые задачи/наблюдения (см. tasks/*.md)
 ├── install.sh              # поставить forge | forge-ui в <project>/.gigacode/extensions/<kind>/ + ссылка
 │                           #   + блок ground/* и .gigacode/ в .gitignore; снимает старую раскладку

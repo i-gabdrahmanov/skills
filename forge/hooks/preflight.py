@@ -700,8 +700,8 @@ MIN_PYTHON = (3, 9)
 _FORGE_MCP = {
     "forge-master": ("forge_master_mcp.py",
                      "/forge-merge не сможет писать в мастер-репо вне проекта"),
-    "forge-ui": ("daiver_mcp.py",
-                 "у forge-ui не будет движка (daiver_status/daiver_init/daiver_spec) — конвейер "
+    "forge-ui": ("forge_ui_mcp.py",
+                 "у forge-ui не будет движка (forge_ui_status/forge_ui_init/forge_ui_spec) — конвейер "
                  "фронт-репо не стартует"),
     "spec-graph": ("specgraph_mcp.py",
                    "у spec-graph не будет движка (graph_status/graph_init) — /forge-graph не стартует"),

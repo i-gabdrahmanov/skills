@@ -779,6 +779,24 @@ def pipeline_dir(project: Path, skill: str, feature: str = "pipeline") -> Path:
     return project / DATA_DIR / "statements" / skill / feature
 
 
+def _record_checkpoint(step: dict, project: Path, feature: str, step_id: str) -> None:
+    """Keep completion independent from git, but make missing rollback evidence explicit."""
+    step.pop("checkpoint", None)
+    step["checkpoint_status"] = "unavailable"
+    step["checkpoint_warning"] = "Шаг закрыт, но снимок кода не создан; точное восстановление этого шага через rollback недоступно. Проверьте сообщения checkpoint."
+    try:
+        from checkpoint import create_checkpoint
+        sha = create_checkpoint(project, feature, step_id)
+        if sha:
+            step["checkpoint"] = sha[:12]
+            step["checkpoint_status"] = "created"
+            step.pop("checkpoint_warning", None)
+    except Exception as e:
+        print(f"WARNING: checkpoint failed: {e}", file=sys.stderr)
+    if step.get("checkpoint_warning"):
+        print("WARNING: " + step["checkpoint_warning"], file=sys.stderr)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--project", default=None, help="Project root (default: git toplevel или cwd)")
@@ -951,13 +969,7 @@ def _apply(args, project: Path, pdir: Path, manifest_path: Path) -> None:
     # не падает, но rollback откажется трогать код без чекпойнта. Блок ДО сериализации,
     # чтобы step["checkpoint"] ушёл в манифест одной записью.
     if args.status == "completed" and prev_status != "completed":
-        try:
-            from checkpoint import create_checkpoint
-            _ckpt_sha = create_checkpoint(project, args.feature, args.step_id)
-            if _ckpt_sha:
-                step["checkpoint"] = _ckpt_sha[:12]
-        except Exception as e:
-            print(f"WARNING: checkpoint failed: {e}", file=sys.stderr)
+        _record_checkpoint(step, project, args.feature, args.step_id)
 
     manifest["last_update"] = now
 
@@ -978,6 +990,8 @@ def _apply(args, project: Path, pdir: Path, manifest_path: Path) -> None:
         "step_id": args.step_id,
         "new_status": args.status,
         "output_saved": step.get("output_file") is not None and args.status == "completed",
+        "checkpoint_status": step.get("checkpoint_status"),
+        "checkpoint_warning": step.get("checkpoint_warning"),
     }, ensure_ascii=False))
 
     if escalate_failed:

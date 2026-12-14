@@ -125,8 +125,9 @@ fi
 
 # 1. сборка во временный каталог рядом и подмена целиком
 mkdir -p "$EXT_ROOT"
+rm -rf "$EXT_ROOT"/."$KIND".new.* 2>/dev/null || true
 STAGE="$(mktemp -d "$EXT_ROOT/.$KIND.new.XXXXXX")"
-trap 'rm -rf "$STAGE"' EXIT
+trap 'rm -rf "$STAGE" 2>/dev/null || true' EXIT
 if [ "$WITH_GRAPH" -eq 1 ]; then
   # граф спеки в бэк-поставку (X.2, D2): профиль back без исключения specgraph + /forge-graph + MCP spec-graph;
   # метка «with graph» — по ней update.sh переставит поставку с тем же флагом
@@ -206,13 +207,20 @@ chmod +x "$STAGE/hooks/"*.py "$STAGE/hooks/"*.sh "$STAGE/deploy-local.sh" 2>/dev
 
 # 2. манифест + hooks.json — пути уже конечные (каталог $EXT), поэтому собираем ПОСЛЕ подмены
 OLD=""
+# Защита Windows может блокировать переименование каталога со свежими скриптами.
+# Прежнюю поставку пробуем отложить, новую переносим копированием.
 if [ -d "$EXT" ]; then
   OLD="$EXT_ROOT/.$KIND.old.$$"
-  mv "$EXT" "$OLD"
+  mv "$EXT" "$OLD" 2>/dev/null || true
 fi
-mv "$STAGE" "$EXT"
+if [ -d "$EXT" ]; then
+  rm -rf "$EXT" 2>/dev/null || true
+fi
+mkdir -p "$EXT"
+cp -a "$STAGE"/. "$EXT"/
+rm -rf "$STAGE" 2>/dev/null || true
 trap - EXIT
-[ -n "$OLD" ] && rm -rf "$OLD"
+[ -n "$OLD" ] && rm -rf "$OLD" 2>/dev/null || true
 if ! BUILT="$("${PY[@]}" -X utf8 "$EXT/hooks/forge_extension.py" build --ext "$EXT" --project "$TARGET" \
                --kind "$KIND" --version "$FORGE_REV")"; then
   echo "install.sh: манифест/hooks.json не собрались — поставка лежит в $EXT, но рантайму не подключена." >&2

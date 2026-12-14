@@ -16,8 +16,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from daiver.ingest import pixso as PX  # noqa: E402
-from daiver.verify import match as M  # noqa: E402
+from forge_ui.ingest import pixso as PX  # noqa: E402
+from forge_ui.verify import match as M  # noqa: E402
 
 FIXTURE = Path(__file__).resolve().parent.parent / "fixtures" / "pixso-modal" / "dsl.json"
 
@@ -173,8 +173,8 @@ class Basics(unittest.TestCase):
         self.assertEqual(pairs_of(res)["d:btn"], "p:btn")
 
     def test_envelopes_are_accepted(self):
-        d = {"daiver": {}, "stats": {}, "root": screen([T("d:a", "Привет")])}
-        i = {"daiver": {}, "root": page([P("p:a", "Привет")])}
+        d = {"forge_ui": {}, "stats": {}, "root": screen([T("d:a", "Привет")])}
+        i = {"forge_ui": {}, "root": page([P("p:a", "Привет")])}
         self.assertEqual(M.match(d, i)["stats"]["matchRate"], 1.0)
 
     def test_not_a_tree_is_refused(self):
@@ -598,6 +598,34 @@ class Leftover(unittest.TestCase):
     def test_dissimilar_texts_are_never_paired_by_similarity(self):
         res = M.match(screen([T("d:a", "Альфа"), T("d:b", "Гамма", y=20)]), page([P("p:x", "Бета"), P("p:y", "Дельта", y=20)]))
         self.assertEqual([p["design"] for p in res["pairs"]], ["d:root"])
+
+
+class RegressionOpaqueComponents(unittest.TestCase):
+    def test_plan_local_name_and_library_alias_are_component_bridges(self):
+        d = screen([inst('switch', 'Switches'), inst('steps', '_SteperSmall', box=box(0, 50, 80, 30))])
+        p = page([comp('p:switch', ['Switch']), comp('p:steps', ['Stepper'], box=box(0, 50, 80, 30))])
+        plan = {'sections': [{'nodes': [{'id': 'switch', 'component': 'Switch'},
+                                        {'id': 'steps', 'resolution': 'local', 'local': 'Stepper'}]}]}
+        result = M.match(d, p, plan)
+        self.assertEqual(pairs_of(result)['switch'], 'p:switch')
+        self.assertEqual(pairs_of(result)['steps'], 'p:steps')
+        self.assertEqual(result['missing'], [])
+
+    def test_known_opaque_component_does_not_invent_extra_internal_anatomy(self):
+        d = screen([inst('pair', 'Copy text', comp={'content': [{'text': 'Название'}]})])
+        p = page([comp('p:pair', ['TextPair'], [P('label', 'Название'),
+                         D('image', 'mask', box=box(0, 0, 24, 24)), P('unexpected', 'Лишний текст')])])
+        result = M.match(d, p, {'sections': [{'nodes': [{'id': 'pair', 'component': 'TextPair'}]}]})
+        self.assertNotIn('mask', [e['id'] for e in result['extra']])
+        self.assertIn('unexpected', [e['id'] for e in result['extra']])
+        self.assertEqual(result['opaqueComponents'][0]['design'], 'pair')
+
+    def test_opaque_internals_without_confirmed_component_identity_are_not_suppressed(self):
+        d = screen([inst('pair', 'Unknown', comp={'content': [{'text': 'Название'}]})])
+        p = page([comp('p:pair', ['Different'], [P('label', 'Название'), D('image', 'icon', box=box(1, 1, 24, 24))])])
+        result = M.match(d, p)
+        self.assertEqual(result['opaqueComponents'], [])
+        self.assertTrue(result['extra'])
 
 
 if __name__ == "__main__":

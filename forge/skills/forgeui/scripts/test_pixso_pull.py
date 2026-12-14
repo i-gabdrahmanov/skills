@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_pixso_pull.py — daiver_pixso_pull: slim, сырой рядом, регистрация кадра (задача 1.2; QG U10, N12).
+"""test_pixso_pull.py — forge_ui_pixso_pull: slim, сырой рядом, регистрация кадра (задача 1.2; QG U10, N12).
 
 Пинит: экспорт принимается только файлом (dslJson — отказ); формат определяется по структуре;
 slim выбрасывает недостижимые определения, служебные поля и null, оставляя нужное; стили, шрифты и
@@ -22,10 +22,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver.pixso import dsl as D  # noqa: E402
-from daiver.pixso import slim as S  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui.pixso import dsl as D  # noqa: E402
+from forge_ui.pixso import slim as S  # noqa: E402
 
 FIXTURE = HERE.parent / "fixtures" / "pixso-modal" / "dsl.json"
 URL = "https://pixso.example/app/design/abc?item-id=2:153702"
@@ -72,13 +72,31 @@ class Env(unittest.TestCase):
         name = self.put(doc if doc is not None else FIXTURE.read_text(encoding="utf-8"))
         args = {"track": track, "dslPath": name, "frameUrl": url}
         args.update(extra)
-        return T.call("daiver_pixso_pull", self.root, args)
+        return T.call("forge_ui_pixso_pull", self.root, args)
 
     def req(self, track="STOR-100") -> Path:
-        return self.root / ".daiver" / "tracks" / track / "visual-requirements.pixso.json"
+        return self.root / ".forge-ui" / "tracks" / track / "visual-requirements.pixso.json"
 
 
 class OnFixture(Env):
+    def test_full_pull_can_attach_goal_without_changing_same_requirement(self):
+        import _testkit as K
+        path = self.root / "Modal (1).png"
+        path.write_bytes(K.png_bytes(48, 24))
+        first = self.pull()
+        before = self.req().read_bytes()
+        second = self.pull(rasterPath=path.name, rasterSource="manual")
+        self.assertTrue(second["unchanged"])
+        self.assertEqual(second["requirement"]["sha256"], first["requirement"]["sha256"])
+        self.assertEqual(self.req().read_bytes(), before)
+        self.assertEqual(second["rasterAttached"]["width"], 48)
+        self.assertTrue(TR.raster_info(self.root, TR.load(self.root, "STOR-100"))["exists"])
+
+    def test_invalid_raster_does_not_start_full_pull(self):
+        with self.assertRaises(T.ToolError):
+            self.pull(rasterPath="missing.png")
+        self.assertFalse((self.root / ".forge-ui").exists())
+
     def test_pull_registers_frame_with_hash_and_writes_both_files(self):
         out = self.pull()
         self.assertTrue(out["created"])
@@ -117,12 +135,12 @@ class OnFixture(Env):
 
     def test_repeat_pull_changes_nothing(self):
         first = self.pull()
-        manifest = (self.root / ".daiver/tracks/STOR-100/track.yaml").read_text(encoding="utf-8")
+        manifest = (self.root / ".forge-ui/tracks/STOR-100/track.yaml").read_text(encoding="utf-8")
         second = self.pull()
         self.assertTrue(second["unchanged"])
         self.assertFalse(second["created"])
         self.assertEqual(second["requirement"]["sha256"], first["requirement"]["sha256"])
-        self.assertEqual((self.root / ".daiver/tracks/STOR-100/track.yaml").read_text(encoding="utf-8"), manifest,
+        self.assertEqual((self.root / ".forge-ui/tracks/STOR-100/track.yaml").read_text(encoding="utf-8"), manifest,
                          "pulledAt и манифест не переписываются")
         self.assertEqual(len(TR.load(self.root, "STOR-100")["frames"]), 1, "без дублей кадра")
 
@@ -191,7 +209,7 @@ class SlimBehaviour(Env):
 class Registration(Env):
     def test_changed_repull_drops_canonical_and_names_stale_artifacts(self):
         self.pull(synth(2))
-        d = self.root / ".daiver/tracks/STOR-100"
+        d = self.root / ".forge-ui/tracks/STOR-100"
         (d / "visual-requirements.canonical.json").write_text("{}", encoding="utf-8")
         (d / "plan.json").write_text("{}", encoding="utf-8")
         changed = synth(2)
@@ -211,26 +229,26 @@ class Registration(Env):
     def test_a_broken_build_state_refuses_the_pull_with_reason(self):
         """Собран ли кадр, решает build-state (6.3); не читается — не понять, а собранный кадр новый экспорт не перезаписывает: отказ, ничего не изменено."""
         self.pull()
-        (self.root / ".daiver/tracks/STOR-100/build-state.json").write_text("{}", encoding="utf-8")
-        before = (self.root / ".daiver/tracks/STOR-100/track.yaml").read_bytes()
+        (self.root / ".forge-ui/tracks/STOR-100/build-state.json").write_text("{}", encoding="utf-8")
+        before = (self.root / ".forge-ui/tracks/STOR-100/track.yaml").read_bytes()
         with self.assertRaises(T.ToolError) as cm:
             self.pull(synth(1))
         self.assertIn("build-state.json не читается", str(cm.exception))
         self.assertIn("ничего не изменено", str(cm.exception))
-        self.assertEqual((self.root / ".daiver/tracks/STOR-100/track.yaml").read_bytes(), before)
-        self.assertFalse((self.root / ".daiver/tracks/STOR-100/versions").exists())
+        self.assertEqual((self.root / ".forge-ui/tracks/STOR-100/track.yaml").read_bytes(), before)
+        self.assertFalse((self.root / ".forge-ui/tracks/STOR-100/versions").exists())
 
     def test_second_frame_on_the_same_url_is_a_naming_error_and_changes_nothing(self):
         self.pull()
-        before = {p.relative_to(self.root).as_posix(): p.read_bytes() for p in sorted((self.root / ".daiver").rglob("*")) if p.is_file()}
+        before = {p.relative_to(self.root).as_posix(): p.read_bytes() for p in sorted((self.root / ".forge-ui").rglob("*")) if p.is_file()}
         with self.assertRaises(T.ToolError) as cm:
             self.pull(synth(1), frame="dialog")
         self.assertIn("ошибка именования", str(cm.exception))
-        after = {p.relative_to(self.root).as_posix(): p.read_bytes() for p in sorted((self.root / ".daiver").rglob("*")) if p.is_file()}
+        after = {p.relative_to(self.root).as_posix(): p.read_bytes() for p in sorted((self.root / ".forge-ui").rglob("*")) if p.is_file()}
         self.assertEqual(before, after, "отказ — до любых изменений на диске, семья main не переезжала")
 
     def test_raw_write_failure_is_a_warning_not_a_refusal(self):
-        d = self.root / ".daiver/tracks/STOR-100"
+        d = self.root / ".forge-ui/tracks/STOR-100"
         (d / "visual-requirements.pixso.raw.json").mkdir(parents=True)     # на месте файла — каталог
         out = self.pull()
         self.assertFalse(out["raw"]["saved"])
@@ -240,7 +258,7 @@ class Registration(Env):
 
 class Refusals(Env):
     def call(self, **args):
-        return T.call("daiver_pixso_pull", self.root, args)
+        return T.call("forge_ui_pixso_pull", self.root, args)
 
     def test_inline_json_and_missing_path(self):
         with self.assertRaises(T.ToolError) as cm:
@@ -276,7 +294,7 @@ class Refusals(Env):
                 self.call(track="STOR-100", dslPath=outside, frameUrl=URL)
         with self.assertRaises(T.ToolError):
             self.call(track="../evil", dslPath="other.json", frameUrl=URL)
-        self.assertFalse((self.root / ".daiver").exists(), "отказы ничего не создают")
+        self.assertFalse((self.root / ".forge-ui").exists(), "отказы ничего не создают")
 
     def test_absolute_path_inside_repo_is_accepted(self):
         self.put(FIXTURE.read_text(encoding="utf-8"))

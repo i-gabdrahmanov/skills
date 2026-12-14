@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_texts.py — daiver.texts: тексты макета трека для проверок вне движка (задача 3.4; INV A11).
+"""test_texts.py — forge_ui.texts: тексты макета трека для проверок вне движка (задача 3.4; INV A11).
 
 Пинит как свойства КОДА: `mockup_texts` отдаёт ровно то, что отдаёт `canon.collect_texts` по каждому кадру трека (видимые тексты
 узлов, `component.content`, `textProps`; occluded-поддеревья не входят), уникальные строки дословно в порядке первого появления,
@@ -24,10 +24,10 @@ from typing import Dict, Optional
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from daiver import canon as C  # noqa: E402
-from daiver import texts as TX  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
+from forge_ui import canon as C  # noqa: E402
+from forge_ui import texts as TX  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
 
 FIXTURE = HERE.parent / "fixtures" / "pixso-modal" / "dsl.json"
 TRACK = "STOR-100"
@@ -129,8 +129,8 @@ class MockupTexts(Env):
 
     def test_real_modal_sample_texts_are_collect_texts_of_its_canonical(self):
         (self.root / "dsl.json").write_text(FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
-        T.call("daiver_pixso_pull", self.root, {"track": TRACK, "dslPath": "dsl.json", "frameUrl": URL})
-        T.call("daiver_normalize", self.root, {"track": TRACK})
+        T.call("forge_ui_pixso_pull", self.root, {"track": TRACK, "dslPath": "dsl.json", "frameUrl": URL})
+        T.call("forge_ui_normalize", self.root, {"track": TRACK})
         m = TR.load(self.root, TRACK)
         env = C.read_canonical(TR.frame_paths(self.root, m)["canonical"])
         expected = []
@@ -156,7 +156,7 @@ class Refusals(Env):
 
     def test_damaged_manifest(self):
         make_track(self.root, {"main": frame("A", [text("a", "x")])})
-        (self.root / ".daiver" / "tracks" / TRACK / "track.yaml").write_text("track: [broken\n", encoding="utf-8")
+        (self.root / ".forge-ui" / "tracks" / TRACK / "track.yaml").write_text("track: [broken\n", encoding="utf-8")
         with self.assertRaises(TX.TextsError):
             TX.mockup_texts(self.root, TRACK)
 
@@ -177,7 +177,7 @@ class Refusals(Env):
         make_track(self.root, {"main": None})
         with self.assertRaises(TX.TextsError) as cm:
             TX.mockup_texts(self.root, TRACK)
-        self.assertIn("daiver_normalize", str(cm.exception))
+        self.assertIn("forge_ui_normalize", str(cm.exception))
 
     def test_track_with_frames_but_empty_manifest_frames(self):
         make_track(self.root, {})

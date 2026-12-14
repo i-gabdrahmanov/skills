@@ -16,10 +16,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _testkit as K  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver.browser import cdp as CD  # noqa: E402
-from daiver.verify import decisions as DEC  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui.browser import cdp as CD  # noqa: E402
+from forge_ui.verify import decisions as DEC  # noqa: E402
 from test_screenshot import skip_without_browser  # noqa: E402
 from test_verify_state import World, defect  # noqa: E402
 
@@ -54,7 +54,7 @@ class Annotate(World):
 
     def open(self, **kw):
         exe = skip_without_browser(self)
-        r = T.call("daiver_verify_report", self.root, dict({"track": self.TB.TRACK, "iterationDir": self.it.relative_to(self.root).as_posix()}, **kw))
+        r = T.call("forge_ui_verify_report", self.root, dict({"track": self.TB.TRACK, "iterationDir": self.it.relative_to(self.root).as_posix()}, **kw))
         self.assertTrue(r["rendered"], r)
         chrome = CD.Chrome.launch(exe, file_roots=[self.root.resolve()])
         self.addCleanup(chrome.close)
@@ -66,7 +66,7 @@ class Annotate(World):
         return self.page.evaluate(expr)
 
     def export(self):
-        return json.loads(self.js("JSON.stringify(window.__daiverExport())"))
+        return json.loads(self.js("JSON.stringify(window.__forge_uiExport())"))
 
     def text(self, sel):
         return self.js(f"document.querySelector({json.dumps(sel)}).textContent")
@@ -99,6 +99,48 @@ class Annotate(World):
         self.click_el("#mark-add")
 
     # --- тесты ---
+    def test_saved_html_keeps_decisions_and_marks_and_reopens_without_duplicate_controls(self):
+        from forge_ui.verify.review_import import read_review
+        self.open()
+        self.js("document.querySelector('[data-id=\"a\"] [data-verdict=\"fix\"]').click()")
+        self.mode_on()
+        self.page.click(*self.at("impl", 15, 15))
+        self.add_mark('</script> "правка"\nстрока')
+        expected = self.export()
+        text = self.js("window.__forge_uiSavedHTML()")
+        self.assertEqual(read_review(text), expected)
+        saved = self.it / 'report.reviewed.html'
+        saved.write_text(text, encoding='utf-8')
+        self.page.navigate(saved.resolve().as_uri())
+        self.assertEqual(self.export(), expected)
+        self.assertEqual(self.js("document.querySelectorAll('[data-id=\"a\"] .decide').length"), 1)
+        self.assertEqual(self.js("document.querySelectorAll('.user-mark .decide').length"), 1)
+
+    def test_save_button_writes_handle_and_reuses_it(self):
+        from forge_ui.verify.review_import import read_review
+        self.open()
+        self.js("window.__pickCount=0;window.__writes=[];window.showSaveFilePicker=async function(){window.__pickCount++;return {name:'report.reviewed.html',createWritable:async function(){return {write:async function(text){window.__writes.push(text)},close:async function(){}}}}};true")
+        self.js("document.querySelector('[data-id=\"a\"] [data-verdict=\"fix\"]').click();document.getElementById('save-report').click();true")
+        self.assertEqual(len(read_review(self.js("window.__writes[0]"))['decisions']), 1)
+        self.js("document.getElementById('save-report').click();true")
+        self.assertEqual(self.js("window.__pickCount"), 1)
+        self.assertEqual(self.js("window.__writes.length"), 2)
+
+    def test_cancelled_save_keeps_decisions_and_reenables_button(self):
+        self.open()
+        self.js("document.querySelector('[data-id=\"a\"] [data-verdict=\"fix\"]').click();window.showSaveFilePicker=async function(){throw new DOMException('cancel','AbortError')};document.getElementById('save-report').click();true")
+        self.assertIn('отменено', self.text('#save-status'))
+        self.assertFalse(self.js("document.getElementById('save-report').disabled"))
+        self.assertEqual(self.export()['decisions'][0]['verdict'], 'fix')
+
+    def test_download_fallback_contains_saved_review_state(self):
+        from forge_ui.verify.review_import import read_review
+        self.open()
+        self.js("window.showSaveFilePicker=undefined;window.URL.createObjectURL=function(blob){window.__download=blob;return 'blob:test'};HTMLAnchorElement.prototype.click=function(){};document.querySelector('[data-id=\"a\"] [data-verdict=\"fix\"]').click();document.getElementById('save-report').click();true")
+        text = self.page.evaluate("window.__download.text()", await_promise=True)
+        self.assertEqual(read_review(text), self.export())
+        self.assertIn('скачивания', self.text('#save-status'))
+
     def test_a_click_picks_the_smallest_box_and_repeated_clicks_step_outward_and_wrap(self):
         self.open()
         self.mode_on()
@@ -290,14 +332,14 @@ class Annotate(World):
         d = {x["id"]: x for x in self.state()["history"][0]["defects"]}
         self.assertEqual(d["user-1-1"]["problem"], note, "заметка из браузера доехала до записи итерации дословно")
         self.assertEqual(d["user-1-1"]["pin"], {"x": 10, "y": 10, "w": 20, "h": 20})
-        again = T.call("daiver_verify_report", self.root, {"track": self.TB.TRACK, "iterationDir": self.it.relative_to(self.root).as_posix()})
+        again = T.call("forge_ui_verify_report", self.root, {"track": self.TB.TRACK, "iterationDir": self.it.relative_to(self.root).as_posix()})
         self.assertEqual(again["decisions"]["reported"], ["user-1-1"])
         self.assertEqual(again["decisions"]["answered"], {"skip": ["b"]})
 
     def test_the_page_tells_where_to_put_the_file_and_counts_what_it_holds(self):
         self.open()
         self.assertIn("verify-decisions.json", self.text("body"))
-        self.assertIn(f".daiver/tracks/{self.TB.TRACK}/verify-decisions.json", self.text("body"))
+        self.assertIn(f".forge-ui/tracks/{self.TB.TRACK}/verify-decisions.json", self.text("body"))
         self.assertEqual(self.text("#export-count"), "решений: 0 · меток: 0")
         self.click_el('.defect[data-id="a"] [data-verdict="fix"]')
         self.assertEqual(self.text("#export-count"), "решений: 1 · меток: 0")
@@ -316,7 +358,7 @@ class Static(World):
         (it / "defects.json").write_text(json.dumps({"defects": [defect("a")]}), encoding="utf-8")
         (self.track_dir / DEC.FILE).write_text(json.dumps({"schema": 1, "decisions": [{"id": "a", "verdict": "fix"}], "marks": [
             {"id": "user-3-4", "note": "n", "side": "impl", "box": {"x": 1, "y": 1, "w": 2, "h": 2}, "iteration": "iter-3"}]}), encoding="utf-8")
-        T.call("daiver_verify_report", self.root, {"track": self.TB.TRACK, "iterationDir": it.relative_to(self.root).as_posix()})
+        T.call("forge_ui_verify_report", self.root, {"track": self.TB.TRACK, "iterationDir": it.relative_to(self.root).as_posix()})
         text = (it / "report.html").read_text(encoding="utf-8")
         start = text.index('id="report-data">') + len('id="report-data">')
         data = json.loads(text[start:text.index("</script>", start)])
@@ -328,13 +370,13 @@ class Static(World):
         self.assertEqual(data["snapshots"]["a"], DEC.snapshot_of(defect("a")))
         self.assertIn("user-3-4", data["defects"], "метка — пункт отчёта наравне с дефектами")
         self.assertEqual(data["foreign"], {"decisions": [], "marks": []})
-        RH = __import__("daiver.verify.report_html", fromlist=["x"])
+        RH = __import__("forge_ui.verify.report_html", fromlist=["x"])
         deep = {"id": "dom:r", "box": {"x": 0, "y": 0, "w": 9, "h": 9}, "children": [{"id": "dom:z", "box": {"x": 1, "y": 1, "w": 0, "h": 5}}, {"id": "dom:h", "box": {"x": 1, "y": 1, "w": 5, "h": 0}},
                                                                                        {"id": "dom:n", "box": {"x": 1, "y": 1, "w": "5", "h": 5}}, {"id": "dom:ok", "box": {"x": 1, "y": 1, "w": 2, "h": 2}}, "не узел", {"box": {"x": 1, "y": 1, "w": 2, "h": 2}}]}
         self.assertEqual([b[0] for b in RH._boxes(deep)], ["dom:r", "dom:ok"], "нулевые, нечисловые и безымянные боксы в hit-test не попадают")
         self.assertEqual(RH._boxes(None), [])
         self.assertEqual(len(RH._boxes({"id": "r", "box": {"x": 0, "y": 0, "w": 1, "h": 1}, "children": [{"id": f"c{i}", "box": {"x": 0, "y": 0, "w": 1, "h": 1}} for i in range(RH.MAX_BOXES + 50)]})), RH.MAX_BOXES)
-        self.assertNotIn("</script", __import__("daiver.verify.report_html", fromlist=["x"]).ANNOTATE_JS)
+        self.assertNotIn("</script", __import__("forge_ui.verify.report_html", fromlist=["x"]).ANNOTATE_JS)
 
 
 if __name__ == "__main__":

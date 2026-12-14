@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""ui-guard.py — PreToolUse: запреты daiver (слой F спеки, §18.6) кодом, а не текстом брифа (forgeui).
+"""ui-guard.py — PreToolUse: запреты forge_ui (слой F спеки, §18.6) кодом, а не текстом брифа (forgeui).
 
-В daiver эти запреты — абзац GIGACODE.md, который слабая модель может пропустить. В forge-ui они —
+В forge_ui эти запреты — абзац GIGACODE.md, который слабая модель может пропустить. В forge-ui они —
 exit 2. Четыре запрета (задача 3.3; INV F1, F2, F5, F12, C8, C9; QG N1, N3, N6, N9, N12):
 
   1. ЧТЕНИЕ канона и сырых экспортов макета (INV-F1/F2; N3, N12). `read_file`, `grep_search`,
@@ -9,16 +9,16 @@ exit 2. Четыре запрета (задача 3.3; INV F1, F2, F5, F12, C8, 
      `python -c …open` — любая команда, кроме перечисления и измерения: ls, stat, wc, file, du,
      контрольные суммы) не пускаются к `*.canonical.json`, `visual-requirements.pixso*.json`,
      `visual-requirements.json|html` и к ЛЮБОМУ файлу, чья голова — сигнатура Pixso DSL
-     (`{"dsl":{"converterVersion"`), где бы он ни лежал: экспорт до `daiver_pixso_pull` называется как
-     угодно. Поиск по каталогу ВНУТРИ `.daiver/` отказывает, если в поддереве (с учётом glob-фильтра)
-     есть такой файл. Отказ называет замену: daiver_outline / daiver_section / daiver_source_nodes.
-  2. ЗАПИСЬ КОДА МОДУЛЯ — любая запись в `project.outputDir` (`.daiver/config.yaml`; удаление и перенос
+     (`{"dsl":{"converterVersion"`), где бы он ни лежал: экспорт до `forge_ui_pixso_pull` называется как
+     угодно. Поиск по каталогу ВНУТРИ `.forge-ui/` отказывает, если в поддереве (с учётом glob-фильтра)
+     есть такой файл. Отказ называет замену: forge_ui_outline / forge_ui_section / forge_ui_source_nodes.
+  2. ЗАПИСЬ КОДА МОДУЛЯ — любая запись в `project.outputDir` (`.forge-ui/config.yaml`; удаление и перенос
      `rm`/`mv`/`touch` — тоже правка) — только на шаге `ui-build` (C8). На `ui-verify` правка кода = переоткрытие `ui-build` (INV-F12, N9: между открытием
      итерации и решением человека код не правится); подсказка — как у sod-enforcer. Файлы СУЩЕСТВУЮЩЕЙ
      страницы, которую правит кадр трека (`sources` в track.yaml, задача 6.4), — тот же код: правила 2–4
      к ним применяются так же, как к outputDir (манифест не читается — список пуст, как без страниц).
   3. ПОДПИСЬ ПЛАНА (C9): запись на `ui-build` — только при действительной подписи. Её проверяет
-     `daiver.plan_contract.signature_state`, а НЕ хеш файла `plan.lock.json`: lock — производный
+     `forge_ui.plan_contract.signature_state`, а НЕ хеш файла `plan.lock.json`: lock — производный
      артефакт, правка plan.json руками его не пересобирает; верна проверка по lock'у, СОБРАННОМУ из
      текущих артефактов (согласие `ui-plan-<KEY>` с `bound_sha256` = sha256 этого lock'а). Резолвер
      `ui-spec.md` стори обязан быть тем же, что у гейта и инструмента (`tools._story_specs`): без него
@@ -28,7 +28,7 @@ exit 2. Четыре запрета (задача 3.3; INV F1, F2, F5, F12, C8, 
      `<svg` (или data-URI svg), — отказ. Исключение — ПОМЕЧЕННЫЙ плейсхолдер арта: `<svg>` с атрибутом
      `data-art-placeholder="<slug>"`, подписью `ART MISSING: <slug>.svg` и без нарисованного
      содержимого (допустимы лишь title/text/tspan/desc). Маркер — из `svg_assets.placeholder()`; тест
-     сверяет его с живой функцией. Сам `daiver_svg_assets(moduleDir)` выдаёт плейсхолдер как `<div
+     сверяет его с живой функцией. Сам `forge_ui_svg_assets(moduleDir)` выдаёт плейсхолдер как `<div
      data-art-placeholder=…>`, то есть в штатном потоке `<svg` в коде не бывает вовсе.
 
 Вне прогона forgeui хук — noop (как tech-guard вне forgetech). Внутри прогона — fail-CLOSED: крэш
@@ -38,18 +38,18 @@ exit 2. Четыре запрета (задача 3.3; INV F1, F2, F5, F12, C8, 
 Кеш подписи. Каждый хук — отдельный процесс, поэтому кеш — файл `ui-guard-cache.json` в каталоге
 прогона (`ground/statements/forgeui/<KEY>/`; его пишет только этот хук, state-write-guard закрывает
 запись моделью). Ключ — sha256 снимка stat'ов (размер, mtime, ctime, inode) всех входов подписи: файлов
-`.daiver/**`, журнала согласий, ui-spec.md стори, зарегистрированных спек и файлов страницы, кода движка
+`.forge-ui/**`, журнала согласий, ui-spec.md стори, зарегистрированных спек и файлов страницы, кода движка
 и самого хука. ctime в ключе — чтобы подгонка mtime (`touch -r`) не выдавала старый вердикт за новый.
 
-Данные. Сигнатура экспорта — голова образца «Modal» (`docs/daiver/dsl.json`, минифицирован, ОДНА строка:
+Данные. Сигнатура экспорта — голова образца «Modal» (`docs/forge-ui/dsl.json`, минифицирован, ОДНА строка:
 `{"dsl":{"converterVersion":"2.2.13","dslVersion":"2.1.15",…`); имена файлов трека — `track.CANONICAL_FILE` /
 `REQUIREMENT_FILE` / `RAW_FILE`; подпись, резолвер спеки и кеш проверены на подписанном плане «Modal»
-(`test_plan_contract.ModalWorld`: сырой экспорт лежит в `.daiver/inbox/main.dsl.json`, как велит бриф
+(`test_plan_contract.ModalWorld`: сырой экспорт лежит в `.forge-ui/inbox/main.dsl.json`, как велит бриф
 ui-design); `signature_state` на «Modal» занимает 4 мс (на большом экране не измерено — для него и кеш).
 Не проверено данными: боевой прогон на GigaCode (как слабая модель читает отказы, настоящие имена параметров
 читающих инструментов форка), Windows.
 
-Не покрыто (best-effort по природе shell): поиск по каталогу, который СОДЕРЖИТ `.daiver/` (репозиторий
+Не покрыто (best-effort по природе shell): поиск по каталогу, который СОДЕРЖИТ `.forge-ui/` (репозиторий
 целиком) не отказывает — иначе недоступен любой grep по репо; файл с сигнатурой DSL внутри такого
 поиска не ловится; `cd dir && …` не отслеживается; цель записи, собранная из переменных, не видна;
 рукописный `.svg`-файл и CSS data-URI не проверяются (правило — про кодовые файлы).
@@ -125,7 +125,7 @@ _PROTECTED_IN_TEXT = re.compile(
 _DSL_PREFIXES = (b'{"dsl":{"converterVersion"', b'{"converterVersion"')
 _SNIFF_BYTES = 512
 _SNIFF_SUFFIXES = (".json", ".dsl", ".txt", "")      # при обходе каталога; прямой путь — любой файл
-_DIR_SCAN_CAP = 3000                                 # файлов на обход каталога внутри .daiver (скриншоты verify/)
+_DIR_SCAN_CAP = 3000                                 # файлов на обход каталога внутри .forge-ui (скриншоты verify/)
 _SNIFF_CAP = 200                                     # голов на обход каталога
 _CAND_CAP = 80                                       # кандидатов-путей на сегмент shell-команды
 
@@ -139,9 +139,9 @@ _QUOTED = re.compile(r"""['"]([^'"\n]{1,300})['"]""")
 _GLOB_MAGIC = re.compile(r"[*?\[]")
 
 READ_DENY = ("канон экрана и сырые экспорты макета читать нельзя (INV-F1, F2): это сотни КБ, а значения "
-             "берутся только у движка. Чем заменить: daiver_outline(track, frame) — карта экрана; "
-             "daiver_section(track, sectionId, weightBudget) — поддерево секции с измеренными значениями; "
-             "daiver_source_nodes(track, frame, nodeIds) — layout-декларации названных узлов сырого "
+             "берутся только у движка. Чем заменить: forge_ui_outline(track, frame) — карта экрана; "
+             "forge_ui_section(track, sectionId, weightBudget) — поддерево секции с измеренными значениями; "
+             "forge_ui_source_nodes(track, frame, nodeIds) — layout-декларации названных узлов сырого "
              "экспорта. Нужного нет в ответах инструментов — это вопрос пользователю, а не повод обходить.")
 READ_DENY_SHELL = (READ_DENY + " В shell такие файлы можно только перечислять и мерить (ls, stat, wc, "
                    "file, shasum): читать, копировать и разбирать их нельзя.")
@@ -160,7 +160,7 @@ _SVG_CLOSE = re.compile(r"</(?:svg|SVG)\s*>")
 _PLACEHOLDER_CHILDREN = frozenset({"title", "text", "tspan", "desc"})
 _TAG_SCAN = 4000                                     # дальше такого тег открытия не ищем
 
-_EXEMPT_TOP = ("ground", ".daiver", ".gigacode", ".qwen", ".git")
+_EXEMPT_TOP = ("ground", ".forge-ui", ".gigacode", ".qwen", ".git")
 
 
 def _block(reason: str) -> int:
@@ -293,8 +293,8 @@ def _protected_in_dir(d: Path, flt: Any = None) -> bool:
     return False
 
 
-def _daiver_real(root: Path) -> Path:
-    return _real(root / ".daiver")
+def _forge_ui_real(root: Path) -> Path:
+    return _real(root / ".forge-ui")
 
 
 def _judge_file_read(root: Path, cwd: str, tool_input: Dict[str, Any]) -> Optional[str]:
@@ -305,14 +305,14 @@ def _judge_file_read(root: Path, cwd: str, tool_input: Dict[str, Any]) -> Option
 
 
 def _judge_search(root: Path, cwd: str, tool_input: Dict[str, Any]) -> Optional[str]:
-    """grep_search: файл-цель; каталог ВНУТРИ .daiver/ — если в его поддереве (под glob-фильтром) есть
-    защищённый файл. Поиск от корня репо (каталог, содержащий .daiver) не отказывает — см. «Не покрыто»."""
+    """grep_search: файл-цель; каталог ВНУТРИ .forge-ui/ — если в его поддереве (под glob-фильтром) есть
+    защищённый файл. Поиск от корня репо (каталог, содержащий .forge-ui) не отказывает — см. «Не покрыто»."""
     raw = _tool_path(tool_input) or cwd or str(root)
     target = _abs(cwd, root, raw)
     if _is_protected_file(target):
         return READ_DENY
     real = _real(target)
-    if _isdir(real) and _inside(real, _daiver_real(root)):
+    if _isdir(real) and _inside(real, _forge_ui_real(root)):
         flt = tool_input.get("glob") or tool_input.get("include")
         if _protected_in_dir(real, flt):
             return READ_DENY_SEARCH
@@ -353,7 +353,7 @@ def _glob_to_re(pat: str):
 
 def _real_prefix(pat: str) -> str:
     """Абсолютный шаблон с раскрытыми ссылками в статической части (`/var/…` → `/private/var/…` на macOS):
-    файлы `.daiver/` обходятся по реальным путям, шаблон должен быть записан так же."""
+    файлы `.forge-ui/` обходятся по реальным путям, шаблон должен быть записан так же."""
     if not os.path.isabs(pat):
         return pat
     m = _GLOB_MAGIC.search(pat)
@@ -365,11 +365,11 @@ def _real_prefix(pat: str) -> str:
 
 
 def _globs_reach_protected(root: Path, base: Path, globs: List[str]) -> bool:
-    """Шаблоны read_many_files против файлов `.daiver/`. Рантайм раскрывает шаблоны с точкой в именах
-    (`**/*.json` заходит и в `.daiver/`), а Python glob и оболочка — нет, поэтому раскрывать шаблон по диску
-    нельзя: сверяем его с файлами `.daiver/`, остальной репозиторий (node_modules) не обходим."""
+    """Шаблоны read_many_files против файлов `.forge-ui/`. Рантайм раскрывает шаблоны с точкой в именах
+    (`**/*.json` заходит и в `.forge-ui/`), а Python glob и оболочка — нет, поэтому раскрывать шаблон по диску
+    нельзя: сверяем его с файлами `.forge-ui/`, остальной репозиторий (node_modules) не обходим."""
     regs = [_glob_to_re(_real_prefix(a)) for g in globs for a in _glob_alternatives(g, strip_globstar=False)]
-    d = _daiver_real(root)
+    d = _forge_ui_real(root)
     if not regs or not _isdir(d):
         return False
     base = _real(base)
@@ -391,7 +391,7 @@ def _globs_reach_protected(root: Path, base: Path, globs: List[str]) -> bool:
 
 
 def _judge_many(root: Path, cwd: str, tool_input: Dict[str, Any]) -> Optional[str]:
-    """read_many_files(paths|include): путь — файл или каталог внутри `.daiver/`; шаблон — против файлов `.daiver/`."""
+    """read_many_files(paths|include): путь — файл или каталог внутри `.forge-ui/`; шаблон — против файлов `.forge-ui/`."""
     pats: List[str] = []
     for key in ("paths", "include", "path", "pattern"):
         v = tool_input.get(key)
@@ -407,7 +407,7 @@ def _judge_many(root: Path, cwd: str, tool_input: Dict[str, Any]) -> Optional[st
         if _is_protected_file(p, any_suffix=False):
             return READ_DENY
         rp = _real(p)
-        if _isdir(rp) and _inside(rp, _daiver_real(root)) and _protected_in_dir(rp):
+        if _isdir(rp) and _inside(rp, _forge_ui_real(root)) and _protected_in_dir(rp):
             return READ_DENY
     if globs and _globs_reach_protected(root, Path(cwd or root), globs):
         return READ_DENY
@@ -454,7 +454,7 @@ def _segment_touches_protected(root: Path, cwd: str, toks: List[str]) -> bool:
             if _is_protected_file(p):
                 return True
             rp = _real(p)
-            if _isdir(rp) and _inside(rp, _daiver_real(root)) and _protected_in_dir(rp):
+            if _isdir(rp) and _inside(rp, _forge_ui_real(root)) and _protected_in_dir(rp):
                 return True
     return False
 
@@ -476,17 +476,17 @@ def _judge_shell_reads(root: Path, cwd: str, command: str) -> Optional[str]:
 # ── 2–4. запись кода модуля: шаг, подпись плана, инлайн-svg ───────────────────
 
 class EngineError(Exception):
-    """Движок forge-ui (skills/forgeui/scripts/daiver) не грузится."""
+    """Движок forge-ui (skills/forgeui/scripts/forge_ui) не грузится."""
 
 
 def _engine(*names: str) -> List[Any]:
-    """Модули движка по именам (`daiver.<имя>`). Не грузится — EngineError: в прогоне forgeui запись
+    """Модули движка по именам (`forge_ui.<имя>`). Не грузится — EngineError: в прогоне forgeui запись
     без проверки не пропускается."""
     if str(_ENGINE_DIR) not in sys.path:
         sys.path.insert(0, str(_ENGINE_DIR))
     try:
         import importlib
-        return [importlib.import_module(f"daiver.{n}") for n in names]
+        return [importlib.import_module(f"forge_ui.{n}") for n in names]
     except Exception as e:  # noqa: BLE001 — любой сбой загрузки = ядра нет
         raise EngineError(f"{type(e).__name__}: {str(e)[:160]}")
 
@@ -561,7 +561,7 @@ def _signature_denial(feature: str, state: str, detail: str) -> str:
 
 
 SVG_DENY = ("инлайн-SVG в коде модуля запрещён (INV-F5): иконка — только компонент библиотеки (нет уверенного "
-            "маппинга — icons.fallback по плану), иллюстрация — файл через daiver_svg_assets(track, moduleDir): "
+            "маппинга — icons.fallback по плану), иллюстрация — файл через forge_ui_svg_assets(track, moduleDir): "
             "он даёт import .svg и JSX, а без файла — ПОМЕЧЕННЫЙ плейсхолдер (data-art-placeholder, подпись "
             "«ART MISSING: <slug>.svg»); вставь его дословно. Рисовать иллюстрацию кодом нельзя.")
 
@@ -637,7 +637,7 @@ def _fingerprint(root: Path, extras: Iterable[str]) -> str:
     def feed(label: str, p: Path) -> None:
         h.update(f"{label}\0{_stat_line(p)}\n".encode("utf-8", "surrogateescape"))
 
-    base = root / ".daiver"
+    base = root / ".forge-ui"
     if _isdir(base):
         for dirpath, dirnames, filenames in os.walk(str(base)):
             dirnames.sort()
@@ -648,7 +648,7 @@ def _fingerprint(root: Path, extras: Iterable[str]) -> str:
     feed("approvals-dir", FE.approvals_dir(root))
     for e in extras:
         feed("x:" + e, root / e)
-    code = _ENGINE_DIR / "daiver"
+    code = _ENGINE_DIR / "forge_ui"
     if _isdir(code):
         for p in sorted(code.rglob("*.py")):
             feed("c:" + p.relative_to(_ENGINE_DIR).as_posix(), p)
@@ -679,7 +679,7 @@ def _cache_write(path: Path, entry: Dict[str, Any]) -> None:
 
 
 def _extras(root: Path, feature: str, resolver: Any, TR: Any) -> List[str]:
-    """Входы подписи вне `.daiver/`: ui-spec.md стори, зарегистрированные спеки и файлы страницы."""
+    """Входы подписи вне `.forge-ui/`: ui-spec.md стори, зарегистрированные спеки и файлы страницы."""
     out: List[str] = []
     story = resolver(feature)
     if story is not None:

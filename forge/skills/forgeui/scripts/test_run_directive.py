@@ -25,11 +25,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_build_state as TB  # noqa: E402
 import test_plan_contract as TPC  # noqa: E402
-from daiver import config as CFG  # noqa: E402
-from daiver import directive as DR  # noqa: E402
-from daiver import run as RUN  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver import tools as T  # noqa: E402
+from forge_ui import config as CFG  # noqa: E402
+from forge_ui import directive as DR  # noqa: E402
+from forge_ui import run as RUN  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
 
 TRACK = TPC.TRACK
 URL = TPC.URL
@@ -37,10 +37,10 @@ P = "forge-ui:"
 
 VALID = [
     (f"{P} track=STOR-1", {"track": "STOR-1", "primary": {}, "frames": {}}),
-    (f"daiver: track=STOR-1 frame=https://p.example/a?id=1 mode=autonomous",
+    (f"forge_ui: track=STOR-1 frame=https://p.example/a?id=1 mode=autonomous",
      {"track": "STOR-1", "primary": {"frame": "https://p.example/a?id=1"}, "frames": {}, "mode": "autonomous"}),
-    (f"{P} track=STOR-1 frame=https://p/a file=.daiver/inbox/a.json url=http://localhost:3000/x specs=a.md,b.md until=build",
-     {"track": "STOR-1", "primary": {"frame": "https://p/a", "file": ".daiver/inbox/a.json"}, "frames": {}, "url": "http://localhost:3000/x",
+    (f"{P} track=STOR-1 frame=https://p/a file=.forge-ui/inbox/a.json url=http://localhost:3000/x specs=a.md,b.md until=build",
+     {"track": "STOR-1", "primary": {"frame": "https://p/a", "file": ".forge-ui/inbox/a.json"}, "frames": {}, "url": "http://localhost:3000/x",
       "specs": ["a.md", "b.md"], "until": "build"}),
     (f"{P} track=STOR-1 frame.err=https://p/e state.err=main url.err=http://x/e sources.err=src/A.tsx,src/B.tsx scope=change",
      {"track": "STOR-1", "primary": {}, "frames": {"err": {"frame": "https://p/e", "state": "main", "url": "http://x/e",
@@ -121,7 +121,7 @@ class Parse(unittest.TestCase):
 
 class World(TPC.Base):
     def run_(self, **args):
-        return self.call("daiver_run", **args)
+        return self.call("forge_ui_run", **args)
 
     def directive(self, tail="", track=TRACK):
         return self.run_(directive=f"{P} track={track} {tail}".strip())
@@ -138,16 +138,16 @@ class World(TPC.Base):
     def built(self):
         """Подписанный мир «main», все секции собраны."""
         self.signed_world()
-        bs = self.call("daiver_build_state", track=TRACK)
+        bs = self.call("forge_ui_build_state", track=TRACK)
         budget = bs["weightBudget"]
         while bs["next"] is not None:
             sid = bs["next"]["sectionId"]
-            self.call("daiver_build_state_set", track=TRACK, sectionId=sid, status="in_progress")
-            h = self.call("daiver_section", track=TRACK, sectionId=sid, weightBudget=budget)["section"]["hash"]
+            self.call("forge_ui_build_state_set", track=TRACK, sectionId=sid, status="in_progress")
+            h = self.call("forge_ui_section", track=TRACK, sectionId=sid, weightBudget=budget)["section"]["hash"]
             rel = f"src/modules/main/{sid.replace(':', '_')}.tsx"
             (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
             (self.root / rel).write_text("export default () => null;\n", encoding="utf-8")
-            bs = self.call("daiver_build_state_set", track=TRACK, sectionId=sid, status="done", outputs=[rel], hash=h)
+            bs = self.call("forge_ui_build_state_set", track=TRACK, sectionId=sid, status="done", outputs=[rel], hash=h)
 
 
 class Malformed(World):
@@ -156,7 +156,7 @@ class Malformed(World):
         before = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*"))
         for line, _needle in MALFORMED[:6]:
             with self.subTest(line=line):
-                self.assertFalse(self.call("daiver_directive", line=line)["ok"])
+                self.assertFalse(self.call("forge_ui_directive", line=line)["ok"])
                 got = self.run_(directive=line.replace("track=STOR-1", f"track={TRACK}"))
                 self.assertTrue(got["malformed"])
                 self.assertFalse(got["written"])
@@ -166,17 +166,17 @@ class Malformed(World):
 
     def test_the_preview_reads_the_track_for_frame_keys(self):
         self.repo()
-        self.assertTrue(self.call("daiver_directive", line=f"{P} track={TRACK} url=http://x/y")["ok"])
-        got = self.call("daiver_directive", line=f"{P} track={TRACK} url.err=http://x/e")
+        self.assertTrue(self.call("forge_ui_directive", line=f"{P} track={TRACK} url=http://x/y")["ok"])
+        got = self.call("forge_ui_directive", line=f"{P} track={TRACK} url.err=http://x/e")
         self.assertFalse(got["ok"])
         self.assertIn("err", got["faults"][0])
-        self.assertFalse(self.call("daiver_directive", line="сверстай экран")["directive"])
+        self.assertFalse(self.call("forge_ui_directive", line="сверстай экран")["directive"])
 
     def test_the_tool_refuses_blocked_without_finish_and_finish_without_track(self):
         self.repo()
-        self.assertIn("finish", self.refusal("daiver_run", track=TRACK, blocked="plan-unsigned"))
-        self.assertIn("track", self.refusal("daiver_run", finish=True))
-        self.assertIn("не директива", self.refusal("daiver_run", directive="track=STOR-1"))
+        self.assertIn("finish", self.refusal("forge_ui_run", track=TRACK, blocked="plan-unsigned"))
+        self.assertIn("track", self.refusal("forge_ui_run", finish=True))
+        self.assertIn("не директива", self.refusal("forge_ui_run", directive="track=STOR-1"))
 
 
 class Mode(World):
@@ -201,11 +201,11 @@ class Mode(World):
         self.repo()
         self.directive()
         self.assertEqual(RUN.mode_of(self.root, TRACK), ("autonomous", "run.json"))
-        run = self.call("daiver_status")["tracks"][0]["run"]
+        run = self.call("forge_ui_status")["tracks"][0]["run"]
         self.assertEqual((run["mode"], run["startedBy"], run["open"]), ("autonomous", "directive", True))
         it = TR.frame_paths(self.root, TR.load(self.root, TRACK), "main")["verify"] / "iter-1"
         it.mkdir(parents=True)
-        rep = self.call("daiver_verify_report", track=TRACK, iterationDir=it.relative_to(self.root).as_posix())
+        rep = self.call("forge_ui_verify_report", track=TRACK, iterationDir=it.relative_to(self.root).as_posix())
         self.assertFalse(rep["rendered"], "автономный прогон report.html не рендерит (INV-D3)")
         self.run_(track=TRACK, finish=True)
         self.assertEqual(RUN.mode_of(self.root, TRACK), ("interactive", "workflow.mode"), "закрытый прогон режим не держит")
@@ -219,7 +219,7 @@ class StartsAt(World):
         self.assertEqual(got["startsAt"], "track")
         self.assertEqual(got["pull"], ["err", "main"])
         self.assertEqual(got["pending"], ["err"])
-        self.assertIn("daiver_pixso_pull", got["nextStep"])
+        self.assertIn("forge_ui_pixso_pull", got["nextStep"])
 
     def test_the_table_by_the_stage_of_the_track(self):
         self.repo()
@@ -245,7 +245,7 @@ class StartsAt(World):
         got = self.directive("from=plan")
         self.assertTrue(got["blocked"].startswith("plan-incomplete ("), got.get("blocked"))
         self.assertIn("plan", got["blocked"])
-        self.assertIn("daiver_plan_contract", got["supply"])
+        self.assertIn("forge_ui_plan_contract", got["supply"])
 
     def test_autonomous_build_needs_the_signature_and_then_it_is_satisfied(self):
         self.ready_world()
@@ -277,7 +277,7 @@ class Blocked(World):
         got = self.directive(f"frame={URL}")
         self.assertEqual(got["blocked"], "not-initialized")
         self.assertTrue(got["written"])
-        refused = self.call("daiver_init", answers={"framework": "react"})
+        refused = self.call("forge_ui_init", answers={"framework": "react"})
         self.assertFalse(refused["ok"])
         self.assertIn("INV-D3", refused["problems"][0])
         fin = self.run_(track=TRACK, finish=True)
@@ -290,12 +290,12 @@ class Blocked(World):
         (self.root / "package.json").write_text("{}", encoding="utf-8")
         got = self.run_(track=TRACK)
         self.assertEqual((got["startsAt"], got["written"]), ("init", False))
-        self.assertFalse((self.root / ".daiver").exists())
+        self.assertFalse((self.root / ".forge-ui").exists())
 
     def test_no_requirement_without_frame_or_with_a_file_but_no_link(self):
         TB.init_repo(self.root)
         self.assertEqual(self.directive()["blocked"], "no-requirement")
-        got = self.directive("file=.daiver/inbox/x.json")
+        got = self.directive("file=.forge-ui/inbox/x.json")
         self.assertEqual(got["blocked"], "no-requirement")
 
     def test_track_conflict_never_overwrites(self):
@@ -308,25 +308,25 @@ class Blocked(World):
         self.assertIn("revision=", got["supply"])
 
     def test_a_different_export_of_the_same_frame_is_a_conflict_and_the_same_one_resumes(self):
-        inbox = self.root / ".daiver" / "inbox"
+        inbox = self.root / ".forge-ui" / "inbox"
         TB.init_repo(self.root)
         TB.write_ds(self.root, ["ModalHeader", "ModalAction"])
         inbox.mkdir(parents=True)
         raw = TPC.FIXTURE.read_text(encoding="utf-8")
         (inbox / "a.json").write_text(raw, encoding="utf-8")
         (inbox / "b.json").write_text(raw.replace("Текст9 слово - 20", "Текст9 слово - 21", 1), encoding="utf-8")
-        self.call("daiver_pixso_pull", track=TRACK, dslPath=".daiver/inbox/a.json", frameUrl=URL, frame="main")
-        self.assertNotIn("blocked", self.directive(f"frame={URL} file=.daiver/inbox/a.json"))
-        got = self.directive(f"frame={URL} file=.daiver/inbox/b.json")
+        self.call("forge_ui_pixso_pull", track=TRACK, dslPath=".forge-ui/inbox/a.json", frameUrl=URL, frame="main")
+        self.assertNotIn("blocked", self.directive(f"frame={URL} file=.forge-ui/inbox/a.json"))
+        got = self.directive(f"frame={URL} file=.forge-ui/inbox/b.json")
         self.assertEqual(got["blocked"], "track-conflict")
-        got = self.directive(f"revision={URL} file=.daiver/inbox/b.json")
+        got = self.directive(f"revision={URL} file=.forge-ui/inbox/b.json")
         self.assertNotIn("blocked", got)
         self.assertEqual(got["pull"], ["main"], "ревизия — pull, а не конфликт")
 
     def test_finish_validates_the_reason(self):
         self.repo()
         self.run_(track=TRACK)
-        self.assertIn("не из списка", self.refusal("daiver_run", track=TRACK, finish=True, blocked="tired"))
+        self.assertIn("не из списка", self.refusal("forge_ui_run", track=TRACK, finish=True, blocked="tired"))
         got = self.run_(track=TRACK, finish=True, blocked="no-open-recipe")
         self.assertEqual(got["outcome"], "blocked:no-open-recipe")
         self.assertIn("рецепт", got["supply"])
@@ -367,7 +367,7 @@ class Finish(World):
         again = self.run_(track=TRACK, finish=True)
         self.assertTrue(again["alreadyClosed"])
         self.assertEqual(again["outcome"], first["outcome"])
-        self.assertIn("нет", self.refusal("daiver_run", track="STOR-999", finish=True))
+        self.assertIn("нет", self.refusal("forge_ui_run", track="STOR-999", finish=True))
 
 
 class Records(World):
@@ -430,13 +430,13 @@ class AutonomyBans(World):
         self.directive()
 
     def test_init_and_map_writes_are_refused_but_a_dry_run_is_not(self):
-        self.assertFalse(self.call("daiver_init", answers={})["ok"])
+        self.assertFalse(self.call("forge_ui_init", answers={})["ok"])
         rule = {"match": {"figmaName": "Badge"}, "component": "Badge"}
-        err = self.refusal("daiver_map_append", track=TRACK, rule=rule)
+        err = self.refusal("forge_ui_map_append", track=TRACK, rule=rule)
         self.assertIn("INV-D3", err)
         self.assertIn("dryRun", err)
         try:
-            self.call("daiver_map_append", track=TRACK, rule=rule, dryRun=True)
+            self.call("forge_ui_map_append", track=TRACK, rule=rule, dryRun=True)
         except T.ToolError as e:
             self.assertNotIn("INV-D3", str(e), "проверка правила без записи — не запрет автономии")
 

@@ -5,7 +5,7 @@ Forge ставится в проект **extension'ом GigaCode**, и пост�
 | Поставка | Куда | Что внутри | Команда |
 |---|---|---|---|
 | **forge** | бэк-репо (Java/Spring) | весь конвейер: спека → дизайн → TDD, `/forge`, `/forge-fix`, `/forge-tech`, `/forge-spec`, `/forge-merge`, `/forge-archive`; MCP `forge-master` | `bash install.sh forge <repo>` |
-| **forge-ui** | фронт-репо | фронт-часть стори: макет → UI-код → проверка против макета, `/forge`; MCP `forge-ui` (движок `daiver_*`) | `bash install.sh forge-ui <repo>` |
+| **forge-ui** | фронт-репо | фронт-часть стори: макет → UI-код → проверка против макета, `/forge`; MCP `forge-ui` (движок `forge_ui_*`) | `bash install.sh forge-ui <repo>` |
 
 Одна поставка на репо: хуки control-plane у них общие, и две поставки в одном репо выполняли бы
 каждый хук дважды. `install.sh` на второй отказывает и подсказывает, как снять первую.
@@ -104,7 +104,7 @@ bash install.sh forge      /path/to/back-repo --with-graph   # спека леж
 `feature-pipeline` без её SKILL.md (их зовут хуки); Java-скиллов нет. Команда одна — `/forge`
 (запускает `forgeui` напрямую). В манифесте — MCP **`forge-ui`**. `init_pipeline_config.py`
 распознаёт `npm|pnpm|yarn` по lock-файлу. Первый `/forge` один раз спрашивает настройки фронта и
-пишет `.daiver/config.yaml`.
+пишет `.forge-ui/config.yaml`.
 
 ### Граф спецификации: spec-graph
 

@@ -5,7 +5,7 @@ INV-C21, C24, C25, C33, C34, C35, F12, F15, QG-U14, P6).
 (статусы compare/code, дефекты из артефактов итерации, измеренное выигрывает у кода), проценты 0–100; матрицу правила clean (noise, vision, pre-existing,
 регрессия, hard gate, failed-гейты, skipped e2e/review, code fail / skip, compare не исполнялся); progress и stall; решения человека
 (`verify-decisions.json`: схема, заморозка снимка → REOPENED, skip → declined, false_positive → noise, reviewer, пустая заметка, неизвестные id, кадр против трека,
-позже `decidedAt`); `daiver_verify_decide`; формат verify-report.md (frontmatter, секции кадров, не исполнявшиеся гейты, нерешённое с пометками, кто закончил,
+позже `decidedAt`); `forge_ui_verify_decide`; формат verify-report.md (frontmatter, секции кадров, не исполнявшиеся гейты, нерешённое с пометками, кто закончил,
 непроверенные кадры, детерминизм); гейт `ui_gate.py verify` (clean / stop с согласием / без согласия — нет). Итерации строятся на настоящем треке.
 """
 from __future__ import annotations
@@ -19,12 +19,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver.verify import decisions as DEC  # noqa: E402
-from daiver.verify import state as ST  # noqa: E402
-from daiver.verify import verify_gate as VG  # noqa: E402
-from daiver.verify import verify_report as VR  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui.verify import decisions as DEC  # noqa: E402
+from forge_ui.verify import state as ST  # noqa: E402
+from forge_ui.verify import verify_gate as VG  # noqa: E402
+from forge_ui.verify import verify_report as VR  # noqa: E402
 from test_verify_compare import snapshot  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -51,7 +51,7 @@ class World(unittest.TestCase):
         node = TB.frame("Page", [TB.leaf("t1", name="t1", text="Заголовок"), TB.leaf("t2", name="t2", text="Описание")],
                         name=TB.autoname("Page"), layout={"direction": "column", "gap": 8})
         TB.make_world(self.root, node)
-        self.track_dir = self.root / ".daiver" / "tracks" / TB.TRACK
+        self.track_dir = self.root / ".forge-ui" / "tracks" / TB.TRACK
 
     @property
     def verify(self):
@@ -63,10 +63,10 @@ class World(unittest.TestCase):
 
     # --- помощники ---
     def opened(self, **kw):
-        return T.call("daiver_verify_state", self.root, dict({"track": self.TB.TRACK}, **kw))
+        return T.call("forge_ui_verify_state", self.root, dict({"track": self.TB.TRACK}, **kw))
 
     def fake_iteration(self, n, compare="clean", defects=(), code=None, code_defects=(), match=1.0):
-        """Артефакты итерации, как их оставляют daiver_verify_compare / daiver_code_compare."""
+        """Артефакты итерации, как их оставляют forge_ui_verify_compare / forge_ui_code_compare."""
         d = self.verify / f"iter-{n}"
         d.mkdir(parents=True, exist_ok=True)
         (d / "snapshot.json").write_text("{}", encoding="utf-8")
@@ -81,10 +81,10 @@ class World(unittest.TestCase):
     def rec(self, n, gates=None, **kw):
         g = dict({"compare": "pass", "code": "skipped"}, **SKIPPED)
         g.update(gates or {})
-        return T.call("daiver_verify_state_record", self.root, dict({"track": self.TB.TRACK, "iteration": n, "gates": g}, **kw))
+        return T.call("forge_ui_verify_state_record", self.root, dict({"track": self.TB.TRACK, "iteration": n, "gates": g}, **kw))
 
     def decide(self, n, decision, **kw):
-        return T.call("daiver_verify_decide", self.root, dict({"track": self.TB.TRACK, "iteration": n, "decision": decision}, **kw))
+        return T.call("forge_ui_verify_decide", self.root, dict({"track": self.TB.TRACK, "iteration": n, "decision": decision}, **kw))
 
     def state_path(self):
         return TR.frame_paths(self.root, TR.load(self.root, self.TB.TRACK), None)["verifyState"]
@@ -167,9 +167,9 @@ class Numbering(World):
 
     def test_errors(self):
         with self.assertRaises(T.ToolError):
-            T.call("daiver_verify_state", self.root, {"track": "NOPE-1"})
+            T.call("forge_ui_verify_state", self.root, {"track": "NOPE-1"})
         with self.assertRaises(T.ToolError):
-            T.call("daiver_verify_state", self.root, {})
+            T.call("forge_ui_verify_state", self.root, {})
         self.state_path().write_text("не json", encoding="utf-8")
         with self.assertRaises(T.ToolError) as cm:
             self.opened()
@@ -181,7 +181,7 @@ class RecordValidation(World):
         self.fake_iteration(1)
         for bad in ({"compare": "pass"}, {**{"compare": "pass", "code": "pass", "visualDiff": "pass", "review": "pass", "e2e": "pass"}, "structural": "pass"}):
             with self.assertRaises(T.ToolError) as cm:
-                T.call("daiver_verify_state_record", self.root, {"track": self.TB.TRACK, "iteration": 1, "gates": bad})
+                T.call("forge_ui_verify_state_record", self.root, {"track": self.TB.TRACK, "iteration": 1, "gates": bad})
             self.assertIn("ровно пять", str(cm.exception))
         with self.assertRaises(T.ToolError) as cm:
             self.rec(1, gates={"e2e": "maybe"})
@@ -601,10 +601,10 @@ class Gate(World):
         self.assertEqual(res["frames"], {"main": "unreadable"})
 
     def test_status_ladder_still_reads_what_record_writes(self):
-        from daiver import status as STS
+        from forge_ui import status as STS
         self.fake_iteration(1, compare="clean")
         self.rec(1)
-        text = json.dumps(T.call("daiver_status", self.root, {}), ensure_ascii=False)
+        text = json.dumps(T.call("forge_ui_status", self.root, {}), ensure_ascii=False)
         self.assertIn("iterations", text, "лестница (1.10) читает history[].clean — запись её контракт не ломает")
 
 

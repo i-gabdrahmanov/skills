@@ -3,10 +3,10 @@
 INV C6, C7, F7; QG N5, R4).
 
 Пинит как свойства КОДА (не текста брифа):
-  • формат отчёта: один файл на трек `.daiver/tracks/<KEY>/resolution-report.md`, секция `## frame: <имя>` на кадр, таблица
+  • формат отчёта: один файл на трек `.forge-ui/tracks/<KEY>/resolution-report.md`, секция `## frame: <имя>` на кадр, таблица
     ЭВРИСТИЧЕСКИХ вердиктов (попадания в карту в неё не входят, но посчитаны), одинаковые вердикты одного figmaName+variants —
     одна строка «×N», нерешённое названо, предложенные правила карты — блоком YAML «как ляжет в файл»;
-  • ссылки на узлы (§16): каждая — результат `outline.node_url` по `nodeUrlTemplate` кадра (тот же, что отдаёт daiver_outline);
+  • ссылки на узлы (§16): каждая — результат `outline.node_url` по `nodeUrlTemplate` кадра (тот же, что отдаёт forge_ui_outline);
     шаблона нет — голые id, и ни одного `](url)` в файле; путь внутри инстанса ведёт на инстанс; синтетический узел — голый id;
     скобки в адресе не ломают ссылку; адрес не выдумывается ни при каком входе;
   • детерминизм (принцип 2): один вход — побайтно один отчёт, порядок ключей хранилища и повторный вызов ничего не меняют,
@@ -17,10 +17,10 @@ INV C6, C7, F7; QG N5, R4).
   • подтверждение человека — согласие `ui-resolve-<KEY>` на ТЕКУЩИЙ отчёт (`record_approval.py --bind-file`, настоящим скриптом):
     нет согласия / привязано к другому тексту / записано без привязки / дописано мимо писателя — не подтверждено; перегенерация
     отчёта снимает устаревшее согласие сама (иначе `record_approval` не записал бы новое по активному ключу);
-  • инструмент `daiver_resolve_report` и гейт `ui_gate.py design`: нерешённое, отсутствующий и устаревший отчёт, неподтверждённые
+  • инструмент `forge_ui_resolve_report` и гейт `ui_gate.py design`: нерешённое, отсутствующий и устаревший отчёт, неподтверждённые
     вердикты — exit 1 с причинами; резолв в порядке — причин резолва в выводе нет, но exit остаётся 1, пока нет плана и подписи
     (задача 2.6: гейт растёт вместе с шагом); гейт только читает диск;
-  • `icons.fallback` в ответе `daiver_resolve_query` для иконки без правила карты.
+  • `icons.fallback` в ответе `forge_ui_resolve_query` для иконки без правила карты.
 
 Данные. «Modal» — настоящий образец (корень-фрейм и три инстанса, «Modal Header» ×2 с одинаковыми вариантами); большие кадры,
 иконки, чужие форматы и многокадровые треки — СИНТЕТИКА из маленьких построителей ниже. Что НЕ проверено данными: боевых экранов
@@ -45,23 +45,23 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[2] / "hooks"))
 
 import forge_events as FE  # noqa: E402
-from daiver import canon as C  # noqa: E402
-from daiver import ds_requirements as DR  # noqa: E402
-from daiver import init as I  # noqa: E402
-from daiver import outline as OL  # noqa: E402
-from daiver import resolution_report as RR  # noqa: E402
-from daiver import resolve as RS  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
+from forge_ui import canon as C  # noqa: E402
+from forge_ui import ds_requirements as DR  # noqa: E402
+from forge_ui import init as I  # noqa: E402
+from forge_ui import outline as OL  # noqa: E402
+from forge_ui import resolution_report as RR  # noqa: E402
+from forge_ui import resolve as RS  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
 
 FIXTURE = HERE.parent / "fixtures" / "pixso-modal" / "dsl.json"
 RECORD_APPROVAL = HERE.parents[1] / "pipeline-state" / "scripts" / "record_approval.py"
 UI_GATE = HERE / "ui_gate.py"
-MODULE = HERE / "daiver" / "resolution_report.py"
+MODULE = HERE / "forge_ui" / "resolution_report.py"
 URL = "https://pixso.example/a?item-id=2:153702"
 TRACK = "STOR-100"
 SHA = "a" * 64
-REPORT_REL = f".daiver/tracks/{TRACK}/resolution-report.md"
+REPORT_REL = f".forge-ui/tracks/{TRACK}/resolution-report.md"
 
 
 # ── построители ───────────────────────────────────────────────────────────────
@@ -117,11 +117,11 @@ def write_ds(root: Path, names: List[str], source: str = "stories", scan_paths=(
     comps = {n: {"title": None, "taxonomy": [], "props": {}, "propsClosed": False, "usedValues": {},
                  "import": {"path": "@t/ui", "named": n.split(".")[0]}, "stories": 1} for n in names}
     env = lambda d: {"version": "0.1.0", "role": "ds-requirements", "doc": d, "schema": 1}      # noqa: E731
-    contract = {"daiver": env("contract"),
+    contract = {"forge_ui": env("contract"),
                 "source": {"librarySource": source, "scanPaths": list(scan_paths), "scanner": "py/1", "sha256": SHA,
                            "files": 1, "skipped": []},
                 "components": comps}
-    details = {"daiver": env("details"), "source": {"sha256": SHA}, "components": {}}
+    details = {"forge_ui": env("details"), "source": {"sha256": SHA}, "components": {}}
     bad = DR.validate_contract(contract) + DR.validate_details(details) + DR.validate_pair(contract, details)
     assert not bad, bad
     for rel, doc in ((DR.CONTRACT_REL, contract), (DR.DETAILS_REL, details)):
@@ -190,7 +190,7 @@ class Base(unittest.TestCase):
         C.write_canonical(TR.frame_paths(self.root, m, name)["canonical"], C.new_envelope(root_node, "pixso"))
 
     def write_map(self, text: str) -> None:
-        p = self.root / ".daiver" / "component-map.yaml"
+        p = self.root / ".forge-ui" / "component-map.yaml"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(text.encode("utf-8"))
 
@@ -203,10 +203,10 @@ class Base(unittest.TestCase):
         return str(cm.exception)
 
     def fin(self, v, **kw):
-        return self.call("daiver_resolve_finalize", track=TRACK, verdict=v, **kw)
+        return self.call("forge_ui_resolve_finalize", track=TRACK, verdict=v, **kw)
 
     def report(self):
-        return self.call("daiver_resolve_report", track=TRACK)
+        return self.call("forge_ui_resolve_report", track=TRACK)
 
     def text(self) -> str:
         return (self.root / REPORT_REL).read_text(encoding="utf-8")
@@ -253,7 +253,7 @@ class Format(Base):
         text = self.text()
         self.assertTrue(text.startswith(f"# Отчёт резолва — {TRACK}\n"))
         self.assertEqual(list(sections(text)), ["main", "detail"])
-        found = sorted(p.relative_to(self.root).as_posix() for p in (self.root / ".daiver").rglob("resolution-report.md"))
+        found = sorted(p.relative_to(self.root).as_posix() for p in (self.root / ".forge-ui").rglob("resolution-report.md"))
         self.assertEqual(found, [REPORT_REL], "один файл на трек, не по файлу на кадр")
         self.assertTrue(text.endswith("\n") and not text.endswith("\n\n"))
 
@@ -374,7 +374,7 @@ class Format(Base):
         out = self.report()
         sec = sections(self.text())["main"]
         self.assertIn("### Предложенные правила карты (в карте их нет)", sec)
-        dry = self.call("daiver_map_append", track=TRACK, rule=rule, dryRun=True)
+        dry = self.call("forge_ui_map_append", track=TRACK, rule=rule, dryRun=True)
         self.assertIn("```yaml\n" + dry["yaml"] + "\n```", sec, "ровно тот YAML, который ляжет в файл после «да»")
         self.assertEqual([p["nodeId"] for p in out["proposals"]], ["h1"])
         self.assertEqual(out["proposals"][0]["yaml"], dry["yaml"])
@@ -385,7 +385,7 @@ class Format(Base):
         rule = {"match": "Modal Header", "outcome": "component", "component": "ModalHeader"}
         self.fin(comp_verdict("h1", "ModalHeader", "medium", rationale="имя совпало", mapRuleProposal=rule))
         self.fin(verdict("Page", "local", "high", rationale="оболочка"))
-        (self.root / ".daiver" / "component-map.yaml").unlink()      # карту убрали после вердикта: append записать нечего
+        (self.root / ".forge-ui" / "component-map.yaml").unlink()      # карту убрали после вердикта: append записать нечего
         out = self.report()
         self.assertIn("не проходит проверку карты", self.text())
         self.assertIn("invalid", out["proposals"][0])
@@ -398,7 +398,7 @@ class Links(Base):
         self.repo()
         self.resolve_screen()
         self.report()
-        tpl = self.call("daiver_outline", track=TRACK)["nodeUrlTemplate"]
+        tpl = self.call("forge_ui_outline", track=TRACK)["nodeUrlTemplate"]
         self.assertEqual(tpl, "https://pixso.example/a?item-id={id}")
         text = self.text()
         links = re.findall(r"\[([^\]]+)\]\(([^)]*)\)", text)
@@ -411,7 +411,7 @@ class Links(Base):
         self.repo(fmt="dom")                      # у dom-канона ссылки на макет нет (§16): шаблон null
         self.resolve_screen()
         self.report()
-        self.assertIsNone(self.call("daiver_outline", track=TRACK)["nodeUrlTemplate"])
+        self.assertIsNone(self.call("forge_ui_outline", track=TRACK)["nodeUrlTemplate"])
         text = self.text()
         self.assertNotIn("](", text)
         self.assertNotIn("http", text.split("Кандидатов")[1], "ни одного адреса в таблице")
@@ -422,7 +422,7 @@ class Links(Base):
         self.repo(fmt="figma-json-a", frame_url="https://www.figma.com/design/KEY/Name?node-id=1-2&t=abc")
         self.fin(verdict("Page", "local", "high", rationale="оболочка"))
         self.report()
-        tpl = self.call("daiver_outline", track=TRACK)["nodeUrlTemplate"]
+        tpl = self.call("forge_ui_outline", track=TRACK)["nodeUrlTemplate"]
         self.assertEqual(tpl, "https://www.figma.com/design/KEY/Name?node-id={id}&t=abc")
         self.assertIn("(https://www.figma.com/design/KEY/Name?node-id=Page&t=abc)", self.text())
         self.assertEqual(OL.node_url(tpl, "12:34"), "https://www.figma.com/design/KEY/Name?node-id=12-34&t=abc")
@@ -504,7 +504,7 @@ class PolicyMatrix(unittest.TestCase):
 
 class ToConfirm(Base):
     def set_threshold(self, value: str) -> None:
-        p = self.root / ".daiver" / "config.yaml"
+        p = self.root / ".forge-ui" / "config.yaml"
         text = p.read_text(encoding="utf-8")
         new, n = re.subn(r"confirmResolutions: \w+", f"confirmResolutions: {value}", text, count=1)
         self.assertEqual(n, 1)
@@ -581,7 +581,7 @@ class ToConfirm(Base):
         self.assertEqual(len(out["toConfirm"]), 1)
         self.assertIn("иконка без маппинга, icons.fallback: ask", out["toConfirm"][0])
         self.assertIn("local — плейсхолдер иконки", out["toConfirm"][0])
-        cfg = self.root / ".daiver" / "component-map.yaml"
+        cfg = self.root / ".forge-ui" / "component-map.yaml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace("fallback: ask", "fallback: placeholder"), encoding="utf-8")
         again = self.report()
         self.assertEqual(again["toConfirm"], [], "placeholder: человек иконки не видит")
@@ -689,7 +689,7 @@ class Consent(Base):
 
     def test_consent_bound_to_another_file_does_not_count(self):
         self.ready()
-        self.assertEqual(self.record("да, все вердикты верны", bind=".daiver/config.yaml").returncode, 0)
+        self.assertEqual(self.record("да, все вердикты верны", bind=".forge-ui/config.yaml").returncode, 0)
         problems = RR.check(self.root, TRACK)
         self.assertEqual(len(problems), 1)
         self.assertIn("привязано к другому тексту отчёта", problems[0])
@@ -736,7 +736,7 @@ class Consent(Base):
         self.assertIn(f"--bind-file {REPORT_REL}", problems[0], "гейт называет точную команду привязки")
 
 
-# ── инструмент daiver_resolve_report ──────────────────────────────────────────
+# ── инструмент forge_ui_resolve_report ──────────────────────────────────────────
 
 class ReportTool(Base):
     def test_unresolved_candidates_stop_the_question_but_the_report_is_written(self):
@@ -747,7 +747,7 @@ class ReportTool(Base):
         for key in ("toConfirm", "confirmed", "consent", "proposals"):
             self.assertNotIn(key, out, "пока есть нерешённое, человека не спрашивают")
         self.assertIn("Человека пока не спрашивай", out["next"])
-        self.assertIn("daiver_resolve_candidates", out["next"])
+        self.assertIn("forge_ui_resolve_candidates", out["next"])
         self.assertEqual(out["frames"], ["main: кандидатов 6 · по карте 0 · эвристических 1 · не решено 5"])
         self.assertTrue((self.root / REPORT_REL).is_file())
 
@@ -763,17 +763,17 @@ class ReportTool(Base):
         self.assertLess(size, 12000, f"ответ {size} знаков: слабая модель читает его целиком (принцип 4)")
 
     def test_refusals_name_the_cause(self):
-        self.assertIn("трека «STOR-100» нет", self.refusal("daiver_resolve_report", track=TRACK))
-        self.assertIn("ключ стори", self.refusal("daiver_resolve_report", track="../etc"))
-        self.assertIn("неизвестный аргумент «frame»", self.refusal("daiver_resolve_report", track=TRACK, frame="main"))
-        self.assertIn("нет обязательного аргумента «track»", self.refusal("daiver_resolve_report"))
+        self.assertIn("трека «STOR-100» нет", self.refusal("forge_ui_resolve_report", track=TRACK))
+        self.assertIn("ключ стори", self.refusal("forge_ui_resolve_report", track="../etc"))
+        self.assertIn("неизвестный аргумент «frame»", self.refusal("forge_ui_resolve_report", track=TRACK, frame="main"))
+        self.assertIn("нет обязательного аргумента «track»", self.refusal("forge_ui_resolve_report"))
         self.repo()
         canon = TR.frame_paths(self.root, TR.load(self.root, TRACK), "main")["canonical"]
         canon.unlink()
-        msg = self.refusal("daiver_resolve_report", track=TRACK)
+        msg = self.refusal("forge_ui_resolve_report", track=TRACK)
         self.assertIn("отчёт не построен", msg)
         self.assertIn("«main»", msg)
-        self.assertIn("daiver_normalize", msg)
+        self.assertIn("forge_ui_normalize", msg)
         self.assertFalse((self.root / REPORT_REL).exists(), "частичный отчёт не пишется")
 
     def test_a_broken_store_is_a_refusal_not_a_silent_reset(self):
@@ -781,7 +781,7 @@ class ReportTool(Base):
         self.resolve_screen()
         store = TR.frame_paths(self.root, TR.load(self.root, TRACK), "main")["resolutions"]
         store.write_text("{не json", encoding="utf-8")
-        msg = self.refusal("daiver_resolve_report", track=TRACK)
+        msg = self.refusal("forge_ui_resolve_report", track=TRACK)
         self.assertIn("resolutions.json", msg)
         self.assertIn("не JSON", msg)
 
@@ -807,7 +807,7 @@ class ReportTool(Base):
         self.fin(verdict("Page", "local", "high", rationale="оболочка"))
         self.assertEqual(len(self.report()["proposals"]), 1)
         self.assertEqual(self.record("да, добавляй правило", bind=None, key="ui-map-STOR-100").returncode, 0)
-        self.call("daiver_map_append", track=TRACK, rule=rule)
+        self.call("forge_ui_map_append", track=TRACK, rule=rule)
         out = self.report()
         self.assertEqual(out["unresolved"], 1, "запись устарела: теперь это попадание в карту, вердикт перерешать по ней")
         self.fin(comp_verdict("h1", "ModalHeader", "high", rationale="правило карты"))
@@ -823,7 +823,7 @@ class ReportTool(Base):
         self.fin(verdict("Page", "local", "high", rationale="оболочка"))
         self.assertEqual(len(self.report()["proposals"]), 1)
         self.assertEqual(self.record("да, добавляй правило", bind=None, key="ui-map-STOR-100").returncode, 0)
-        self.call("daiver_map_append", track=TRACK, rule=rule)
+        self.call("forge_ui_map_append", track=TRACK, rule=rule)
         out = self.report()
         self.assertEqual(out["unresolved"], 0, "вердикт high совпал с правилом — запись остаётся годной")
         self.assertNotIn("proposals", out, "правило уже в карте, предлагать нечего")
@@ -844,14 +844,14 @@ class ReportTool(Base):
         self.assertEqual(store["verdicts"]["d1"]["source"], "reuse")
 
     def test_schema_is_closed_and_the_tool_works_over_json_rpc(self):
-        schema = T.TOOLS["daiver_resolve_report"]["schema"]
+        schema = T.TOOLS["forge_ui_resolve_report"]["schema"]
         self.assertEqual((schema["required"], schema["additionalProperties"]), (["track"], False))
         self.assertEqual(list(schema["properties"]), ["track"])
         self.repo()
         self.resolve_screen()
-        server = HERE.parents[2] / "hooks" / "daiver_mcp.py"
+        server = HERE.parents[2] / "hooks" / "forge_ui_mcp.py"
         msgs = [{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                 "params": {"name": "daiver_resolve_report", "arguments": {"track": TRACK}}}]
+                 "params": {"name": "forge_ui_resolve_report", "arguments": {"track": TRACK}}}]
         r = subprocess.run([sys.executable, "-X", "utf8", str(server), "--project-root", str(self.root)],
                            input="".join(json.dumps(m) + "\n" for m in msgs), capture_output=True, text=True,
                            encoding="utf-8", timeout=60)
@@ -881,7 +881,7 @@ class Gate(Base):
         r = self.gate()
         self.assertEqual(r.returncode, 1)
         self.assertIn("кадр «main»: не решено кандидатов 5", r.stderr)
-        self.assertIn("daiver_resolve_finalize", r.stderr)
+        self.assertIn("forge_ui_resolve_finalize", r.stderr)
 
     def test_missing_report_stale_report_and_unconfirmed_verdicts_each_stop_the_gate(self):
         self.repo()
@@ -913,7 +913,7 @@ class Gate(Base):
         self.assertEqual(r.returncode, 1, "exit 0 невозможен без плана секций и подписи плана (задача 2.6)")
         self.assertResolveClean(r)
         self.assertIn("plan: плана кадра нет", r.stderr)
-        self.assertIn("daiver_plan_write", r.stderr)
+        self.assertIn("forge_ui_plan_write", r.stderr)
 
     def test_other_steps_are_untouched_and_arguments_are_checked(self):
         r = self.gate("verify")                         # ui-verify реализован (4.8): цикла проверки здесь не было — «не готово», а не «не реализовано»
@@ -969,7 +969,7 @@ class Gate(Base):
 
 class IconQuery(Base):
     def query(self, node_id):
-        return self.call("daiver_resolve_query", track=TRACK, nodeId=node_id)
+        return self.call("forge_ui_resolve_query", track=TRACK, nodeId=node_id)
 
     def test_an_unmapped_icon_gets_the_fallback_and_is_told_not_to_guess_a_library_icon(self):
         self.repo(frame("Page", [icon("ic")]))
@@ -978,12 +978,12 @@ class IconQuery(Base):
         self.assertIn("библиотеку не угадывай", out["next"])
         self.assertIn("icons.fallback=ask", out["next"])
         self.assertIn("decision=local", out["next"])
-        self.assertIn("daiver_resolve_report", out["next"])
-        self.assertNotIn("daiver_ds_lookup", out["next"], "иконки не ищут в основной библиотеке")
+        self.assertIn("forge_ui_resolve_report", out["next"])
+        self.assertNotIn("forge_ui_ds_lookup", out["next"], "иконки не ищут в основной библиотеке")
 
     def test_placeholder_fallback_is_read_from_the_map(self):
         self.repo(frame("Page", [icon("ic")]))
-        cfg = self.root / ".daiver" / "component-map.yaml"
+        cfg = self.root / ".forge-ui" / "component-map.yaml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace("fallback: ask", "fallback: placeholder"), encoding="utf-8")
         out = self.query("ic")
         self.assertEqual(out["iconFallback"], "placeholder")
@@ -1006,7 +1006,7 @@ class IconQuery(Base):
 GOLDEN_MODAL = """\
 # Отчёт резолва — STOR-100
 
-Эвристические вердикты резолва: компонент выбран не по правилу карты (`component-map.yaml`), а по библиотеке или по составу узла. Попадания в карту сюда не входят. Файл строит движок (`daiver_resolve_report`), руками не правится.
+Эвристические вердикты резолва: компонент выбран не по правилу карты (`component-map.yaml`), а по библиотеке или по составу узла. Попадания в карту сюда не входят. Файл строит движок (`forge_ui_resolve_report`), руками не правится.
 
 Порог подтверждения (`workflow.confirmResolutions`): medium — вердикты с уверенностью medium и ниже показываются человеку, low — всегда; иконка без маппинга при `icons.fallback: ask` — тоже.
 
@@ -1034,19 +1034,19 @@ class RealSample(unittest.TestCase):
         cls.root = Path(cls.tmp.name) / "repo"
         cls.root.mkdir()
         shutil.copyfile(str(FIXTURE), str(cls.root / "dsl.json"))
-        T.call("daiver_pixso_pull", cls.root, {"track": TRACK, "dslPath": "dsl.json", "frameUrl": URL})
-        T.call("daiver_normalize", cls.root, {"track": TRACK})
+        T.call("forge_ui_pixso_pull", cls.root, {"track": TRACK, "dslPath": "dsl.json", "frameUrl": URL})
+        T.call("forge_ui_normalize", cls.root, {"track": TRACK})
         init_repo(cls.root)
         write_ds(cls.root, ["ModalHeader", "ModalAction", "Modal"])
         call = lambda name, **a: T.call(name, cls.root, a)      # noqa: E731
-        call("daiver_resolve_finalize", track=TRACK,
+        call("forge_ui_resolve_finalize", track=TRACK,
              verdict=comp_verdict("2:153703", "ModalHeader", "medium", rationale="имя совпало, слоты Header и Description"))
-        call("daiver_resolve_finalize", track=TRACK,
+        call("forge_ui_resolve_finalize", track=TRACK,
              verdict=comp_verdict("2:153704", "ModalAction", "low", props={"variant": "default"},
                                   rationale="два слота Label — две кнопки; имя совпало неточно"))
-        call("daiver_resolve_finalize", track=TRACK,
+        call("forge_ui_resolve_finalize", track=TRACK,
              verdict=verdict("2:153702", "local", "high", rationale="оболочка экрана со своей тенью"))
-        cls.out = call("daiver_resolve_report", track=TRACK)
+        cls.out = call("forge_ui_resolve_report", track=TRACK)
         cls.text = (cls.root / REPORT_REL).read_text(encoding="utf-8")
 
     @classmethod
@@ -1057,7 +1057,7 @@ class RealSample(unittest.TestCase):
         self.assertEqual(self.text, GOLDEN_MODAL)
 
     def test_links_follow_the_outline_template_of_the_real_frame(self):
-        tpl = T.call("daiver_outline", self.root, {"track": TRACK})["nodeUrlTemplate"]
+        tpl = T.call("forge_ui_outline", self.root, {"track": TRACK})["nodeUrlTemplate"]
         ids = re.findall(r"\[([^\]]+)\]\(([^)]*)\)", self.text)
         self.assertEqual([i for i, _ in ids], ["2:153702", "2:153703", "22:63141", "2:153704"])
         for node_id, url in ids:
@@ -1078,11 +1078,11 @@ class Wiring(Base):
         self.repo(frame("Page", [inst("h1", "Modal Header", {"Steps": "OFF"})]))
         self.fin(comp_verdict("h1", "ModalHeader", "high", rationale="имя и пропы"))
         out = self.fin(verdict("Page", "local", "high", rationale="оболочка"))
-        self.assertIn("daiver_resolve_report", out["next"])
-        self.assertIn("daiver_resolve_report", self.call("daiver_resolve_candidates", track=TRACK)["next"])
+        self.assertIn("forge_ui_resolve_report", out["next"])
+        self.assertIn("forge_ui_resolve_report", self.call("forge_ui_resolve_candidates", track=TRACK)["next"])
 
     def test_tool_description_names_what_the_model_must_read_from_the_answer(self):
-        desc = T.TOOLS["daiver_resolve_report"]["description"]
+        desc = T.TOOLS["forge_ui_resolve_report"]["description"]
         for word in ("toConfirm", "proposals", "confirmed", "unresolved", "ui-resolve", "low", "resolution-report.md"):
             self.assertIn(word, desc)
 

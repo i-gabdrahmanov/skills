@@ -18,9 +18,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from daiver import canon as C  # noqa: E402
-from daiver.ingest import pixso as PX  # noqa: E402
-from daiver.ingest import style as ST  # noqa: E402
+from forge_ui import canon as C  # noqa: E402
+from forge_ui.ingest import pixso as PX  # noqa: E402
+from forge_ui.ingest import style as ST  # noqa: E402
 
 FIXTURE = HERE.parent / "fixtures" / "pixso-modal" / "dsl.json"
 

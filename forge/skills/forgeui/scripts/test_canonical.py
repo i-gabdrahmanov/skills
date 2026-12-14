@@ -21,7 +21,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from daiver import canon as C  # noqa: E402
+from forge_ui import canon as C  # noqa: E402
 
 
 def sample() -> dict:
@@ -77,12 +77,12 @@ class Validation(unittest.TestCase):
         e["extra"] = 1
         self.assertTrue(any("extra" in p for p in C.validate(e)))
         e = env()
-        e["daiver"]["sourceFormat"] = "sketch"
+        e["forge_ui"]["sourceFormat"] = "sketch"
         self.assertTrue(any("sourceFormat" in p for p in C.validate(e)))
         e = env()
-        e["daiver"]["role"] = "plan"
+        e["forge_ui"]["role"] = "plan"
         self.assertTrue(C.validate(e))
-        for missing in ("daiver", "root"):
+        for missing in ("forge_ui", "root"):
             e = env()
             del e[missing]
             self.assertTrue(C.validate(e), missing)
@@ -304,7 +304,7 @@ class Files(unittest.TestCase):
 
     def test_read_reports_all_failure_kinds(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for name, content in (("a.json", "{oops"), ("b.json", '{"daiver": 1}')):
+            for name, content in (("a.json", "{oops"), ("b.json", '{"forge_ui": 1}')):
                 (Path(tmp) / name).write_text(content, encoding="utf-8")
                 with self.assertRaises(C.CanonError):
                     C.read_canonical(Path(tmp) / name)
