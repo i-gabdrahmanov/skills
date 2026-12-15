@@ -153,7 +153,8 @@ class World(TPC.Base):
 class Malformed(World):
     def test_nothing_is_written_by_the_preview_or_by_a_malformed_open(self):
         self.repo()
-        before = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*"))
+        before = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")
+                        if not p.relative_to(self.root).as_posix().startswith(".forge-ui/logs"))
         for line, _needle in MALFORMED[:6]:
             with self.subTest(line=line):
                 self.assertFalse(self.call("forge_ui_directive", line=line)["ok"])
@@ -161,7 +162,8 @@ class Malformed(World):
                 self.assertTrue(got["malformed"])
                 self.assertFalse(got["written"])
                 self.assertIn("СТОП", got["nextStep"])
-        self.assertEqual(sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")), before)
+        self.assertEqual(sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")
+                                if not p.relative_to(self.root).as_posix().startswith(".forge-ui/logs")), before)
         self.assertIsNone(self.rec)
 
     def test_the_preview_reads_the_track_for_frame_keys(self):
@@ -290,7 +292,7 @@ class Blocked(World):
         (self.root / "package.json").write_text("{}", encoding="utf-8")
         got = self.run_(track=TRACK)
         self.assertEqual((got["startsAt"], got["written"]), ("init", False))
-        self.assertFalse((self.root / ".forge-ui").exists())
+        self.assertFalse((self.root / ".forge-ui/tracks").exists(), "diagnostics are not run state")
 
     def test_no_requirement_without_frame_or_with_a_file_but_no_link(self):
         TB.init_repo(self.root)

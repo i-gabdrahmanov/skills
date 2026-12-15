@@ -28,6 +28,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import List, Optional
 
+import forge_ui_log as LOG
+
 SERVER_NAME = "forge-ui"
 DEFAULT_PROTOCOL = "2024-11-05"
 
@@ -82,8 +84,12 @@ def handle(root: Path, msg: dict) -> Optional[dict]:
         name = params.get("name")
         args = params.get("arguments") or {}
         if name not in tools.TOOLS:
+            LOG.record(root, "mcp", "rejected", operation="unknown_tool", outcome="error", reason="unknown_tool",
+                       task=args.get("track") or args.get("feature") if isinstance(args, dict) else None,
+                       role="developer")
             return _err(mid, -32602, f"неизвестный инструмент: {name}")
         if not isinstance(args, dict):
+            LOG.record(root, "mcp", "rejected", operation=name, outcome="error", reason="invalid_arguments", role="developer")
             return _err(mid, -32602, "arguments: ожидается объект")
         out, err = io.StringIO(), io.StringIO()
         saved_stdin = sys.stdin
@@ -124,6 +130,7 @@ def serve(root: Path, stdin=None, stdout=None) -> int:
         try:
             msg = json.loads(line)
         except json.JSONDecodeError as e:
+            LOG.record(root, "mcp", "rejected", outcome="error", error=e)
             reply = _err(None, -32700, f"не JSON: {e}")
         else:
             if isinstance(msg, list):     # батчи JSON-RPC: MCP их не шлёт, но не падаем
@@ -153,7 +160,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     for s in (sys.stdin, sys.stdout):
         if hasattr(s, "reconfigure"):
             s.reconfigure(encoding="utf-8")
-    return serve(root)
+    LOG.record(root, "mcp", "started", operation="server")
+    try:
+        return serve(root)
+    finally:
+        LOG.record(root, "mcp", "finished", operation="server")
 
 
 if __name__ == "__main__":

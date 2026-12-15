@@ -73,6 +73,7 @@ class Materialized:
         self.sized: Optional[str] = None
         self.paints = False
         self.has_art = False                            # в видимой анатомии есть векторные фигуры
+        self.has_text_nodes = False                     # an empty visible slot list is still authoritative
         self.geometry: Dict[str, float] = {}            # настоящие размеры из записи корня
 
 
@@ -258,6 +259,7 @@ class Materializer:
             out.children = []                                 # цикл local-композиций: дальше не раскрываем
             return out
         events, entries = self.walk(inst, variant, descend=not local, ordered=not local)
+        out.has_text_nodes = any(ev.node.get("type") in TEXT_TYPES for ev in events)
 
         # настоящий размер инстанса — из записи корневого пути
         root = entries.get((variant["guid"],), {})

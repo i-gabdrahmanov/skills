@@ -227,7 +227,8 @@ def comp_verdict(node_id, component, confidence="high", **kw):
 
 
 def snapshot(root: Path) -> Dict[str, bytes]:
-    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*"))
+            if p.is_file() and not p.relative_to(root).as_posix().startswith(".forge-ui/logs/")}
 
 
 UI_SPEC = """# STOR-100 — заказы
@@ -632,7 +633,7 @@ class Matrix(Base):
         it = self.one(self.contract(), "plan", "main")
         self.assertEqual((it["state"], it["blocking"]), ("stale", True))
         self.assertIn("вердикты резолва или карта", it["detail"])
-        p.write_text(good, encoding="utf-8")
+        p.write_bytes(good.encode("utf-8"))
         self.assertEqual(self.check_line(self.contract(), "plan"), "plan: ok")
         md = self.paths()["planMd"]
         md.write_text(md.read_text(encoding="utf-8") + "\nприписка руками\n", encoding="utf-8")
@@ -1243,7 +1244,7 @@ class Gate(Base):
         self.sign()
         cmd = [sys.executable, "-X", "utf8", str(HERE.parents[1] / "pipeline-state" / "scripts" / "record_gate.py"),
                "--project", str(self.root), "--skill", "forgeui", "--feature", TRACK, "--step-id", "ui-design", "--cmd",
-               f"{sys.executable} -X utf8 {UI_GATE} design --project {self.root} --feature {TRACK}"]
+               f'"{Path(sys.executable).as_posix()}" -X utf8 "{UI_GATE.as_posix()}" design --project "{self.root.as_posix()}" --feature {TRACK}']
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=120, env=dict(os.environ))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("ui-design: PASSED", r.stdout)
@@ -2240,7 +2241,7 @@ class PlanCorners(Base):
         self.assertIn("вложенность", why)
         self.assertEqual(self.one(self.contract(), "plan", "main")["state"], "open")
 
-    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root читает любой файл")
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "POSIX permissions test; Windows/root can read the file")
     def test_a_plan_that_cannot_be_opened_is_named_not_passed(self):
         self.prepared(screen(), [comp_verdict("h1", "ModalHeader"), comp_verdict("a", "ModalAction"), verdict("Page")])
         self.write_plan()

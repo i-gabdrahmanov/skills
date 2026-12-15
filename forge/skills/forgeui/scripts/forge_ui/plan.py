@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import baseline as BL
+from . import assembly_contract as AC
 from . import canon as C
 from . import component_map as CM
 from . import outline as OL
@@ -64,7 +65,7 @@ LAYOUT_REST = "keep-px"
 EVIDENCE = ("declaration", "goal-image", "user", "none")
 LAYOUT_DECISIONS = {OL.HINTS: ("apply", "keep-px"), OL.ABSOLUTE: ("keep-px", "group")}
 GROUP_DIRECTIONS = ("row", "column")
-INPUT_KEYS = ("layout", "layoutRest", "buildOrder", "placement", "state")
+INPUT_KEYS = ("layout", "layoutRest", "buildOrder", "placement", "state", "projectReuse")
 STATE_KEYS = ("variable", "screenValue", "value", "toggle")
 _VARIABLE_RE = re.compile(r"^[a-z][A-Za-z0-9]{0,31}$")
 PLACEMENT_MODES = ("own-file", "inside-primary")
@@ -208,7 +209,10 @@ def check_input(raw: Any) -> Tuple[Dict[str, Any], List[str]]:
         if bad:
             problems += bad
             state = None
-    return {"layout": layout or [], "layoutRest": rest, "buildOrder": order, "placement": placement, "state": state}, problems
+    result = {"layout": layout or [], "layoutRest": rest, "buildOrder": order, "placement": placement, "state": state}
+    if "projectReuse" in raw:
+        result["projectReuse"] = raw["projectReuse"]
+    return result, problems
 
 
 def state_shape_problems(s: Any) -> List[str]:
@@ -644,9 +648,9 @@ def _digest(n: dict) -> Dict[str, Any]:
 
 def derive(ctx: "RS.Ctx", st: "RS.State", budget: Any, explicit: List[Dict[str, Any]], rest: Optional[str],
            specs: Dict[str, Any], placement: Optional[Dict[str, Any]] = None, hosts: Optional[set] = None,
-           state_in: Optional[Dict[str, Any]] = None) -> Tuple[Dict[str, Any], List[str]]:
+           state_in: Optional[Dict[str, Any]] = None, project_reuse=None) -> Tuple[Dict[str, Any], List[str]]:
     """План кадра из текущих данных: канон + подтверждённый резолв + карта + спеки + решения по раскладке. → (план, нарушения
-    решений по раскладке). Чистая функция: ни времени, ни случайности, ни файлов."""
+    решений по раскладке). Без времени и случайности; для projectReuse читает подтверждённые исходники."""
     env, root_node = ctx.env, ctx.env["root"]
     todo = [c.id for c in ctx.sc.cands if c.id not in st.valid]
     if todo:
@@ -767,6 +771,13 @@ def derive(ctx: "RS.Ctx", st: "RS.State", budget: Any, explicit: List[Dict[str, 
     problems = list(problems) + bad
     if module is not None:
         plan["module"] = module
+    reuse, reuse_problems = AC.reuse(ctx.root, root_node, project_reuse)
+    problems += reuse_problems
+    contract = AC.facts(root_node)
+    if contract:
+        plan["assemblyContract"] = contract
+    if reuse:
+        plan["projectReuse"] = reuse
     return plan, problems
 
 
@@ -997,6 +1008,7 @@ def render_md(plan: Dict[str, Any]) -> str:
             + (" …" if ds["tokensCount"] > len(ds["tokens"]) else ""),
             f"Цвета без привязанного токена ({ds['rawColorsCount']}): " + (", ".join(ds["rawColors"]) or "—")
             + (" …" if ds["rawColorsCount"] > len(ds["rawColors"]) else ""), ""]
+    out += AC.markdown(plan)
     while out and out[-1] == "":
         out.pop()
     return "\n".join(out) + "\n"
@@ -1066,7 +1078,8 @@ def build_frame(root: Path, track: str, frame: Optional[str], raw_plan: Any, wei
         raise PlanError(str(e))
     placement = effective_placement(ctx, inp["placement"])
     plan, problems = derive(ctx, st, budget, inp["layout"], inp["layoutRest"],
-                            specs_digest(root, track, ctx.manifest, story_spec), placement, _hosts(root, ctx, placement), inp["state"])
+                            specs_digest(root, track, ctx.manifest, story_spec), placement, _hosts(root, ctx, placement),
+                            inp["state"], inp.get("projectReuse"))
     if inp["buildOrder"] is not None:
         problems += check_build_order(inp["buildOrder"], plan["buildOrder"], {s["id"]: s for s in plan["sections"]}, budget)
     if problems:
@@ -1260,6 +1273,10 @@ def _stale_reasons(data: Dict[str, Any], want: Dict[str, Any]) -> List[str]:
         out.append("вердикты резолва или карта компонентов изменились после плана (решения по узлам не совпали)")
     if data.get("specs") != want["specs"]:
         out.append("спеки стори изменились после плана (файлы или разделы не совпали)")
+    if data.get("projectReuse") != want.get("projectReuse"):
+        out.append("проверенные исходники проектных компонентов или решение переиспользования изменились")
+    if data.get("assemblyContract") != want.get("assemblyContract"):
+        out.append("условия видимых слотов и раскладки изменились — пересобери план")
     return out
 
 
@@ -1282,7 +1299,7 @@ def check_frame(root: Any, ctx: "RS.Ctx", st: "RS.State", story_spec: Optional[S
     placement = effective_placement(ctx, _placement_from_file(data))
     try:
         want, problems = derive(ctx, st, budget, explicit, rest, specs_digest(root, ctx.track, ctx.manifest, story_spec), placement, _hosts(root, ctx, placement),
-                                _state_from_file(data))
+                                _state_from_file(data), AC.input_from_plan(data))
     except PlanError as e:
         return {"state": "unknown", "detail": f"план нельзя сверить с данными: {e}"}
     if problems:

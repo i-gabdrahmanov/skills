@@ -757,7 +757,7 @@ TOOLS: Dict[str, Dict[str, Any]] = {
         "description": ("Первый запуск forge-ui в репо. Без answers — только кандидаты с "
                         "доказательствами и список вопросов (ничего не пишет). context — система "
                         "rm-oc|sbol-pro|other и тексты аналитики/задачи/похожей задачи/query для поиска "
-                        "реализации в src до выбора папки. Совпадения проверь по маршрутам/импортам; "
+                        "реализации в src до выбора папки. Совпадения проверь по маршрутам, диспетчерам типов задач и импортам; "
                         "предложи доработку или новый экран и ручной путь внутри src. С answers — пишет "
                         ".forge-ui/config.yaml (+ component-map.yaml, если его нет) по ОТВЕТАМ "
                         "ПОЛЬЗОВАТЕЛЯ; существующий конфиг не перезаписывает. Значения не угадывай: "
@@ -1008,6 +1008,10 @@ TOOLS: Dict[str, Dict[str, Any]] = {
                         "px → flex меняет только план. plan.layoutRest: \"keep-px\" — остальные записи остаются px без свидетельства "
                         "(они попадут в planUncertainty). plan.buildOrder необязателен: если назван ([{id, hash}] из sections[] "
                         "forge_ui_outline), код сверяет id, хеши и порядок с настоящими — чужой id, придуманный шаг или неверный хеш отказ. "
+                        "Для таблиц из outline.projectReuseRequired обязателен plan.projectReuse: "
+                        "[{id, decision: reuse|new, files: [реальные исходники src/...], reason, component?, importPath?}]. "
+                        "Для reuse нужны component/importPath, для new — причина непригодности существующего. "
+                        "Исходники хешируются: изменение API делает план устаревшим. "
                         "plan.placement — ТОЛЬКО у не-первичного кадра без stateOf: решение о месте его корня в ЕДИНОМ модуле трека {mode: own-file | inside-primary, "
                         "component?: PascalCase, host?: id узла канона первичного кадра (только inside-primary, обязателен там), reason?}; по умолчанию own-file с компонентом по имени "
                         "кадра; у первичного кадра и у кадра-состояния — отказ. Резолв должен быть закончен и подтверждён, иначе отказ. weightBudget — тот же, что у forge_ui_outline (по умолчанию "
@@ -1449,7 +1453,10 @@ TOOLS: Dict[str, Dict[str, Any]] = {
         "fn": t_source_nodes,
         "description": ("Что дизайнер ОБЪЯВИЛ про названные узлы в сыром экспорте: ограничения "
                         "(horizontalConstraint/verticalConstraint), auto-layout, геометрия. Сырой "
-                        "экспорт читать нельзя — только так. До 40 узлов за вызов; файл целиком не "
+                        "эффективные size/layout и видимые текстовые слоты после штатной материализации. "
+                        "geometry — сырое объявление, не размер для реализации; смотри effective. "
+                        "declaredVisible/visibility.hiddenBy показывают скрытие узла/предков. "
+                        "Экспорт читать нельзя — только так. До 40 узлов за вызов; файл целиком не "
                         "возвращается. Нужен, когда у контейнера дети остались абсолютными (unproven): "
                         "декларация сильнее впечатления с картинки."),
         "schema": {"type": "object", "properties": {
@@ -1487,7 +1494,7 @@ def _manifest_transport_args(args: Dict[str, Any]) -> Dict[str, Any]:
     return args
 
 
-def call(name: str, root: Path, args: Dict[str, Any]) -> Dict[str, Any]:
+def _call(name: str, root: Path, args: Dict[str, Any]) -> Dict[str, Any]:
     tool = TOOLS.get(name)
     if tool is None:
         raise KeyError(name)
@@ -1496,3 +1503,10 @@ def call(name: str, root: Path, args: Dict[str, Any]) -> Dict[str, Any]:
     _check_args(args or {}, tool["schema"])
     fn: Callable[[Path, Dict[str, Any]], Dict[str, Any]] = tool["fn"]
     return fn(Path(root), args or {})
+
+
+def call(name: str, root: Path, args: Dict[str, Any]) -> Dict[str, Any]:
+    if str(HOOKS) not in sys.path:
+        sys.path.insert(0, str(HOOKS))
+    from forge_ui_log import invoke
+    return invoke(Path(root), "engine", name, args, lambda: _call(name, root, args))

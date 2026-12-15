@@ -176,7 +176,7 @@ class Init(unittest.TestCase):
             self.assertFalse(placement["needsTask"])
             self.assertEqual(placement["librarySource"], "storybook-mcp")
             self.assertEqual(placement["branches"], ["change", "new"])
-            self.assertFalse((root / ".forge-ui").exists())
+            self.assertFalse((root / ".forge-ui/config.yaml").exists(), "diagnostic logs are not initialization")
 
     def test_missing_analytics_and_unclear_new_screen_offer_task_and_manual_choice(self):
         with tempfile.TemporaryDirectory() as tmp:

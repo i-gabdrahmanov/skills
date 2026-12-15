@@ -12,6 +12,15 @@ description: >
 ---
 # Forgeui — фронт-часть стори: макет → UI-код → проверка против макета
 
+Только спецификация/SDD → design-analyst; разработка без аналитики → сразу forgeui.
+Прочитай `references/workflow-modes.md`: необязательная аналитика, готовый пакет и логи.
+Для каждой задачи выполни `references/implementation-location.md`: существующая/новая папка
+согласуется с пользователем; работа внутри неё/дочерних, вынос общей компоненты — отдельное согласие.
+Перед ui-design/ui-build прочитай `references/visual-assembly-contract.md`: видимые слоты,
+effective size/layout, скрытые блоки, обязательная проверка проектной таблицы через plan.projectReuse.
+Соблюдай `references/dsl-access.md`: только штатные инструменты; скрипты — после явного
+разрешения ui-dsl-scripts-<KEY> с цитатой и привязкой. Недостаток данных сообщай пользователю.
+
 > **Пути.** `<project>` — корень фронт-репо (там `ground/` и `.forge-ui/`). `<forge>` — корень кода
 > forge-ui: каталог на два уровня выше этого SKILL.md — `<project>/.gigacode/extensions/forge-ui` (preflight печатает его в `layout.base`).
 > Все команды ниже — `python3 <forge>/...`; не используй `~/.gigacode/...`.
@@ -84,35 +93,9 @@ description: >
 > визуальный обзор и e2e в движке пока нет (в записи итерации они `skipped` с причиной). Код вручную «вместо движка» не пиши.
 
 ### 1.1. Инициализация прогона
-```
-python3 <forge>/hooks/preflight.py --project <toplevel>
-```
-exit 0 — продолжаем; exit 1 — стоп, чинить установку; exit 2 — конфиг forge не инициализирован:
-выполни команду из поля `init_command` и повтори preflight.
-
-**Шаг 1 — стейт (namespace forgeui):**
-```
-python3 <forge>/skills/pipeline-state/scripts/init.py --project <toplevel> --skill forgeui --feature <KEY> --steps @<forge>/skills/forgeui/references/manifest-steps.json
-```
-
-**Шаг 2 — решения прогона, ПОСЛЕ `init.py`** (`auto_max_risk` — sensitive, нужен `--confirm`):
-```
-python3 <forge>/skills/config-helper/scripts/config.py --project <toplevel> set inputs.mode ui --skill forgeui --feature <KEY>
-python3 <forge>/skills/config-helper/scripts/config.py --project <toplevel> set decisions.mode_task <KEY> --skill forgeui --feature <KEY>
-python3 <forge>/skills/config-helper/scripts/config.py --project <toplevel> set decisions.auto_max_risk R2 --confirm --skill forgeui --feature <KEY>
-python3 <forge>/skills/config-helper/scripts/config.py --project <toplevel> set decisions.criticality medium --skill forgeui --feature <KEY>
-```
-Закрытие шага — только после прохождения его гейта:
-```
-python3 <forge>/skills/pipeline-state/scripts/update.py --project <toplevel> --skill forgeui --feature <KEY> --step-id <id> --status completed
-```
-
-**Каталог стори — резолвни, не подставляй плейсхолдер:**
-```
-python3 <forge>/skills/feature-pipeline/scripts/skill_paths.py feature-docs --project <toplevel> --feature <KEY>
-```
-Печатает `<docs>/feature-pipeline/<KEY>`. Дальше `<storydir>` = ровно этот путь. Спека — строго
-`<storydir>/ui-spec.md`: по этому имени работают гейт, `update.py` и движок.
+Выполни `references/run-initialization.md`: preflight → init namespace forgeui → решения →
+резолвер feature-docs. `<storydir>` — ровно его вывод, спека строго `<storydir>/ui-spec.md`.
+Статусы шагов закрываются только после гейта через record_gate; файлы стейта вручную не меняй.
 
 ---
 
@@ -181,7 +164,10 @@ prompt:
   `yaml` (его даёт `forge_ui_map_append` с `dryRun: true`). Прочие ответы (путь к выгрузке, ссылка на макет) — исходные данные шага.
 1. `forge_ui_status`: `warnings` перескажи в ответе; `initialized: false` — СТОП, `needs_input` (настройки проекта задаёт оркестратор).
    Кадры — из таблицы «Кадры» (read_file `<storydir>/ui-spec.md`); работай по ним по очереди.
-2. Кадра нет в треке или его stage `empty`. Попроси Pixso MCP пользователя сохранить DSL кадра В ФАЙЛ внутри репо (например
+2. Кадра нет в треке или его stage `empty`. Если у задачи есть проверенный пакет `design/`, возьми сохранённые
+   DSL и изображение из его manifest по `design-analyst/references/design-package.md` и передай в pull ниже.
+   Не скачивай кадр повторно; неподдерживаемый формат или недостающие данные явно назови.
+   Если пакета нет, попроси Pixso MCP пользователя сохранить DSL кадра В ФАЙЛ внутри репо (например
    `.forge-ui/inbox/<кадр>.dsl.json`). DSL в контекст не читай и не вставляй (сотни КБ): MCP отдаёт его только ответом или Pixso MCP нет —
    не вызывай его за DSL, верни `needs_input`: пользователь выгрузит файл сам. Затем `forge_ui_pixso_pull(track, dslPath, frameUrl, frame)`:
    `frameUrl` — ссылка из таблицы, `frame` — имя кадра (латиница, цифры, `-`, `_`); второй и следующий кадр — тот же вызов, `layout` в ответе («LAYOUT — …»: семья первого кадра переехала в `frames/<имя>/`) перескажи человеком, а ссылка у двух кадров не может совпадать. Макет СОБРАННОГО кадра изменился — тот же вызов по новой выгрузке: ответ `mode: revision` («REVISION — …» перескажи; прежняя версия ушла в `versions/<n>/`, план и подпись — заново), дальше п. 3 и далее как обычно; `forge_ui_frame_baseline(track, frame)` покажет регионы изменения и файлы, где они собраны. Растр кадра (JPEG/PNG: Pixso MCP или пользователь) —
@@ -224,8 +210,10 @@ prompt:
    (у layout-hints — сам `id`): что дизайнер объявил (constraints, auto-layout), то сильнее впечатления, и вопросов не нужно;
    (б) не объявлено, а `goalImageNext` велит открыть картинку — открой `goalImage` ТОЛЬКО чтобы сгруппировать контейнер, числа
    (px, цвета, шрифты) с неё не брать; (в) осталось неясным — вопрос пользователю, не догадка. Решение запишет план (п. 8).
-8. План, по каждому кадру: `forge_ui_plan_write(track, frame, plan)`. В `plan.layout` — решение по КАЖДОЙ записи `unproven` (`{id, reason, decision,
-   evidence}` из записи; decision: apply | keep-px у layout-hints, keep-px | group у absolute-children, при group ещё `direction` и `groups`; evidence:
+8. План, по каждому кадру: `forge_ui_plan_write(track, frame, plan)`.
+   Для outline.projectReuseRequired передай plan.projectReuse (files, решение, причина) по references/visual-assembly-contract.md; assemblyContract в planMd обязателен при сборке.
+   В `plan.layout` — решение по КАЖДОЙ записи `unproven` (`{id, reason, decision, evidence}`
+   из записи; decision: apply | keep-px у layout-hints, keep-px | group у absolute-children, при group ещё `direction` и `groups`; evidence:
    declaration | goal-image | user | none; apply и group без свидетельства код не примет). Не решаешь — `plan.layoutRest: "keep-px"` (px остаётся, узел
    попадёт в planUncertainty). Кадр-состояние (`stateOf`) — НЕ второй экран: `forge_ui_frame_states(track, frame)` покажет регионы дельты (added / changed / removed / shared), `triggers` и `available`; `available: false` — чини причину (stateOf не на тот кадр), а не планируй целую страницу; outline, section, резолв и план такого кадра идут по регионам, а в плане обязателен `plan.state` `{variable, screenValue, value, toggle: {trigger: id из triggers} | {named: слова пользователя}}`. Ревизия (`baseline` в ответе outline) — изменение собранного: секции только изменённое, решения shared-частей и место корня план берёт у собранной версии сам. У не-первичного кадра (не `stateOf`) корень в едином модуле — РЕШЕНИЕ плана: `plan.placement` `{mode: own-file | inside-primary, component?, host?, reason?}` (по умолчанию own-file; inside-primary — `host` = id узла первичного кадра из его канона). Секции, хеши, решения по узлам и порядок сборки считает код — в plan их не пиши. Отказ перечисляет ВСЕ нарушения: исправь и повтори.
 9. `forge_ui_plan_contract(track)` — что автономная сборка ещё спросила бы. Пункт из `open[]` с `ask` и владельцем human — вопрос
@@ -278,11 +266,10 @@ prompt:
 исправить. Ничего не выдумывай: компонент, проп, путь импорта, тип данных — из плана, карты, библиотеки, спеки или вопрос; вопрос человеку — это `status:"needs_input"` с
 `pending_questions` (сам не спрашивай). Значения (px, цвета, шрифты) — только из `forge_ui_section`, не с картинки.
 1. `forge_ui_status`: ступень кадра `planned`, `building` или `built`, иначе СТОП (`failed`). Затем `forge_ui_build_state(track)`: `next` — твоя секция, `weightBudget` — бюджет плана
-   (только с ним `forge_ui_section` отдаёт те же секции; бюджет конфига не подставляй), `planMd` — путь плана кадра. «План не соответствует макету» или «плана нет» — СТОП
-   (`failed`, причина в `warnings`): план пересобирается на `ui-design`, подпись даёт человек.
-2. Пролог (в каждом запуске; существующие файлы не пересоздавай; у ревизии — ответ `forge_ui_build_state` несёт `revision` — модуль, моки и токены уже в коде: ничего не создавай, только читай; у правки страницы — `page` в ответе — то же, пишешь только в её файлы `sources`): прочитай КАЖДЫЙ файл из `project.conventions` (`.forge-ui/config.yaml`; список пуст — скажи в итоге) — раскладка
-   файлов, нейминг, экспорт, стили: они сильнее любых примеров; прочитай `planMd`; `forge_ui_color_tokens(track)` даёт `matched` (цвет → переменная проекта) и `raw` (сырое
-   значение макета); каталог модуля — `<project.outputDir>/<имя ПЕРВИЧНОГО кадра>` — ОДИН на весь трек (конвенции важнее), в нём пустой `mocks.ts`, если его нет; кадр-состояние строится ВНУТРИ модуля своего экрана (план «Состояние экрана»: переменная, условие на регион, переключатель; removed — условие на скрытие; shared не пишется заново); корень не-первичного кадра — по разделу «Модуль» его `planMd` (own-file — свой компонент `component`; inside-primary — внутри компонента первичного кадра, в узле `host`), сам место не выбирай.
+   (только с ним `forge_ui_section` отдаёт те же секции; бюджет конфига не подставляй), `planMd` — путь плана кадра. «План не соответствует макету» или «плана нет» — СТОП (`failed`, причина в `warnings`): план пересобирается на `ui-design`, подпись даёт человек.
+2. Пролог: выполни references/build-placement.md; прочитай КАЖДЫЙ файл из `project.conventions` и `planMd`, существующие файлы не пересоздавай.
+   Существующая задача → её согласованная папка/дочерние; новая → согласованная новая папка. Данные не подменяй моками; page.sources правятся на месте.
+   Состояния → «Состояние экрана», не-первичный кадр → «Модуль» planMd. `forge_ui_color_tokens(track)` даёт `matched` и `raw`; assemblyContract плана обязателен.
 3. Каждая секция `next`, строго по порядку: а) `forge_ui_build_state_set(track, sectionId, status:"in_progress")`; б) `forge_ui_section(track, sectionId, weightBudget)` — строй ТОЛЬКО
    `node` (`ancestors` — контекст раскладки, не код) по правилам п. 4; в) `forge_ui_build_state_set(track, sectionId, status:"done", outputs, hash)`: `outputs` — файлы секции от
    корня проекта, `hash` — `section.hash` из ответа `forge_ui_section`; предупреждение о несуществующем пути исправь сразу. В ответе — следующая `next`; её нет — п. 5.
@@ -292,7 +279,7 @@ prompt:
    (1) Стек — `forge_ui_status` → `config` (framework, language, styling, outputDir); имена и экспорт — по конвенциям.
    (2) Узел с решением `component` — компонент библиотеки чёрным ящиком: props плана, тексты из `content`, внутренности не разворачивай; `local` — своя разметка из анатомии
        узла; `ignore` — не строй; записи нет — простая разметка по канону. Строка плана с «×N» — все узлы с тем же figmaName и variants.
-   (3) Пропсы — ровно из плана, сверь с библиотекой (`forge_ui_ds_details(components)`); проверь примеры, обязательных родителей/провайдеры, слоты и реальные селекторы (qa/testid) по коду проекта. Дефолты не передавай, набор не расширяй.
+   (3) Пропсы — ровно из плана, сверь с библиотекой (`forge_ui_ds_details(components)`); не разворачивай внутренности. Проверь примеры, родителей/провайдеры, слоты и селекторы (qa/testid) по коду; дефолты не передавай, набор не расширяй.
    (4) Импорты дословно: `import` из `forge_ui_map_lookup` / `forge_ui_ds_lookup`, иконки — из своего пакета (`icons.import` карты), одинаковые пути сгруппируй; готового `import` нет — вопрос, не сочиняй.
    (5) Иконка — только компонент библиотеки; уверенного нет — `icons.fallback` (вопрос | помеченный плейсхолдер с именем иконки). Инлайн-`<svg>` не пиши никогда.
    (6) Арт (`art`) — файл: `forge_ui_svg_assets(track, moduleDir)` даёт import и JSX; файла нет — плейсхолдер из ответа, недостающий файл назови в итоге. Не рисуй, голый `<div>` не ставь.
@@ -300,7 +287,7 @@ prompt:
        число → точные px; `box` вне layout → absolute x/y/w/h. Раздел плана «Раскладка»: apply — hints обязательны, keep-px — px, group — ряд/колонка с gap и box оттуда; непринятое не применяй.
    (8) Корневой px-размер кадра не хардкодь (модуль занимает отведённую ширину), внутренние px — точно. Не работает фиксированный внутренний размер — вопрос, не решай сам.
    (9) Цвета: переменная — только из `matched`, иначе сырое значение макета; ближний цвет не подбирай.
-   (10) `local → Имя` в плане — файл `<outputDir>/local/Имя` (расширение по конвенциям); общий (`shared` в «Local-компоненты» плана) пишет секция-создатель, остальные импортируют.
+   (10) `local → Имя` в плане — файл внутри выбранной папки задачи по конвенциям, без автоматической папки local/; общий внутри задачи (`shared` в «Local-компоненты» плана) пишет секция-создатель, остальные импортируют; глобальный вынос отдельно согласуй.
    (11) Тексты макета — в `mocks.ts` и `defaultProps`, не в разметку (`mocks.ts` дополняй). (12) Семантика по `tag` и структуре: section, header, ul. (13) `occluded` не строй.
    (14) Спеки («Спеки» плана, `forge_ui_spec`): States, Events, Validations подключают логику; «Данные» с путями типов/клиента — импорт оттуда, вызов в контейнере или хуке рядом,
        секция props-driven; Данные молчат — моки и `onX`-пропсы с `// TODO(forge-ui): wire business logic`; тип и путь клиента не выдумывай.

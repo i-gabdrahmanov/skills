@@ -223,7 +223,8 @@ class _Tree:
             for slot in comp.get("content") or []:
                 if isinstance(slot, dict) and norm_text(slot.get("text")):
                     out.add(norm_text(slot["text"]))
-            for v in (comp.get("textProps") or {}).values():
+            values = {} if self.side == "design" and isinstance(comp.get("content"), list) else (comp.get("textProps") or {})
+            for v in values.values():
                 if norm_text(v):
                     out.add(norm_text(v))
         return out
@@ -754,7 +755,8 @@ def _covered(run: _Run) -> Tuple[Set[int], List[Dict[str, Any]]]:
             if j in run.ipair:
                 continue
             # Known slots still constrain text: genuinely unexpected visible copy remains EXTRA.
-            if I.role[j] == "text" and I.own[j] and mine and not I.own[j] <= mine:
+            known_slots = isinstance((D.nodes[d].get("component") or {}).get("content"), list)
+            if I.role[j] == "text" and I.own[j] and (mine or known_slots) and not I.own[j] <= mine:
                 continue
             if j not in out and I.content[j]:
                 unknown.append(I.nodes[j]["id"])

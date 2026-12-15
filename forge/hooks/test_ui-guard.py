@@ -673,7 +673,7 @@ class SignatureCache(UiWorld):
         plan = self.paths()["plan"]
         st = plan.stat()
         text = plan.read_text(encoding="utf-8")
-        plan.write_text(text.replace("Modal", "Modul", 1), encoding="utf-8")
+        plan.write_bytes(text.replace("Modal", "Modul", 1).encode("utf-8"))
         os.utime(str(plan), ns=(st.st_atime_ns, st.st_mtime_ns))
         self.assertEqual(plan.stat().st_size, st.st_size)
         self.assertEqual(plan.stat().st_mtime_ns, st.st_mtime_ns)
@@ -995,6 +995,70 @@ class PureFunctions(unittest.TestCase):
         self.assertEqual(m._written_text({"content": "a", "new_string": "b", "new_source": "c"}), "a\nb\nc")
         self.assertEqual(m._written_text({"edits": [{"new_string": "x"}, {"old_string": "y"}, "z"]}), "x")
         self.assertEqual(m._written_text({"content": 5}), "")
+
+
+class DslScriptPolicy(UiWorld):
+    PROBE = "const fs=require('fs'); const d=JSON.parse(fs.readFileSync('hidden.json','utf8')).dsl; console.log(d.pixTreeDslNodes);"
+
+    def grant(self, feature=KEY, evidence="Да, разрешаю обходной путь скриптами для этой задачи"):
+        import forge_events as FE
+        FE.append_approval(self.root, "ui-dsl-scripts-" + feature, approved_by="user", evidence=evidence,
+                           bound_file=DSL, bound_sha256=FE.file_sha256(self.root / DSL))
+
+    def test_create_probe_denied_but_normal_script_allowed(self):
+        self.denied(self.write("tools/probe.cjs", self.PROBE), "штат", "пользовател")
+        self.assertEqual(self.write("tools/ordinary.cjs", "console.log('hello')").returncode, 0)
+
+    def test_existing_script_with_hidden_path_denied(self):
+        self.put("tools/probe.cjs", self.PROBE)
+        self.denied(self.sh("node tools/probe.cjs"), "обход")
+        self.assertEqual(self.sh("ls tools/probe.cjs").returncode, 0)
+
+    def test_task_scoped_approval_and_revoke(self):
+        import forge_events as FE
+        self.put("tools/probe.cjs", self.PROBE)
+        self.grant("OTHER-1")
+        self.denied(self.sh("node tools/probe.cjs"), "обход")
+        self.grant()
+        self.assertEqual(self.sh("node tools/probe.cjs").returncode, 0)
+        self.assertEqual(self.sh("node tools/probe.cjs " + DSL).returncode, 0)
+        # Approval only unlocks scripts, never direct raw reads or the signed-plan guard.
+        self.denied(self.read(DSL), "forge_ui_source_nodes")
+        self.denied(self.sh("cat " + DSL), "forge_ui_source_nodes")
+        self.step("ui-design")
+        self.denied(self.write(), "ui-build")
+        FE.revoke_approval(self.root, "ui-dsl-scripts-" + KEY, reason="обход завершён")
+        self.denied(self.sh("node tools/probe.cjs"), "обход")
+
+    def test_changed_input_invalidates_exception(self):
+        self.grant()
+        self.put("tools/probe.cjs", self.PROBE)
+        self.assertEqual(self.sh("node tools/probe.cjs").returncode, 0)
+        with (self.root / DSL).open("a", encoding="utf-8") as stream:
+            stream.write(" ")
+        self.denied(self.sh("node tools/probe.cjs"), "обход")
+
+    def test_analytics_without_active_run(self):
+        shutil.rmtree(self.root / "ground/statements")
+        (self.root / ".gigacode/extensions/forge-ui").mkdir(parents=True)
+        self.put("tools/probe.cjs", self.PROBE)
+        self.denied(self.sh("node tools/probe.cjs"), "обход")
+        mod = _load_hook()
+        rel = (mod.feature_docs_dir(self.root) / KEY / "design/scripts/probe.cjs").relative_to(self.root).as_posix()
+        self.put(rel, self.PROBE)
+        self.grant()
+        self.assertEqual(self.sh("node " + rel).returncode, 0)
+
+    def test_negative_evidence_cannot_unlock(self):
+        self.grant(evidence="Нет, не разрешаю обход скриптами")
+        self.denied(self.write("tools/probe.cjs", self.PROBE), "обход")
+
+    def test_consent_writer_can_bind_raw_before_unlock(self):
+        helper = REPO / "skills/pipeline-state/scripts/record_approval.py"
+        command = (f'python3 "{helper}" --project "{self.root}" --key ui-dsl-scripts-{KEY} '
+                   f'--approved-by user --reason "не хватает данных" --bind-file {DSL} '
+                   '--evidence "Да, разрешаю обход скриптом"')
+        self.assertEqual(self.sh(command).returncode, 0)
 
 
 if __name__ == "__main__":

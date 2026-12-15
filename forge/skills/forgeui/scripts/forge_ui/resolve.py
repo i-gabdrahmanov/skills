@@ -297,7 +297,7 @@ def slot_keys(n: dict) -> Tuple[List[Tuple[str, int]], int]:
     comp = _component(n)
     names: List[str] = []
     content = comp.get("content")
-    if isinstance(content, list) and content:
+    if isinstance(content, list):
         for slot in content:
             if isinstance(slot, dict):
                 nm = slot.get("name")

@@ -275,7 +275,7 @@ def _norm_copy(s: Any) -> str:
 
 def _slots(dn: Dict[str, Any]) -> List[Dict[str, Any]]:
     comp = dn.get("component") or {}
-    if comp.get("content"):
+    if isinstance(comp.get("content"), list):
         return [dict(s) for s in comp["content"] if isinstance(s, dict) and s.get("text")]
     return [{"id": k, "text": v, "overridden": True} for k, v in sorted((comp.get("textProps") or {}).items())
             if isinstance(v, str) and v]

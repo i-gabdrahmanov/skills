@@ -272,6 +272,11 @@ def render(track: str, frames: List[Dict[str, Any]], design_system: str, degrada
         out += ["", "## Правка страниц", ""] + pages
     out += ["", "## Секции", ""] + _sections(frames)
     out += ["## Компоненты", ""] + _components(frames)
+    from . import assembly_contract as AC
+    for frame in frames:
+        constraints = AC.markdown(frame.get("plan") or {})
+        if constraints:
+            out += constraints
     out += ["## Дизайн-система", ""] + _design(frames, design_system)
     out += ["## Ассеты", ""] + _assets(frames)
     out += ["## Бизнес-логика", ""] + _business(frames)

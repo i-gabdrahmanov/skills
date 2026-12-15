@@ -293,7 +293,7 @@ def parse_files(paths: Sequence[Path], registered: Sequence[Path] = (), root: Op
     mocks = False
     for p in allp:
         try:
-            rel = str(p.resolve().relative_to(root.resolve()))
+            rel = p.resolve().relative_to(root.resolve()).as_posix()
         except ValueError:
             rel = str(p)
         entry = {"path": rel, "registered": p in reg, "exists": p.is_file(), "parsed": False,

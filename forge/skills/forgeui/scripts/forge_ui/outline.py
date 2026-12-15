@@ -531,6 +531,14 @@ def build_outline(env: dict, budget: Any, *, track: Optional[str] = None, frame:
         if folded:
             out["folded"] = folded
         out["unproven"] = shown
+        from . import assembly_contract as AC
+        reusable = AC.tables(m.root)
+        if reusable:
+            out["projectReuseRequired"] = [{"id": node["id"], "name": node.get("name", ""),
+                "next": "Проверь существующую таблицу проекта; plan.projectReuse требует decision, files и reason, для reuse — component/importPath."}
+                for node in reusable[:20]]
+            if len(reusable) > 20:
+                out["projectReuseMore"] = len(reusable) - 20
         if len(entries) > len(shown):
             out["unprovenDropped"] = len(entries) - len(shown)
         if env.get("state"):

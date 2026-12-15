@@ -56,6 +56,21 @@ def probe(raw_path: Path, node_ids: List[str]) -> dict:
     except D.DslError as e:
         raise ProbeError(str(e))
     wanted = set(node_ids)
+    # Reuse the actual adapter: raw instance sizes can be master defaults (256),
+    # while the rendered override is different (368). Never invent a second materializer.
+    from .ingest import pixso as PX
+    from . import canon as C
+    canonical = C.index_nodes(PX.normalize_doc(doc)["root"])
+    source_visibility = {}
+    stack = [(node, [], None) for node in reversed(body[D.SCREEN_KEY])]
+    while stack:
+        node, hidden, parent = stack.pop()
+        blocked = hidden + ([node.get("guid")] if node.get("visible") is False else [])
+        if node.get("guid") in wanted:
+            source_visibility[node["guid"]] = {"parentId": parent, "hiddenBy": blocked,
+                                               "visibleInSourceTree": not blocked}
+        stack.extend((child, blocked, node.get("guid")) for child in reversed(node.get("childNode") or [])
+                     if isinstance(child, dict))
     index: Dict[str, dict] = {}
     for n in D.all_nodes(body):
         g = n.get("guid")
@@ -71,6 +86,22 @@ def probe(raw_path: Path, node_ids: List[str]) -> dict:
             skipped[i] = "синтетическая группа, выведенная движком: в экспорте её нет — спросите про её детей"
         elif i in index:
             found[i] = _declared(index[i])
+            found[i]["declaredVisible"] = index[i].get("visible") is not False
+            found[i]["geometrySource"] = "raw-declaration; use effective size for implementation"
+            if i in source_visibility:
+                found[i]["visibility"] = source_visibility[i]
+            effective = canonical.get(i)
+            found[i]["effective"] = {"inCanonical": effective is not None}
+            if effective is not None:
+                info = found[i]["effective"]
+                info.update({key: effective[key] for key in ("kind", "size", "layout", "box", "occluded") if key in effective})
+                component = effective.get("component") or {}
+                if isinstance(component.get("content"), list):
+                    slots = component["content"]
+                    info["visibleTextSlots"] = [{"id": slot["id"], "name": slot.get("name", ""),
+                                                 "text": slot["text"][:160]} for slot in slots[:8]]
+                    info["slotsTruncated"] = max(0, len(slots) - 8)
+                    info["slotRule"] = "Only these visible slots; never add a label from layer names or component defaults."
         else:
             missing.append(i)
     return {"found": found, "missing": missing, "skipped": skipped}

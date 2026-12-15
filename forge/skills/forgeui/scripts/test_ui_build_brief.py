@@ -140,7 +140,7 @@ class Commands(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             argv = shlex.split(DB.substitute(cmd, Path(tmp)))
             inner = argv.index("--cmd") + 1
-            argv[inner] = f"{sys.executable} -X utf8 " + argv[inner][len("python3 "):]
+            argv[inner] = f'"{Path(sys.executable).as_posix()}" -X utf8 ' + argv[inner][len("python3 "):]
             r = subprocess.run([sys.executable, "-X", "utf8"] + argv[1:], capture_output=True, text=True, encoding="utf-8", timeout=120)
         self.assertEqual(r.returncode, 1, f"{r.stdout}\n{r.stderr}")                 # 2 — раннер отказал команде
         self.assertIn("ui-build: FAILED", r.stdout)

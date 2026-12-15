@@ -326,7 +326,7 @@ class Converter:
             comp["variants"] = variants
         comp["origin"] = mat.origin
         comp["childrenRole"] = "fallback" if mat.origin == "local" else "content"
-        if mat.content:
+        if mat.content or (mat.has_text_nodes and mat.origin != "local"):
             comp["content"] = mat.content
         elif mat.text_props:
             comp["textProps"] = mat.text_props

@@ -938,10 +938,12 @@ class QueryTool(RepoCase):
 
     def test_it_only_reads(self):
         self.write_map(MAP)
-        before = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if p.is_file())
+        before = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")
+                        if p.is_file() and not p.relative_to(self.root).as_posix().startswith(".forge-ui/logs/"))
         self.query("a")
         self.query("e")
-        self.assertEqual(sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if p.is_file()), before)
+        self.assertEqual(sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")
+                                if p.is_file() and not p.relative_to(self.root).as_posix().startswith(".forge-ui/logs/")), before)
 
     def test_a_canon_built_from_another_export_is_warned_about(self):
         m = TR.load(self.root, TRACK)

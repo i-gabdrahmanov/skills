@@ -176,7 +176,7 @@ class Layers(unittest.TestCase):
 
     def test_empty_override_text_clears_the_slot(self):
         env = conv(inst("a", "B", props=[po("Bt", nodeText="")]), defs=[comp("B", "Button", [text("Bt", "x")])])
-        self.assertNotIn("content", by_id(env)["a"]["component"])
+        self.assertEqual(by_id(env)["a"]["component"]["content"], [], "empty slots are authoritative, not missing evidence")
         self.assertNotIn("overridesUnmatched", env["stats"]["materialization"]["counts"])
 
 

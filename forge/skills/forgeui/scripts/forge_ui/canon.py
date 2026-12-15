@@ -506,7 +506,7 @@ def collect_texts(node: dict) -> List[dict]:
         comp = n.get("component")
         if isinstance(comp, dict):
             own: List[Tuple[str, str, Optional[bool]]] = []
-            if comp.get("content"):
+            if isinstance(comp.get("content"), list):
                 for slot in comp["content"]:
                     if isinstance(slot, dict) and slot.get("text"):
                         own.append((slot["text"], "content", bool(slot.get("overridden"))))
