@@ -437,7 +437,7 @@ CONSENT_PREFIXES = ("gate-override", "rollback", "skip-judges", "policy-repin",
                     # внешнем трекере (необратимо), fix-plan — утверждение фикс-плана, brd/sdd-approved —
                     # закрытие документных гейтов. UI-ключи (ui-spec-approved-*) — отдельной задачей.
                     "jira-plan", "fix-plan", "brd-approved", "sdd-approved", "design-approved",
-                    "merge-plan")
+                    "merge-plan", "edit-plan")
 
 
 def consent_required(key: str) -> bool:

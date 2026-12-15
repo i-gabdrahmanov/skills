@@ -9,6 +9,7 @@
   status                     что в мастере + какие дельты фич ещё не слиты
   diff <slug>                план операций (+ / ~ / =), ничего не пишет
   merge <slug> [--all]       слить дельту в мастер — либо СВЕРИТЬ её с ним (--master-first)
+  edit --capability <сервис> заменить точную цитату в тексте мастера по подтверждённому плану
   remove <ID> --reason R     снять требование с указанием причины
   check                      гейт состава мастера (check_master_spec)
   migrate                    перенести плоский легаси-мастер (§Требования + §Сценарии) на ID
@@ -729,6 +730,9 @@ def _choices(row: dict) -> list:
              "title": "Дописать раздел требований в конец мастера",
              "detail": "только заголовки в хвост файла; текст выше не меняется",
              "command": f"/forge-merge {short}{cap} --ensure-sections"},
+            {"id": "edit", "slug": slug, "title": "Изменить формулировку в тексте мастера",
+             "detail": "отдельная правка по цитате с предпросмотром; дельта останется на сверку",
+             "command": f"/forge-spec edit{cap} --before '<цитата>' --after '<новый текст>'"},
             {"id": "set-spec", "slug": slug, "title": "Выбрать другой файл мастера сервиса",
              "detail": "если требования этого сервиса живут не в этом файле",
              "command": "/forge-spec research --set <сервис>=<путь>"},
@@ -1126,6 +1130,78 @@ def _stale_merge(rows, args, plan_id):
                          preview=True)
 
 
+def cmd_edit(args) -> int:
+    """Replace one unambiguous passage in the confirmed master without parsing its prose."""
+    root = Path(args.project_root).resolve()
+    if args.spec or not args.capability or not args.before.strip():
+        print("Укажи --capability из карты и непустой фрагмент --before.")
+        return 2
+    m = SM.confirmed(root)
+    if not _master_enabled(root) or not m:
+        print("Для правки нужен включённый мастер и подтверждённая карта (/forge-spec research).")
+        return 3
+    target = SM.spec_path(root, m, args.capability).resolve()
+    if target.suffix.lower() != ".md" or not target.is_file():
+        print(f"Ожидается существующий файл спецификации Markdown: {target}")
+        return 2
+
+    def still_mapped():
+        current = SM.confirmed(root)
+        return (_master_enabled(root) and current == m
+                and SM.spec_path(root, current, args.capability).resolve() == target)
+
+    with ExitStack() as locks:
+        for path in sorted({target, SM.map_path(root).resolve()}):
+            locks.enter_context(engine.master_lock(path))
+        if not still_mapped():
+            print("stale-plan: карта мастера изменилась, повтори предпросмотр.")
+            return 3
+        original = target.read_bytes()
+        text = original.decode("utf-8")
+        identity = [str(root), str(target), args.capability, m, _digest(original),
+                    args.before, args.after]
+        plan_id = _digest(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode("utf-8"))
+        if args.plan_id is not None and args.plan_id != plan_id:
+            print("stale-plan: файл, карта или замена изменились, повтори предпросмотр.")
+            return 3
+
+        # MCP master_read normalizes CRLF to LF. Match either spelling, retaining the
+        # exact bytes outside the selected passage (including mixed line endings).
+        lines = args.before.replace("\r\n", "\n").split("\n")
+        anchor = re.compile(r"(?:\r\n|(?<!\r)\n)".join(re.escape(line) for line in lines))
+        match = anchor.search(text)
+        if not match or anchor.search(text, match.start() + 1):
+            print("Исходный фрагмент должен встречаться ровно один раз. Уточни цитату из мастера.")
+            return 3
+        newline = re.search(r"\r?\n", match.group()) or re.search(r"\r?\n", text)
+        replacement = args.after.replace("\r\n", "\n").replace("\n", newline.group() if newline else "\n")
+        edited = text[:match.start()] + replacement + text[match.end():]
+        if edited == text:
+            print("Текст уже совпадает, запись не требуется.")
+            return 0
+        key = f"edit-plan-{plan_id}"
+        if args.plan_id is None:
+            for line in difflib.unified_diff(text.splitlines(True), edited.splitlines(True),
+                                             fromfile=str(target), tofile=str(target)):
+                if line.endswith("\n"):
+                    print(line, end="")
+                else:
+                    print(line + "\n\\ No newline at end of file")
+            print(f"plan_id={plan_id}\nДля применения нужно согласие {key}.")
+            return 0
+        import forge_events
+        consent = forge_events.approval(root, key)
+        if not consent or forge_events.consent_quote_problem(consent.get("evidence") or ""):
+            print(f"approval-required: нужно подтверждение {key}.")
+            return 3
+        if not still_mapped() or target.read_bytes() != original:
+            print("stale-plan: мастер изменился, повтори предпросмотр.")
+            return 3
+        engine.write_master(target, edited.encode("utf-8"))
+    print(f"Правка применена: {target}")
+    return 0
+
+
 def cmd_remove(args) -> int:
     root, spec_path, capability, opts = _resolve(args)
     prefix = _prefix(opts, args.id_prefix)
@@ -1416,6 +1492,16 @@ def build_parser() -> argparse.ArgumentParser:
                    help="слить, хотя часть плана задач в коде не найдена (отметка в журнале)")
     _merge_flags(m)
     m.set_defaults(func=cmd_merge)
+
+    e = sub.add_parser("edit", help="заменить фрагмент текста мастера из карты")
+    e.add_argument("--project-root", default=argparse.SUPPRESS)
+    e.add_argument("--capability", default=argparse.SUPPRESS)
+    e.add_argument("--before", required=True, help="точная цитата из файла")
+    e.add_argument("--after", required=True, help="новый текст на месте цитаты")
+    edit_mode = e.add_mutually_exclusive_group()
+    edit_mode.add_argument("--dry-run", action="store_true", help="показать diff (по умолчанию)")
+    edit_mode.add_argument("--plan-id", help="применить подтверждённый предпросмотр")
+    e.set_defaults(func=cmd_edit)
 
     r = sub.add_parser("remove", help="снять требование")
     r.add_argument("req_id")

@@ -612,6 +612,7 @@ _CONSENT_ACTION_WORDS = (
                      "сбрасыв", "стере", "стира", "удал", "откат", "незакоммич", "рабоч")),
     ("tech-plan", ("план", "plan")),
     ("merge-plan", ("слиян", "слить", "merge")),
+    ("edit-plan", ("правк", "замен", "edit")),
     ("ui-plan", ("план", "plan")),
     ("ui-map", ("карт", "map", "компонент")),
     ("ui-resolve", ("резолв", "resolve", "компонент")),
@@ -692,7 +693,7 @@ def _ledger_problem(transcript_path: str, uid: str, key: str) -> "str | None":
     used = _ledger_load(_consent_ledger_path(transcript_path)).get(uid) or []
     cls = _consent_class(key)
     other = [k for k in used if _consent_class(k) != cls or
-             (cls in ("design-approved", "merge-plan") and k != key)]
+             (cls in ("design-approved", "merge-plan", "edit-plan") and k != key)]
     if other:
         return (f"этот ответ пользователя уже засчитан согласием на «{other[0]}». Одно «да» — "
                 f"одно действие: спроси отдельно, назвав, что снимается сейчас.")
@@ -813,7 +814,7 @@ def check_merge_plan_cli(command: str) -> "str | None":
             continue
         args = argv[index + 1:]
         subcommand = next((a for a in args if a in (
-            "merge", "status", "diff", "remove", "check", "migrate", "research")), None)
+            "merge", "status", "diff", "edit", "remove", "check", "migrate", "research")), None)
         if subcommand == "merge" and not any(flag in args for flag in ("--dry-run", "--help", "-h")):
             if not re.fullmatch(r"[0-9a-f]{64}", _opt_value(args, "--plan-id")):
                 return ("Сначала spec_cli.py merge --dry-run. Покажи план, запиши согласие "
@@ -886,13 +887,13 @@ def _quote_denial(key: str, evidence: str, transcript_path: str, *, design_diges
     if problem:
         return problem[0].upper() + problem[1:]
     last, asked = utterances[-1], dialog[1][-1]
-    if _consent_class(key) == "merge-plan":
-        digest = key.removeprefix("merge-plan-")
-        shown = set(re.findall(r"\bmerge-plan-([0-9a-f]{64})\b", asked))
-        if shown != {digest}:
-            return "В вопросе должен быть единственный актуальный ключ merge-plan-<plan_id>."
+    plan_class = _consent_class(key)
+    if plan_class in ("merge-plan", "edit-plan"):
+        shown = set(re.findall(r"\b(?:merge|edit)-plan-[0-9a-f]{64}\b", asked))
+        if shown != {key}:
+            return f"В вопросе должен быть единственный актуальный ключ {plan_class}-<plan_id>."
         if _norm_ws(evidence) != _norm_ws(last) or FE.NEGATION_WORDS.intersection(FE.consent_words(last)):
-            return "Передай полную однозначную реплику пользователя о слиянии."
+            return "Передай полную однозначную реплику пользователя о плане."
     if design_approval:
         shown = set(re.findall(r"\bdesign-sha256=([0-9a-f]{64})\b", asked))
         if not design_digest or shown != {design_digest}:

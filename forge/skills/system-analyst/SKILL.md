@@ -488,6 +488,7 @@ python3 <project>/.gigacode/skills/system-analyst/scripts/verify_coverage.py \
 
 - `scripts/spec_cli.py` — пользовательский вход: `status` (что в мастере + какие дельты не слиты
   или разошлись), `diff <slug>` (план операций без записи), `merge <slug>|--all` (слияние),
+  `edit --capability <сервис> --before <цитата> --after <замена>` (правка авторского текста на месте),
   `remove <ID> --reason` (снять требование), `check`, `migrate` (плоский легаси-мастер → ID),
   `research` (форма спеки проекта). Весь разбор аргументов здесь, слэш-команда — тонкая обёртка.
 - `scripts/spec_grammar.py` — ФОРМА мастера одним модулем: вид и уровень заголовка требования,

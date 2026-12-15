@@ -75,11 +75,11 @@ class McpTest(unittest.TestCase):
         self.assertIsNotNone(match, self.text(reply))
         return match.group(1)
 
-    def _approve(self, plan_id):
+    def _approve(self, plan_id, prefix="merge-plan"):
         script = HOOKS.parent / "skills/pipeline-state/scripts/record_approval.py"
         subprocess.run([sys.executable, "-B", str(script), "--project", str(self.root),
-                        "--key", "merge-plan-" + plan_id, "--reason", "test fixture",
-                        "--evidence", "Да, применить план слияния"], check=True, capture_output=True)
+                        "--key", f"{prefix}-{plan_id}", "--reason", "test fixture",
+                        "--evidence", "Да, применить согласованный план"], check=True, capture_output=True)
 
     def test_handshake_and_tools(self):
         out = rpc(self.root, INIT, {"jsonrpc": "2.0", "method": "notifications/initialized"},
@@ -88,7 +88,8 @@ class McpTest(unittest.TestCase):
         self.assertEqual(out[0]["result"]["serverInfo"]["name"], "forge-master")
         names = {t["name"] for t in out[1]["result"]["tools"]}
         self.assertEqual(names, {"master_research", "master_map_edit", "master_map_confirm",
-                                 "master_status", "master_diff", "master_merge", "master_read"})
+                                 "master_status", "master_diff", "master_merge", "master_read",
+                                 "master_edit"})
         self.assertFalse(any("write" in n or "file" in n for n in names),
                          "generic-записи файлов быть не должно")
 
@@ -145,6 +146,53 @@ class McpTest(unittest.TestCase):
         out = rpc(self.root, INIT, call(2, "master_research"),
                   call(3, "master_read", {"capability": "db-service"}))
         self.assertIn("## 1. Общее", self.text(out[2]))
+
+    def test_edit_prose_in_place_with_exact_approval(self):
+        target = self.spec / "db-service/db-service.md"
+        original = ("# Сервис\n\n## Сроки\r\nСрок хранения — 30 дней.\r\n"
+                    "По договору.\r\n\r\n## Контакты\nДежурный").encode()
+        target.write_bytes(original)
+        edit = {"capability": "db-service", "before": "30 дней.\nПо договору.",
+                "after": "90 дней.\nПо договору."}
+        def run(args):
+            return self.text(rpc(self.root, call(1, "master_edit", args))[0])
+
+        rpc(self.root, call(1, "master_research"))
+        self.assertIn("[exit 3]", run(edit))
+        rpc(self.root, call(1, "master_map_confirm"))
+        preview = rpc(self.root, call(1, "master_edit", edit))[0]
+        plan_id = self._plan_id(preview)
+        self.assertIn("-Срок хранения — 30 дней.", self.text(preview))
+        self.assertIn("+Срок хранения — 90 дней.", self.text(preview))
+        apply = dict(edit, dry_run=False, plan_id=plan_id)
+        self._approve(plan_id)  # approval for a merge does not approve an edit
+        self.assertIn("approval-required", run(apply))
+        self.assertEqual(target.read_bytes(), original)
+        self._approve(plan_id, "edit-plan")
+        self.assertIn("stale-plan", run(dict(apply, after="60 дней.")))
+        target.write_bytes(original + b"!")
+        self.assertIn("stale-plan", run(apply))
+        self.assertEqual(target.read_bytes(), original + b"!")
+        target.write_bytes(original)
+        self.assertIn("[exit 0]", run(apply))
+        self.assertIn("stale-plan", run(apply))
+        self.assertEqual(target.read_bytes(), original.replace(b"30", b"90"))
+        self.assertTrue((self.root / "docs/feature-pipeline/NPF-42/sdd.md").is_file())
+
+    def test_edit_refuses_ambiguous_missing_and_out_of_map_targets(self):
+        target = self.spec / "db-service/db-service.md"
+        target.write_text(PROSE + "aaa", encoding="utf-8")
+        rpc(self.root, call(1, "master_research"), call(2, "master_map_confirm"))
+        edit = {"capability": "db-service", "after": "замена"}
+        for before in ("aa", "нет такого текста", ""):
+            reply = rpc(self.root, call(1, "master_edit", dict(edit, before=before)))[0]
+            self.assertNotIn("plan_id=", self.text(reply))
+        outside = self.root / "other.md"
+        target.rename(outside)
+        target.symlink_to(outside)
+        reply = rpc(self.root, call(1, "master_edit", dict(edit, before="Текст.")))[0]
+        self.assertTrue(reply["result"]["isError"])
+        self.assertEqual(outside.read_text("utf-8"), PROSE + "aaa")
 
     def test_unknown_tool_and_method(self):
         out = rpc(self.root, INIT, call(2, "write_file", {"path": "x"}),
