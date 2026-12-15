@@ -16,12 +16,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _testkit as K  # noqa: E402
-from daiver import canon as C  # noqa: E402
-from daiver import outline as OL  # noqa: E402
-from daiver import states as S  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver.verify import verify_compare as VC  # noqa: E402
+from forge_ui import canon as C  # noqa: E402
+from forge_ui import outline as OL  # noqa: E402
+from forge_ui import states as S  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui.verify import verify_compare as VC  # noqa: E402
 from test_pixso_pull import synth  # noqa: E402
 from test_verify_compare import snapshot  # noqa: E402
 from test_verify_state import World  # noqa: E402
@@ -353,9 +353,9 @@ class OnDisk(World):
         super().setUp()
         self.TB.set_canon(self.root, screen_root())
         (self.root / "e.json").write_text(json.dumps(synth(1)), encoding="utf-8")
-        T.call("daiver_pixso_pull", self.root, {"track": self.TB.TRACK, "dslPath": "e.json", "frameUrl": "https://pixso.example/app/design/abc?item-id=9:9", "frame": "error"})
+        T.call("forge_ui_pixso_pull", self.root, {"track": self.TB.TRACK, "dslPath": "e.json", "frameUrl": "https://pixso.example/app/design/abc?item-id=9:9", "frame": "error"})
         self.set_state_canon(error_state())
-        T.call("daiver_track_manifest", self.root, {"track": self.TB.TRACK, "frame": "error", "set": {"role": "state", "stateOf": "main"}})
+        T.call("forge_ui_track_manifest", self.root, {"track": self.TB.TRACK, "frame": "error", "set": {"role": "state", "stateOf": "main"}})
 
     def set_state_canon(self, node):
         m = TR.load(self.root, self.TB.TRACK)
@@ -375,7 +375,7 @@ class OnDisk(World):
         return str(cm.exception)
 
     def test_the_tool_reports_regions_triggers_and_a_next_step(self):
-        r = self.call("daiver_frame_states")
+        r = self.call("forge_ui_frame_states")
         self.assertTrue(r["available"], r.get("reason"))
         self.assertEqual((r["screen"], r["state"], r["frame"]), ("main", "error", "error"))
         self.assertEqual(r["counts"], {"shared": 3, "added": 1, "removed": 1, "changed": 2})
@@ -386,13 +386,13 @@ class OnDisk(World):
     def test_the_tool_names_why_a_state_is_unavailable(self):
         self.set_state_canon(frame("oroot", [leaf("o1", "Каталог товаров"), leaf("o2", "Фильтры слева"), leaf("o3", "Сортировка по цене"), leaf("o4", "Корзина пуста")],
                                    layout={"direction": "column", "gap": 12}, size={"w": 400, "h": "hug"}))
-        r = self.call("daiver_frame_states")
+        r = self.call("forge_ui_frame_states")
         self.assertFalse(r["available"])
         self.assertIn("схожесть", r["reason"])
         self.assertIn("состояние недоступно", r["next"])
 
     def test_not_a_state_and_unknown_screens_are_named(self):
-        self.assertIn("не состояние", self.refusal("daiver_frame_states", frame="main"))
+        self.assertIn("не состояние", self.refusal("forge_ui_frame_states", frame="main"))
         m = TR.load(self.root, self.TB.TRACK)
         TR.get_frame(m, "error")["stateOf"] = "нет-такого"                 # манифест такого не пропустит (проверка при записи) — но разбор файла руками испорченного трека не падает
         r = S.analyze(self.root, m, "error")
@@ -401,50 +401,50 @@ class OnDisk(World):
         TR.get_frame(m, "error")["stateOf"] = "error"
         self.assertIn("самого себя", S.analyze(self.root, m, "error")["reason"])
         with self.assertRaises(T.ToolError):
-            T.call("daiver_frame_states", self.root, {"track": "NOPE-1", "frame": "x"})
+            T.call("forge_ui_frame_states", self.root, {"track": "NOPE-1", "frame": "x"})
 
     def test_a_screen_without_a_canon_is_named(self):
         m = TR.load(self.root, self.TB.TRACK)
         TR.frame_paths(self.root, m, "main")["canonical"].unlink()
-        r = self.call("daiver_frame_states")
+        r = self.call("forge_ui_frame_states")
         self.assertFalse(r["available"])
         self.assertIn("канона кадра «main»", r["reason"])
 
     def test_outline_and_section_of_a_state_are_the_delta_regions(self):
-        o = self.call("daiver_outline")
+        o = self.call("forge_ui_outline")
         self.assertEqual([s["id"] for s in o["sections"]], ["shead", "serr", "ssave"], "секции — регионы added и changed")
         self.assertEqual(o["state"]["screen"], "main")
         self.assertEqual(o["unproven"], [], "у синтетического корня дельты раскладку решать не нужно")
         self.assertEqual([r["baseId"] for r in o["state"]["removed"]], ["bhelp"])
-        sec = self.call("daiver_section", sectionId="ssave")
-        regions = {r["nodeId"]: r for r in self.call("daiver_frame_states")["regions"]}
+        sec = self.call("forge_ui_section", sectionId="ssave")
+        regions = {r["nodeId"]: r for r in self.call("forge_ui_frame_states")["regions"]}
         self.assertEqual(sec["section"]["hash"], regions["ssave"]["hash"], "хеш секции = хеш дельты региона")
         self.assertEqual(sec["state"]["region"]["kind"], "changed")
         self.assertEqual(sec["state"]["region"]["baseId"], "bsave")
         self.assertIn("ВНУТРЬ модуля экрана", sec["next"])
         self.assertEqual(sec["ancestors"], [], "синтетический корень дельты в предки не попадает")
-        added = self.call("daiver_section", sectionId="serr")
+        added = self.call("forge_ui_section", sectionId="serr")
         self.assertEqual(added["state"]["region"], {"kind": "added", "parentId": "sbody", "afterId": "sname"})
         self.assertEqual([k["id"] for k in added["node"]["children"]], ["serrt"])
 
     def test_a_heavy_added_region_is_cut_by_the_budget_and_keeps_its_region(self):
-        o = self.call("daiver_outline", weightBudget=200)
+        o = self.call("forge_ui_outline", weightBudget=200)
         ids = [x["id"] for x in o["sections"]]
         self.assertIn("serrt", ids, "поддерево тяжелее бюджета режется по обычному правилу")
         self.assertNotIn("serr", ids)
-        sec = self.call("daiver_section", sectionId="serrt", weightBudget=200)
+        sec = self.call("forge_ui_section", sectionId="serrt", weightBudget=200)
         self.assertEqual(sec["state"]["region"]["kind"], "added")
         self.assertEqual(sec["state"]["region"]["regionRoot"], "serr")
 
     def test_the_query_of_a_changed_node_carries_the_verdict_the_screen_gave_it(self):
-        T.call("daiver_resolve_finalize", self.root, {"track": self.TB.TRACK, "frame": "main", "verdict": {
+        T.call("forge_ui_resolve_finalize", self.root, {"track": self.TB.TRACK, "frame": "main", "verdict": {
             "nodeId": "bsave", "decision": "local", "confidence": "high", "rationale": "кнопка экрана — свой компонент"}})
-        q = self.call("daiver_resolve_query", nodeId="ssave")
+        q = self.call("forge_ui_resolve_query", nodeId="ssave")
         sv = q["screenVerdict"]
         self.assertEqual((sv["frame"], sv["nodeId"], sv["decision"]), ("main", "bsave", "local"))
         self.assertEqual(sv["changes"], [{"kind": "variant", "prop": "Variant", "from": "Default", "to": "Disabled"}])
         self.assertIn("тот же", sv["hint"])
-        self.assertNotIn("screenVerdict", self.call("daiver_resolve_query", nodeId="serr"), "добавленный регион на экране не существовал")
+        self.assertNotIn("screenVerdict", self.call("forge_ui_resolve_query", nodeId="serr"), "добавленный регион на экране не существовал")
         self.assertNotIn("recorded", q, "подсказка вердикт не пишет")
 
     def flat(self):
@@ -459,7 +459,7 @@ class OnDisk(World):
         it = TR.frame_paths(self.root, TR.load(self.root, self.TB.TRACK), "error")["verify"] / "iter-1"
         it.mkdir(parents=True, exist_ok=True)
         (it / "snapshot.json").write_text(json.dumps(snapshot(texts)), encoding="utf-8")
-        return self.call("daiver_verify_compare", iterationDir=it.relative_to(self.root).as_posix()), json.loads((it / "compare-summary.json").read_text(encoding="utf-8"))
+        return self.call("forge_ui_verify_compare", iterationDir=it.relative_to(self.root).as_posix()), json.loads((it / "compare-summary.json").read_text(encoding="utf-8"))
 
     def test_the_compare_tool_writes_the_state_verdict_and_a_not_reached_state_is_a_hard_gate(self):
         self.flat()
@@ -470,7 +470,7 @@ class OnDisk(World):
         it = TR.frame_paths(self.root, TR.load(self.root, self.TB.TRACK), "error")["verify"] / "iter-2"
         it.mkdir(parents=True)
         (it / "snapshot.json").write_text(json.dumps(snapshot(["Имя получателя", "Телефон для связи", "Адрес доставки", "Нужна помощь? Позвоните нам"])), encoding="utf-8")
-        out = self.call("daiver_verify_compare", iterationDir=it.relative_to(self.root).as_posix())
+        out = self.call("forge_ui_verify_compare", iterationDir=it.relative_to(self.root).as_posix())
         self.assertEqual(out["state"]["verdict"], "not-reached")
         self.assertEqual(out["status"], "hard-gate-fail")
         self.assertEqual(out["defects"], [])
@@ -490,61 +490,61 @@ class OnDisk(World):
         it = TR.frame_paths(self.root, TR.load(self.root, self.TB.TRACK), "main")["verify"] / "iter-1"
         it.mkdir(parents=True)
         (it / "snapshot.json").write_text(json.dumps(snapshot(["Имя получателя"])), encoding="utf-8")
-        out = T.call("daiver_verify_compare", self.root, {"track": self.TB.TRACK, "frame": "main", "iterationDir": it.relative_to(self.root).as_posix()})
+        out = T.call("forge_ui_verify_compare", self.root, {"track": self.TB.TRACK, "frame": "main", "iterationDir": it.relative_to(self.root).as_posix()})
         self.assertNotIn("state", out)
 
     def test_the_build_state_of_a_state_frame_follows_the_regions_and_goes_stale_with_one(self):
         self.finish_resolve()
         self.write_plan(self.good())
-        r = self.call("daiver_build_state")
+        r = self.call("forge_ui_build_state")
         self.assertEqual(r["next"]["sectionId"], "shead")
         self.assertEqual(r["progress"], "0/3")
-        T.call("daiver_build_state_set", self.root, {"track": self.TB.TRACK, "frame": "error", "sectionId": "shead", "status": "in_progress"})
+        T.call("forge_ui_build_state_set", self.root, {"track": self.TB.TRACK, "frame": "error", "sectionId": "shead", "status": "in_progress"})
         # правится только блок ошибки — хеш ТОЛЬКО его региона меняется
         st = error_state()
         st["children"][1]["children"][1]["children"][0]["text"] = "Укажите другой телефон"
         self.set_state_canon(st)
         with self.assertRaises(T.ToolError) as cm:
-            self.call("daiver_build_state")
+            self.call("forge_ui_build_state")
         self.assertIn("план не соответствует макету", str(cm.exception))
         self.assertIn("serr", str(cm.exception), "стухает регион, который подвинулся")
         self.assertNotIn("shead", str(cm.exception).split("хеш изменился у секций")[-1].split(")")[0])
 
     def test_the_section_of_a_shared_part_is_refused(self):
-        self.assertIn("sname", self.refusal("daiver_section", sectionId="sname"))
+        self.assertIn("sname", self.refusal("forge_ui_section", sectionId="sname"))
 
     def test_an_unavailable_state_refuses_outline_section_and_resolve_with_the_reason(self):
         self.set_state_canon(frame("oroot", [leaf("o1", "Каталог товаров"), leaf("o2", "Фильтры слева"), leaf("o3", "Сортировка по цене"), leaf("o4", "Корзина пуста")],
                                    layout={"direction": "column", "gap": 12}, size={"w": 400, "h": "hug"}))
-        for tool, extra in (("daiver_outline", {}), ("daiver_section", {"sectionId": "o1"}), ("daiver_resolve_candidates", {})):
+        for tool, extra in (("forge_ui_outline", {}), ("forge_ui_section", {"sectionId": "o1"}), ("forge_ui_resolve_candidates", {})):
             msg = self.refusal(tool, **extra)
             self.assertIn("состояние недоступно", msg, tool)
             self.assertIn("схожесть", msg, tool)
 
     def test_resolve_candidates_exist_only_inside_the_regions(self):
-        r = self.call("daiver_resolve_candidates")
+        r = self.call("forge_ui_resolve_candidates")
         text = " ".join(r["candidates"])
         self.assertIn("shead", text)
         self.assertIn("ssave", text)
         self.assertEqual(r["stats"]["candidates"], 3, r["candidates"])        # shead, ssave (changed) и блок ошибки (added, осмысленное имя)
 
     def finish_resolve(self):
-        from daiver import resolve as RS
+        from forge_ui import resolve as RS
         for frame in ("main", "error"):
             for c in RS.Ctx(self.root, self.TB.TRACK, frame).sc.cands:
-                T.call("daiver_resolve_finalize", self.root, {"track": self.TB.TRACK, "frame": frame, "verdict": {
+                T.call("forge_ui_resolve_finalize", self.root, {"track": self.TB.TRACK, "frame": frame, "verdict": {
                     "nodeId": c.id, "decision": "local", "confidence": "high", "rationale": "в тесте состояния"}})
-        T.call("daiver_resolve_report", self.root, {"track": self.TB.TRACK})
+        T.call("forge_ui_resolve_report", self.root, {"track": self.TB.TRACK})
 
     def write_plan(self, plan=None):
-        return self.call("daiver_plan_write", plan=plan or {}, weightBudget=self.TB.BIG_BUDGET)
+        return self.call("forge_ui_plan_write", plan=plan or {}, weightBudget=self.TB.BIG_BUDGET)
 
     def good(self, **kw):
         return {"state": dict({"variable": "orderState", "screenValue": "idle", "value": "error", "toggle": {"trigger": "bsave"}}, **kw)}
 
     def test_a_state_plan_needs_the_state_decision_and_names_the_triggers(self):
         self.finish_resolve()
-        msg = self.refusal("daiver_plan_write", plan={})
+        msg = self.refusal("forge_ui_plan_write", plan={})
         self.assertIn("plan.state обязателен", msg)
         self.assertIn("bsave", msg, "кандидаты-переключатели названы в отказе")
 
@@ -571,19 +571,19 @@ class OnDisk(World):
         self.write_plan(self.good(toggle={"named": "  кнопка «Оформить»  в шапке "}))
         plan = json.loads((TR.frame_paths(self.root, TR.load(self.root, self.TB.TRACK), "error")["plan"]).read_text(encoding="utf-8"))
         self.assertEqual(plan["state"]["toggle"], {"kind": "named", "name": "кнопка «Оформить» в шапке"})
-        self.assertIn("нет среди переключателей-кандидатов", self.refusal("daiver_plan_write", plan=self.good(toggle={"trigger": "bhelp"})))
+        self.assertIn("нет среди переключателей-кандидатов", self.refusal("forge_ui_plan_write", plan=self.good(toggle={"trigger": "bhelp"})))
 
     def test_bad_state_decisions_are_refused_with_all_reasons(self):
         self.finish_resolve()
         for bad, needle in (({"variable": "Order State"}, "plan.state.variable"), ({"value": "idle"}, "value и screenValue одинаковы"), ({"value": ""}, "plan.state.value"),
                             ({"toggle": {"trigger": "bsave", "named": "x"}}, "plan.state.toggle"), ({"toggle": {}}, "plan.state.toggle"), ({"extra": 1}, "неизвестное поле")):
-            self.assertIn(needle, self.refusal("daiver_plan_write", plan=self.good(**bad)), bad)
-        self.assertIn("ожидается объект", self.refusal("daiver_plan_write", plan={"state": "yes"}))
+            self.assertIn(needle, self.refusal("forge_ui_plan_write", plan=self.good(**bad)), bad)
+        self.assertIn("ожидается объект", self.refusal("forge_ui_plan_write", plan={"state": "yes"}))
 
     def test_state_is_refused_for_a_frame_that_is_not_a_state(self):
         self.finish_resolve()
         with self.assertRaises(T.ToolError) as cm:
-            T.call("daiver_plan_write", self.root, {"track": self.TB.TRACK, "frame": "main", "plan": self.good(), "weightBudget": self.TB.BIG_BUDGET})
+            T.call("forge_ui_plan_write", self.root, {"track": self.TB.TRACK, "frame": "main", "plan": self.good(), "weightBudget": self.TB.BIG_BUDGET})
         self.assertIn("поле только у кадра-состояния", str(cm.exception))
 
     def test_a_hand_edit_of_the_state_decision_makes_the_plan_stale(self):
@@ -594,7 +594,7 @@ class OnDisk(World):
         data = json.loads(p.read_text(encoding="utf-8"))
         data["state"]["variable"] = "other"
         p.write_text(json.dumps(data, ensure_ascii=False, sort_keys=True, indent=1) + "\n", encoding="utf-8")
-        st = T.call("daiver_plan_contract", self.root, {"track": self.TB.TRACK})
+        st = T.call("forge_ui_plan_contract", self.root, {"track": self.TB.TRACK})
         self.assertTrue([o for o in st["open"] if o["id"] == "plan" and o.get("frame") == "error"], st["open"])
 
     def test_the_state_of_a_primary_screen_plan_is_unchanged_by_the_second_frame(self):

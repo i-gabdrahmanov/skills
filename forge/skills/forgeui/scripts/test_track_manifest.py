@@ -5,7 +5,7 @@
 раскладка путей кадра через манифест; статус требования по хешу; правка полей с отказом на
 неизвестные и чужие (pull) поля одним сообщением; стейт-кадры; прикрепление растра PNG/JPEG
 (по содержимому, а не по расширению); рецепт без «выполнить JS»; source_nodes отдаёт только
-декларации и не больше 40 узлов; `daiver_spec` подхватывает спеки, зарегистрированные в манифесте.
+декларации и не больше 40 узлов; `forge_ui_spec` подхватывает спеки, зарегистрированные в манифесте.
 """
 from __future__ import annotations
 
@@ -20,11 +20,11 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import _testkit as K  # noqa: E402
-from daiver import image as IMG  # noqa: E402
-from daiver import recipe as R  # noqa: E402
-from daiver import source_nodes as SN  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
+from forge_ui import image as IMG  # noqa: E402
+from forge_ui import recipe as R  # noqa: E402
+from forge_ui import source_nodes as SN  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
 
 FIXTURE = HERE.parent / "fixtures" / "pixso-modal" / "dsl.json"
 SHA = "a" * 64
@@ -123,7 +123,7 @@ class Validation(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         TR.save(Path(tmp.name), m)
-        body = (Path(tmp.name) / ".daiver/tracks/STOR-100/track.yaml").read_text(encoding="utf-8")
+        body = (Path(tmp.name) / ".forge-ui/tracks/STOR-100/track.yaml").read_text(encoding="utf-8")
         self.assertLess(body.index("url: http://x.y/a"), body.index("sources:"))
         self.assertLess(body.index("sources:"), body.index("scope: page"))
         self.assertLess(body.index("scope: page"), body.index("notes"))
@@ -138,10 +138,55 @@ class Files(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_foreign_overwrite_is_restored_only_explicitly_from_valid_backup(self):
+        m = manifest(('kobot-modal',))
+        m['implementation'] = {'url': 'http://localhost:8080/?demo=kobot', 'devCommand': 'npm start'}
+        m['frames'][0]['open'] = {'actions': [{'verb': 'click', 'selector': '[data-testid="button"]'}]}
+        path = TR.save(self.root, m)
+        path.write_text('foreignTrack: true\nframes: []\n', encoding='utf-8')
+        foreign = path.read_bytes()
+        with self.assertRaisesRegex(TR.TrackError, 'restoreBackup'):
+            TR.load(self.root, 'STOR-100')
+        self.assertEqual(path.read_bytes(), foreign, 'чтение не восстанавливает и не конвертирует чужую схему')
+        out = T.call('forge_ui_track_manifest', self.root, {'track': 'STOR-100', 'restoreBackup': True})
+        self.assertTrue(out['restored'])
+        self.assertEqual(TR.load(self.root, 'STOR-100'), m)
+
+    def test_invalid_backup_and_combined_restore_are_refused_without_overwriting(self):
+        path = TR.save(self.root, manifest())
+        original = path.read_bytes()
+        TR.backup_path(self.root, 'STOR-100').write_text('schema: 999\n', encoding='utf-8')
+        for args in ({'track': 'STOR-100', 'restoreBackup': True},
+                     {'track': 'STOR-100', 'restoreBackup': True, 'set': {'specs': []}}):
+            with self.assertRaises(T.ToolError):
+                T.call('forge_ui_track_manifest', self.root, args)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_deleted_or_unparseable_manifest_does_not_silently_start_a_new_track(self):
+        m = manifest()
+        path = TR.save(self.root, m)
+        path.unlink()
+        with self.assertRaisesRegex(TR.TrackError, 'restoreBackup'):
+            TR.load(self.root, 'STOR-100')
+        TR.restore_backup(self.root, 'STOR-100')
+        path.write_text('frames: [broken\n', encoding='utf-8')
+        with self.assertRaisesRegex(TR.TrackError, 'restoreBackup'):
+            TR.load(self.root, 'STOR-100')
+        self.assertEqual(TR.restore_backup(self.root, 'STOR-100'), m)
+
+    def test_playwright_selectors_are_refused_before_browser_but_css_literals_are_valid(self):
+        for selector in ('text=Открыть', 'button:has-text("Открыть")', 'role=button', 'button >> span'):
+            self.assertTrue(R.validate_actions([{'verb': 'click', 'selector': selector}]))
+            self.assertTrue(R.validate_recipe({'clipSelector': selector}))
+        for selector in ('[data-testid="button"]', 'button[data-title=":has-text(test) >> text=x"]',
+                         'section:has(button)', 'button[aria-label="Открыть"]'):
+            self.assertEqual(R.validate_actions([{'verb': 'click', 'selector': selector}]), [])
+
+
     def test_save_load_roundtrip_and_header_survives_edits(self):
         m = manifest()
         path = TR.save(self.root, m)
-        self.assertEqual(path, self.root / ".daiver" / "tracks" / "STOR-100" / "track.yaml")
+        self.assertEqual(path, self.root / ".forge-ui" / "tracks" / "STOR-100" / "track.yaml")
         self.assertEqual(TR.load(self.root, "STOR-100"), m)
         text = path.read_text(encoding="utf-8")
         self.assertTrue(text.startswith("# track.yaml — манифест трека"))
@@ -159,7 +204,7 @@ class Files(unittest.TestCase):
         m["frames"][0]["url"] = "http://x.y/a"
         m["frames"][0]["notes"] = "n"
         TR.save(self.root, m)
-        text = (self.root / ".daiver/tracks/STOR-100/track.yaml").read_text(encoding="utf-8")
+        text = (self.root / ".forge-ui/tracks/STOR-100/track.yaml").read_text(encoding="utf-8")
         order = [l.strip().split(":")[0] for l in text.splitlines() if l.startswith("    ")][:1]
         self.assertLess(text.index("name: main"), text.index("frameUrl"))
         self.assertLess(text.index("frameUrl"), text.index("requirement"))
@@ -169,7 +214,7 @@ class Files(unittest.TestCase):
 
     def test_missing_corrupt_and_wrong_name(self):
         self.assertIsNone(TR.load(self.root, "STOR-100"))
-        d = self.root / ".daiver/tracks/STOR-100"
+        d = self.root / ".forge-ui/tracks/STOR-100"
         d.mkdir(parents=True)
         (d / "track.yaml").write_text("track: [oops\n", encoding="utf-8")
         with self.assertRaises(TR.TrackError):
@@ -186,12 +231,12 @@ class Files(unittest.TestCase):
         m["frames"][0]["role"] = "popup"
         with self.assertRaises(TR.TrackError):
             TR.save(self.root, m)
-        self.assertFalse((self.root / ".daiver").exists())
+        self.assertFalse((self.root / ".forge-ui").exists())
 
     def test_frame_paths_single_and_multi(self):
         m = manifest()
         p = TR.frame_paths(self.root, m)
-        base = self.root / ".daiver/tracks/STOR-100"
+        base = self.root / ".forge-ui/tracks/STOR-100"
         self.assertEqual(p["dir"], base)
         self.assertEqual(p["canonical"], base / "visual-requirements.canonical.json")
         self.assertEqual(p["raw"], base / "visual-requirements.pixso.raw.json")
@@ -305,9 +350,9 @@ class Rasters(unittest.TestCase):
             self.assertIsNone(IMG.sniff_bytes(junk), junk)
 
     def test_real_sample_raster_when_present(self):
-        sample = HERE.parents[2] / "docs" / "daiver" / "IMG_20261014_185514_465.jpg"
+        sample = HERE.parents[2] / "docs" / "forge_ui" / "IMG_20261014_185514_465.jpg"
         if not sample.is_file():
-            self.skipTest("образец растра docs/daiver/*.jpg не лежит локально (он не в git)")
+            self.skipTest("образец растра docs/forge-ui/*.jpg не лежит локально (он не в git)")
         self.assertEqual(IMG.sniff(sample), {"format": "jpeg", "width": 648, "height": 293})
 
     def test_attach_by_content_replaces_other_format(self):
@@ -341,7 +386,7 @@ class Tool(unittest.TestCase):
         self.tmp.cleanup()
 
     def call(self, **args):
-        return T.call("daiver_track_manifest", self.root, args)
+        return T.call("forge_ui_track_manifest", self.root, args)
 
     def seed(self, frames=("main",)):
         TR.save(self.root, manifest(frames))
@@ -351,7 +396,7 @@ class Tool(unittest.TestCase):
         self.assertFalse(out["exists"])
         with self.assertRaises(T.ToolError) as cm:
             self.call(track="STOR-100", frame="main", set={"role": "dialog"})
-        self.assertIn("daiver_pixso_pull", str(cm.exception))
+        self.assertIn("forge_ui_pixso_pull", str(cm.exception))
         out = self.call(track="STOR-100", set={"implementation": {"url": "http://localhost:5173",
                                                                    "devCommand": "npm run dev"}})
         self.assertTrue(out["created"])
@@ -404,6 +449,62 @@ class Tool(unittest.TestCase):
         with self.assertRaises(T.ToolError):
             self.call(track="STOR-100", rasterPath="shots/x.png")
 
+    def goal_file(self):
+        path = self.root / "docs/feature-pipeline/test-task/Modal (1).png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(K.png_bytes(48, 24))
+        return path.relative_to(self.root).as_posix()
+
+    def test_goal_attach_flat_object_and_serialized_frame(self):
+        self.seed(("kobot-modal", "other"))
+        raster = self.goal_file()
+        original = TR.load(self.root, "STOR-100")["frames"][0]["requirement"]
+        payload = {"name": "kobot-modal", "rasterPath": raster}
+        for frame, extra in (("kobot-modal", {"rasterPath": raster}), (payload, {}),
+                             (json.dumps(payload), {})):
+            out = self.call(track="STOR-100", frame=frame, **extra)
+            self.assertEqual(out["rasterAttached"]["width"], 48)
+            self.assertTrue(out["frames"][0]["raster"]["exists"])
+            self.assertIsNone(out["frames"][1]["raster"])
+            self.assertEqual(TR.load(self.root, "STOR-100")["frames"][0]["requirement"], original)
+        # Reusing the already attached image must not raise SameFileError.
+        self.call(track="STOR-100", frame="kobot-modal",
+                  rasterPath=".forge-ui/tracks/STOR-100/frames/kobot-modal/visual-requirements.png")
+
+    def test_serialized_set_keeps_normal_validation(self):
+        self.seed()
+        out = self.call(track="STOR-100", frame="main", set=json.dumps({"role": "dialog"}))
+        self.assertEqual(out["frames"][0]["role"], "dialog")
+        for changes in ('not JSON', '[]', '{"frameUrl": "https://wrong.example"}'):
+            with self.assertRaises(T.ToolError):
+                self.call(track="STOR-100", frame="main", set=changes)
+
+    def test_bad_frame_wrappers_refuse_before_writing(self):
+        self.seed()
+        path = TR.track_dir(self.root, "STOR-100") / "track.yaml"
+        before = path.read_bytes()
+        for frame in ({"name": "main", "typo": 1}, '{bad JSON', {"rasterPath": "x.png"}):
+            with self.assertRaises(T.ToolError):
+                self.call(track="STOR-100", frame=frame)
+        with self.assertRaises(T.ToolError):
+            self.call(track="STOR-100", frame={"name": "main", "rasterPath": "x.png"}, rasterPath="y.png")
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_raster_only_pull_requires_existing_frame_and_preserves_requirement(self):
+        self.seed(("kobot-modal",))
+        raster = self.goal_file()
+        before = TR.load(self.root, "STOR-100")["frames"][0]["requirement"]
+        out = T.call("forge_ui_pixso_pull", self.root, {"track": "STOR-100", "frame": "kobot-modal",
+                     "rasterPath": raster, "rasterSource": "manual"})
+        self.assertEqual(out["mode"], "raster-only")
+        self.assertEqual(out["rasterAttached"]["height"], 24)
+        self.assertEqual(TR.load(self.root, "STOR-100")["frames"][0]["requirement"], before)
+        for track, frame, source in (("missing", "kobot-modal", raster),
+                                     ("STOR-100", "unknown", raster),
+                                     ("STOR-100", "kobot-modal", "../outside.png")):
+            with self.assertRaises(T.ToolError):
+                T.call("forge_ui_pixso_pull", self.root, {"track": track, "frame": frame, "rasterPath": source})
+
     def test_frame_box_and_missing_frame_warning(self):
         self.seed()
         out = self.call(track="STOR-100", frame="main", set={"frameBox": {"x": 24, "y": 24, "w": 600, "h": 245}})
@@ -419,7 +520,7 @@ class Tool(unittest.TestCase):
         elsewhere.parent.mkdir()
         elsewhere.write_text("## Сценарии\nGiven q w, When e r, Then t y\n", encoding="utf-8")
         self.call(track="STOR-100", set={"specs": ["specs/extra.spec.md", "specs/gone.md"]})
-        res = T.call("daiver_spec", self.root, {"feature": "STOR-100"})
+        res = T.call("forge_ui_spec", self.root, {"feature": "STOR-100"})
         self.assertEqual(sorted(s["id"] for s in res["e2e"]), ["extra#1", "ui-spec#1"])
         self.assertEqual(len(res["warnings"]), 1)
         self.assertIn("gone.md", res["warnings"][0], "зарегистрирована, но файла нет — предупреждение")
@@ -438,7 +539,7 @@ class SourceNodes(unittest.TestCase):
         self.tmp.cleanup()
 
     def probe(self, ids, **kw):
-        return T.call("daiver_source_nodes", self.root, dict(track="STOR-100", nodeIds=ids, **kw))
+        return T.call("forge_ui_source_nodes", self.root, dict(track="STOR-100", nodeIds=ids, **kw))
 
     def test_declarations_only_never_the_file(self):
         out = self.probe(["2:153702", "22:63141", "nope", "inferred:abc"])
@@ -473,8 +574,8 @@ class SourceNodes(unittest.TestCase):
         with self.assertRaises(T.ToolError):
             self.probe([])
         with self.assertRaises(T.ToolError):
-            T.call("daiver_source_nodes", self.root, {"track": "NOPE-1", "nodeIds": ["2:1"]})
-        shutil.rmtree(self.root / ".daiver" / "tracks" / "STOR-100")
+            T.call("forge_ui_source_nodes", self.root, {"track": "NOPE-1", "nodeIds": ["2:1"]})
+        shutil.rmtree(self.root / ".forge-ui" / "tracks" / "STOR-100")
         TR.save(self.root, manifest())
         with self.assertRaises(T.ToolError) as cm:
             self.probe(["2:153702"])

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_resolve.py — firewall резолва: кандидаты, daiver_resolve_query, daiver_resolve_finalize (задача 2.4; спека §10.1,
+"""test_resolve.py — firewall резолва: кандидаты, forge_ui_resolve_query, forge_ui_resolve_finalize (задача 2.4; спека §10.1,
 §10.2, §10.4, §20.4; QG S11; INV A7, B23, A2, A3).
 
 Пинит именно то, что резолв не должен видеть или делать, — как свойства КОДА, а не текста брифа:
@@ -11,7 +11,7 @@
   • карта встроена в ответ и не глотается: hit даёт вердикт high, битая карта останавливает резолв (а не «как без карты»);
   • вердикт проходит схему (матрица нарушений, все — одним сообщением), узел обязан быть кандидатом кадра, вердикт при hit
     в карте обязан совпасть с правилом, для того же figmaName+variants принимается только записанный (INV-B23), компонент
-    без правила карты обязан существовать в библиотеке, mapRuleProposal проходит проверку daiver_map_append;
+    без правила карты обязан существовать в библиотеке, mapRuleProposal проходит проверку forge_ui_map_append;
   • хранилище `resolutions.json`: атомарно, под замком (параллельные записи не теряются), побайтно детерминированно,
     повреждённый файл — отказ, а не молчаливый сброс; запись годится, только пока узел тот же, а у hit — равна правилу;
   • переиспользование: тот же figmaName+variants решается один раз — в кадре и между кадрами трека.
@@ -41,20 +41,20 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[2] / "hooks"))
 
-from daiver import canon as C  # noqa: E402
-from daiver import component_map as CM  # noqa: E402
-from daiver import ds_requirements as DR  # noqa: E402
-from daiver import init as I  # noqa: E402
-from daiver import names as NM  # noqa: E402
-from daiver import outline as OL  # noqa: E402
-from daiver import resolve as RS  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver.ingest import pixso as PX  # noqa: E402
+from forge_ui import canon as C  # noqa: E402
+from forge_ui import component_map as CM  # noqa: E402
+from forge_ui import ds_requirements as DR  # noqa: E402
+from forge_ui import init as I  # noqa: E402
+from forge_ui import names as NM  # noqa: E402
+from forge_ui import outline as OL  # noqa: E402
+from forge_ui import resolve as RS  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui.ingest import pixso as PX  # noqa: E402
 
 FIXTURE = HERE.parent / "fixtures" / "pixso-modal" / "dsl.json"
 FAKE_DS = HERE.parent / "fixtures" / "fake-ds"
-MCP_SERVER = HERE.parents[2] / "hooks" / "daiver_mcp.py"
+MCP_SERVER = HERE.parents[2] / "hooks" / "forge_ui_mcp.py"
 URL = "https://pixso.example/a?item-id=2:153702"
 TRACK = "STOR-100"
 SHA = "a" * 64
@@ -177,11 +177,11 @@ def write_ds(root: Path, names: List[str], source: str = "stories", scan_paths=(
     comps = {n: {"title": None, "taxonomy": [], "props": {}, "propsClosed": False, "usedValues": {},
                  "import": {"path": "@t/ui", "named": n.split(".")[0]}, "stories": 1} for n in names}
     env = lambda d: {"version": "0.1.0", "role": "ds-requirements", "doc": d, "schema": 1}      # noqa: E731
-    contract = {"daiver": env("contract"),
+    contract = {"forge_ui": env("contract"),
                 "source": {"librarySource": source, "scanPaths": list(scan_paths), "scanner": "py/1", "sha256": SHA,
                            "files": 1, "skipped": []},
                 "components": comps}
-    details = {"daiver": env("details"), "source": {"sha256": SHA}, "components": {}}
+    details = {"forge_ui": env("details"), "source": {"sha256": SHA}, "components": {}}
     bad = DR.validate_contract(contract) + DR.validate_details(details) + DR.validate_pair(contract, details)
     assert not bad, bad
     for rel, doc in ((DR.CONTRACT_REL, contract), (DR.DETAILS_REL, details)):
@@ -225,7 +225,7 @@ class RepoCase(unittest.TestCase):
         write_ds(self.root, list(names), source=source)
 
     def write_map(self, text: str) -> None:
-        p = self.root / ".daiver" / "component-map.yaml"
+        p = self.root / ".forge-ui" / "component-map.yaml"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(text.encode("utf-8"))
 
@@ -240,13 +240,13 @@ class RepoCase(unittest.TestCase):
         return T.call(name, self.root, args)
 
     def candidates(self, **kw):
-        return self.call("daiver_resolve_candidates", track=TRACK, **kw)
+        return self.call("forge_ui_resolve_candidates", track=TRACK, **kw)
 
     def query(self, node_id, **kw):
-        return self.call("daiver_resolve_query", track=TRACK, nodeId=node_id, **kw)
+        return self.call("forge_ui_resolve_query", track=TRACK, nodeId=node_id, **kw)
 
     def finalize(self, verdict, **kw):
-        return self.call("daiver_resolve_finalize", track=TRACK, verdict=verdict, **kw)
+        return self.call("forge_ui_resolve_finalize", track=TRACK, verdict=verdict, **kw)
 
     def refusal(self, name, **args):
         with self.assertRaises(T.ToolError) as cm:
@@ -254,7 +254,7 @@ class RepoCase(unittest.TestCase):
         return str(cm.exception)
 
     def refused(self, verdict, **kw):
-        return self.refusal("daiver_resolve_finalize", track=TRACK, verdict=verdict, **kw)
+        return self.refusal("forge_ui_resolve_finalize", track=TRACK, verdict=verdict, **kw)
 
 
 def verdict(node_id, decision="local", confidence="medium", rationale="потому что так видно по составу", **kw):
@@ -286,7 +286,7 @@ class Names(unittest.TestCase):
         self.assertFalse(NM.is_auto_name("header_bf_01"))
 
     def test_the_layout_inference_group_name_is_not_meaningful(self):
-        from daiver.ingest import layout as LY
+        from forge_ui.ingest import layout as LY
         self.assertFalse(RS.meaningful_name(LY.GROUP_NAME), "выведенная обёртка — не кандидат (1.7 это оговорил)")
 
 
@@ -318,7 +318,7 @@ class Candidates(unittest.TestCase):
         self.assertEqual(ids_of(root), ["Page", "i1"])
         why = RS.why_not(RS.scan(env_of(root)), "ill")
         self.assertIn(".svg", why)
-        self.assertIn("daiver_svg_assets", why)
+        self.assertIn("forge_ui_svg_assets", why)
 
     def test_occluded_content_is_not_a_candidate_with_its_whole_subtree(self):
         root = frame("Modal", [frame("backdrop_page", [inst("under", "Table")], occluded=True), inst("i1", "Button"),
@@ -369,7 +369,7 @@ class Candidates(unittest.TestCase):
         why = RS.why_not(sc, "nope", "main")
         self.assertIn("нет", why)
         self.assertIn("«main»", why)
-        self.assertIn("daiver_resolve_candidates", why)
+        self.assertIn("forge_ui_resolve_candidates", why)
 
     def test_an_instance_without_component_is_still_a_candidate_by_its_name(self):
         n = {"id": "bare", "kind": "instance", "name": "Legacy Widget"}
@@ -807,7 +807,7 @@ class VerdictSchema(unittest.TestCase):
         self.assertFalse(RS.same_props({"a": 1}, {"a": 1, "b": 2}))
 
 
-# ── daiver_resolve_query ──────────────────────────────────────────────────────
+# ── forge_ui_resolve_query ──────────────────────────────────────────────────────
 MAP = """\
 library:
   import: "@t/ui"
@@ -853,18 +853,18 @@ class QueryTool(RepoCase):
         self.assertIn("правило карты сработало", out["next"])
         self.assertNotIn("Один", dumps(out), "значение слота не выходит")
 
-    def test_the_embedded_result_is_exactly_what_daiver_map_lookup_answers(self):
+    def test_the_embedded_result_is_exactly_what_forge_ui_map_lookup_answers(self):
         self.write_map(MAP)
         for node, name, variants in (("a", "Modal Header", {"Steps": "OFF"}), ("e", "Badge", {"Tone": "info"}),
                                      ("d", "Divider", None), ("header_bf_01", "header_bf_01", None)):
-            self.assertEqual(self.query(node)["map"], self.call("daiver_map_lookup", figmaName=name,
+            self.assertEqual(self.query(node)["map"], self.call("forge_ui_map_lookup", figmaName=name,
                                                                 **({"variants": variants} if variants else {})), node)
 
     def test_a_miss_says_so_and_points_to_the_library(self):
         self.write_map(MAP)
         out = self.query("e")
         self.assertEqual(out["map"]["hit"], False)
-        self.assertIn("daiver_ds_lookup", out["next"])
+        self.assertIn("forge_ui_ds_lookup", out["next"])
         self.assertIn("textSlotKeys", out["next"])
 
     def test_named_frames_are_looked_up_by_their_layer_name(self):
@@ -880,8 +880,8 @@ class QueryTool(RepoCase):
 
     def test_a_broken_map_stops_the_resolve_it_is_not_swallowed(self):
         self.write_map("rules:\n  - match: Modal Header\n    outcome: teleport\n")
-        for name, args in (("daiver_resolve_query", {"nodeId": "a"}), ("daiver_resolve_candidates", {}),
-                           ("daiver_resolve_finalize", {"verdict": verdict("a")})):
+        for name, args in (("forge_ui_resolve_query", {"nodeId": "a"}), ("forge_ui_resolve_candidates", {}),
+                           ("forge_ui_resolve_finalize", {"verdict": verdict("a")})):
             msg = self.refusal(name, track=TRACK, **args)
             self.assertIn("некорректна", msg, name)
             self.assertIn("не подставляй правило «по догадке»", msg, name)
@@ -900,34 +900,34 @@ class QueryTool(RepoCase):
         self.repo(c)
         for nid, needle in (("t", "text"), ("Frame 3", "div"), ("ill", ".svg"), ("under", "occluded"),
                             ("inner", "анатомию"), ("nope", "нет")):
-            msg = self.refusal("daiver_resolve_query", track=TRACK, nodeId=nid)
+            msg = self.refusal("forge_ui_resolve_query", track=TRACK, nodeId=nid)
             self.assertIn(needle, msg, nid)
 
     def test_unknown_id_error_is_clear_and_names_the_way_out(self):
-        msg = self.refusal("daiver_resolve_query", track=TRACK, nodeId="2:999999")
+        msg = self.refusal("forge_ui_resolve_query", track=TRACK, nodeId="2:999999")
         self.assertIn("«2:999999»", msg)
         self.assertIn("«main»", msg)
-        self.assertIn("daiver_resolve_candidates", msg)
+        self.assertIn("forge_ui_resolve_candidates", msg)
 
     def test_arguments_are_checked_by_hand(self):
-        self.assertIn("неизвестный аргумент «foo»", self.refusal("daiver_resolve_query", track=TRACK, nodeId="a", foo=1))
-        msg = self.refusal("daiver_resolve_query", foo=1)
+        self.assertIn("неизвестный аргумент «foo»", self.refusal("forge_ui_resolve_query", track=TRACK, nodeId="a", foo=1))
+        msg = self.refusal("forge_ui_resolve_query", foo=1)
         self.assertIn("нет обязательного аргумента «track»", msg)
         self.assertIn("нет обязательного аргумента «nodeId»", msg)
-        self.assertIn("ожидается string", self.refusal("daiver_resolve_query", track=TRACK, nodeId=5))
-        self.assertIn("непустая строка", self.refusal("daiver_resolve_query", track=TRACK, nodeId=""))
-        self.assertIn("имя трека", self.refusal("daiver_resolve_query", track="../x", nodeId="a"))
-        self.assertIn("имя кадра", self.refusal("daiver_resolve_query", track=TRACK, nodeId="a", frame="a/b"))
-        self.assertIn("кадра «other» в треке нет", self.refusal("daiver_resolve_query", track=TRACK, nodeId="a", frame="other"))
+        self.assertIn("ожидается string", self.refusal("forge_ui_resolve_query", track=TRACK, nodeId=5))
+        self.assertIn("непустая строка", self.refusal("forge_ui_resolve_query", track=TRACK, nodeId=""))
+        self.assertIn("имя трека", self.refusal("forge_ui_resolve_query", track="../x", nodeId="a"))
+        self.assertIn("имя кадра", self.refusal("forge_ui_resolve_query", track=TRACK, nodeId="a", frame="a/b"))
+        self.assertIn("кадра «other» в треке нет", self.refusal("forge_ui_resolve_query", track=TRACK, nodeId="a", frame="other"))
 
     def test_no_track_no_canon_broken_canon_are_named(self):
-        self.assertIn("daiver_pixso_pull", self.refusal("daiver_resolve_query", track="STOR-200", nodeId="a"))
+        self.assertIn("forge_ui_pixso_pull", self.refusal("forge_ui_resolve_query", track="STOR-200", nodeId="a"))
         m = TR.load(self.root, TRACK)
         paths = TR.frame_paths(self.root, m, "main")
         paths["canonical"].write_text("{", encoding="utf-8")
-        self.assertIn("не читается", self.refusal("daiver_resolve_query", track=TRACK, nodeId="a"))
+        self.assertIn("не читается", self.refusal("forge_ui_resolve_query", track=TRACK, nodeId="a"))
         paths["canonical"].unlink()
-        self.assertIn("daiver_normalize", self.refusal("daiver_resolve_query", track=TRACK, nodeId="a"))
+        self.assertIn("forge_ui_normalize", self.refusal("forge_ui_resolve_query", track=TRACK, nodeId="a"))
 
     def test_a_stale_record_is_named_in_the_query(self):
         self.finalize(verdict("e", "local"))
@@ -938,10 +938,12 @@ class QueryTool(RepoCase):
 
     def test_it_only_reads(self):
         self.write_map(MAP)
-        before = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if p.is_file())
+        before = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")
+                        if p.is_file() and not p.relative_to(self.root).as_posix().startswith(".forge-ui/logs/"))
         self.query("a")
         self.query("e")
-        self.assertEqual(sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if p.is_file()), before)
+        self.assertEqual(sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")
+                                if p.is_file() and not p.relative_to(self.root).as_posix().startswith(".forge-ui/logs/")), before)
 
     def test_a_canon_built_from_another_export_is_warned_about(self):
         m = TR.load(self.root, TRACK)
@@ -963,7 +965,7 @@ class QueryTool(RepoCase):
         self.assertNotIn("reuse", twin, "запись у узла уже есть — подсказка reuse не нужна")
 
 
-# ── daiver_resolve_finalize: запись и отказы ──────────────────────────────────
+# ── forge_ui_resolve_finalize: запись и отказы ──────────────────────────────────
 ALL = ["Page", "header_bf_01", "h1", "a", "b", "c", "d", "e"]        # кандидаты screen() в порядке документа
 
 
@@ -989,8 +991,8 @@ class FinalizeTool(RepoCase):
 
     def test_the_store_lives_in_the_frame_folder_the_track_layout_defines(self):
         self.finalize(verdict("e"))
-        self.assertEqual(self.store_file(), self.root / ".daiver" / "tracks" / TRACK / "resolutions.json",
-                         "у трека из одного кадра — .daiver/tracks/<KEY>/resolutions.json")
+        self.assertEqual(self.store_file(), self.root / ".forge-ui" / "tracks" / TRACK / "resolutions.json",
+                         "у трека из одного кадра — .forge-ui/tracks/<KEY>/resolutions.json")
         self.assertEqual(self.store_file(), TR.frame_paths(self.root, TR.load(self.root, TRACK), "main")["resolutions"])
         self.assertTrue(self.store_file().is_file())
 
@@ -1048,12 +1050,12 @@ class FinalizeTool(RepoCase):
         self.assertFalse(self.store_file("main").exists())
 
     def test_arguments_are_checked_by_hand(self):
-        self.assertIn("неизвестный аргумент «foo»", self.refusal("daiver_resolve_finalize", track=TRACK, verdict=verdict("e"), foo=1))
-        msg = self.refusal("daiver_resolve_finalize", foo=1)
+        self.assertIn("неизвестный аргумент «foo»", self.refusal("forge_ui_resolve_finalize", track=TRACK, verdict=verdict("e"), foo=1))
+        msg = self.refusal("forge_ui_resolve_finalize", foo=1)
         self.assertIn("нет обязательного аргумента «track»", msg)
         self.assertIn("нет обязательного аргумента «verdict»", msg)
-        self.assertIn("ожидается object", self.refusal("daiver_resolve_finalize", track=TRACK, verdict="local"))
-        self.assertIn("имя трека", self.refusal("daiver_resolve_finalize", track="../x", verdict=verdict("e")))
+        self.assertIn("ожидается object", self.refusal("forge_ui_resolve_finalize", track=TRACK, verdict="local"))
+        self.assertIn("имя трека", self.refusal("forge_ui_resolve_finalize", track="../x", verdict=verdict("e")))
 
     def test_a_missing_field_set_is_all_listed(self):
         msg = self.refused({})
@@ -1064,8 +1066,8 @@ class FinalizeTool(RepoCase):
         def run(root):
             build_repo(Path(root), screen())
             for v in (verdict("e", "local", "low"), verdict("c", "ignore", "high"), verdict("a", "local", "medium")):
-                T.call("daiver_resolve_finalize", Path(root), {"track": TRACK, "verdict": v})
-            return (Path(root) / ".daiver" / "tracks" / TRACK / "resolutions.json").read_bytes()
+                T.call("forge_ui_resolve_finalize", Path(root), {"track": TRACK, "verdict": v})
+            return (Path(root) / ".forge-ui" / "tracks" / TRACK / "resolutions.json").read_bytes()
         with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
             first = run(a)
             self.assertEqual(first, run(b))
@@ -1209,7 +1211,7 @@ class FinalizeAgainstLibrary(RepoCase):
             p.unlink()
         msg = self.refused(comp_verdict("e", "Badge"))
         self.assertIn("blocked: library-source-unreachable", msg)
-        self.assertIn("daiver_ds_requirements", msg)
+        self.assertIn("forge_ui_ds_requirements", msg)
 
     def test_requirements_built_for_another_library_are_blocked(self):
         write_ds(self.root, ["Badge"], scan_paths=("elsewhere",))
@@ -1218,13 +1220,13 @@ class FinalizeAgainstLibrary(RepoCase):
     def test_with_storybook_mcp_there_is_no_document_to_check_against(self):
         for p in (self.root / DR.CONTRACT_REL, self.root / DR.DETAILS_REL):
             p.unlink()
-        (self.root / ".daiver" / "config.yaml").unlink()
+        (self.root / ".forge-ui" / "config.yaml").unlink()
         init_repo(self.root, "storybook-mcp")
         self.assertEqual(self.finalize(comp_verdict("e", "AnythingTheServerKnows"))["recorded"]["component"],
                          "AnythingTheServerKnows")
 
     def test_an_uninitialized_project_cannot_judge_a_component(self):
-        (self.root / ".daiver" / "config.yaml").unlink()
+        (self.root / ".forge-ui" / "config.yaml").unlink()
         self.assertIn("не инициализирован", self.refused(comp_verdict("e", "Badge")))
         self.finalize(verdict("e", "local"))
 
@@ -1248,16 +1250,16 @@ class FinalizeProposal(RepoCase):
         self.good = {"match": "Badge", "outcome": "component", "component": "Badge"}
 
     def test_a_valid_proposal_is_kept_with_the_verdict_and_nothing_is_written_to_the_map(self):
-        map_before = (self.root / ".daiver" / "component-map.yaml").read_bytes()
+        map_before = (self.root / ".forge-ui" / "component-map.yaml").read_bytes()
         out = self.finalize(comp_verdict("e", "Badge", mapRuleProposal=self.good))
         self.assertEqual(self.store()["verdicts"]["e"]["mapRuleProposal"], self.good)
-        self.assertEqual((self.root / ".daiver" / "component-map.yaml").read_bytes(), map_before,
-                         "карту дописывает только daiver_map_append по «да» человека")
+        self.assertEqual((self.root / ".forge-ui" / "component-map.yaml").read_bytes(), map_before,
+                         "карту дописывает только forge_ui_map_append по «да» человека")
         self.assertNotIn("mapRuleProposal", out["recorded"])
 
     def test_a_proposal_that_append_would_refuse_is_refused_now(self):
         msg = self.refused(comp_verdict("e", "Badge", mapRuleProposal={"match": "Badge", "outcome": "teleport"}))
-        self.assertIn("не проходит проверку daiver_map_append", msg)
+        self.assertIn("не проходит проверку forge_ui_map_append", msg)
         self.assertIn("outcome", msg)
         self.assertNotIn("согласие не потрачено", msg, "согласия тут нет, фраза append не нужна")
         self.assertIn("поле", self.refused(comp_verdict("e", "Badge", mapRuleProposal={"match": "Badge", "outcome": "ignore",
@@ -1284,7 +1286,7 @@ class FinalizeProposal(RepoCase):
         self.assertIn("map_append", out)
 
     def test_without_a_map_file_a_proposal_has_nowhere_to_go(self):
-        (self.root / ".daiver" / "component-map.yaml").unlink()
+        (self.root / ".forge-ui" / "component-map.yaml").unlink()
         self.assertIn("карты нет", self.refused(comp_verdict("e", "Badge", mapRuleProposal=self.good)))
         self.finalize(comp_verdict("e", "Badge"))
 
@@ -1443,9 +1445,9 @@ class ReuseAcrossFrames(RepoCase):
         self.assertEqual(list(self.store("main")["verdicts"]), ["t0"], "первый кадр не тронут")
 
     def test_before_the_sync_query_shows_the_hint_and_finalize_enforces_it(self):
-        hint = self.call("daiver_resolve_query", track=TRACK, nodeId="s0", frame="second")
+        hint = self.call("forge_ui_resolve_query", track=TRACK, nodeId="s0", frame="second")
         self.assertEqual((hint["reuse"]["from"], hint["reuse"]["fromFrame"]), ("t0", "main"))
-        msg = self.refusal("daiver_resolve_finalize", track=TRACK, frame="second", verdict=verdict("s0", "local"))
+        msg = self.refusal("forge_ui_resolve_finalize", track=TRACK, frame="second", verdict=verdict("s0", "local"))
         self.assertIn("кадр «main»", msg)
         self.assertIn("INV-B23", msg)
         self.assertEqual(self.finalize(comp_verdict("s0", "Badge"), frame="second")["recorded"]["from"], "t0")
@@ -1458,7 +1460,7 @@ class ReuseAcrossFrames(RepoCase):
 
     def test_a_reference_may_also_come_from_a_later_frame(self):
         self.finalize(comp_verdict("sm", "Chip"), frame="second")
-        hint = self.call("daiver_resolve_query", track=TRACK, nodeId="m", frame="main")
+        hint = self.call("forge_ui_resolve_query", track=TRACK, nodeId="m", frame="main")
         self.assertEqual((hint["reuse"]["from"], hint["reuse"]["fromFrame"]), ("sm", "second"))
 
     def test_the_earliest_frame_then_the_lowest_seq_is_the_reference(self):
@@ -1471,7 +1473,7 @@ class ReuseAcrossFrames(RepoCase):
             store["seq"] = seq
             store["verdicts"][nid] = hand_record(nid, key, decision, seq)
             RS.write_store(self.root, self.store_file(name), store)
-        hint = self.call("daiver_resolve_query", track=TRACK, nodeId="m3", frame="third")
+        hint = self.call("forge_ui_resolve_query", track=TRACK, nodeId="m3", frame="third")
         self.assertEqual((hint["reuse"]["from"], hint["reuse"]["fromFrame"], hint["reuse"]["verdict"]["decision"]),
                          ("m1", "main", "local"), "кадр раньше в манифесте важнее меньшего seq в позднем")
 
@@ -1483,7 +1485,7 @@ class ReuseAcrossFrames(RepoCase):
 
     def test_another_track_shares_nothing(self):
         build_repo(self.root, frame("Page", twins(1)), track="STOR-200")
-        out = T.call("daiver_resolve_candidates", self.root, {"track": "STOR-200"})
+        out = T.call("forge_ui_resolve_candidates", self.root, {"track": "STOR-200"})
         self.assertEqual(out["stats"]["resolved"], 0)
 
 
@@ -1492,10 +1494,10 @@ WORKER = """\
 import json, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from daiver import tools as T
+from forge_ui import tools as T
 root, ids = Path(sys.argv[2]), sys.argv[3:]
 for nid in ids:
-    T.call("daiver_resolve_finalize", root, {"track": "STOR-100", "verdict": {
+    T.call("forge_ui_resolve_finalize", root, {"track": "STOR-100", "verdict": {
         "nodeId": nid, "decision": "local", "confidence": "high", "rationale": "процесс " + nid}})
 """
 
@@ -1513,8 +1515,8 @@ class StoreFile(RepoCase):
                                ('{"schema": 1, "seq": 0, "verdicts": {}, "extra": 1}', "extra"),
                                ('{"schema": 1, "seq": 1, "verdicts": {"e": {"nodeId": "e"}}}', "verdicts[e]")):
             path.write_text(broken, encoding="utf-8")
-            for call in (lambda: self.refused(verdict("d")), lambda: self.refusal("daiver_resolve_candidates", track=TRACK),
-                         lambda: self.refusal("daiver_resolve_query", track=TRACK, nodeId="e")):
+            for call in (lambda: self.refused(verdict("d")), lambda: self.refusal("forge_ui_resolve_candidates", track=TRACK),
+                         lambda: self.refusal("forge_ui_resolve_query", track=TRACK, nodeId="e")):
                 msg = call()
                 self.assertIn("resolutions.json", msg)
                 self.assertIn(needle, msg, broken)
@@ -1540,7 +1542,7 @@ class StoreFile(RepoCase):
             bad = copy.deepcopy(good)
             mutate(bad["verdicts"]["e"])
             path.write_text(json.dumps(bad), encoding="utf-8")
-            self.assertIn("не проходит проверку", self.refusal("daiver_resolve_candidates", track=TRACK), label)
+            self.assertIn("не проходит проверку", self.refusal("forge_ui_resolve_candidates", track=TRACK), label)
 
     def test_no_temp_file_is_left_behind_and_the_directory_stays_clean(self):
         self.finalize(verdict("e"))
@@ -1557,7 +1559,7 @@ class StoreFile(RepoCase):
             raise OSError("диск полон")
         _os.replace = boom
         try:
-            msg = self.refusal("daiver_resolve_finalize", track=TRACK, verdict=verdict("d"))
+            msg = self.refusal("forge_ui_resolve_finalize", track=TRACK, verdict=verdict("d"))
         finally:
             _os.replace = real
         self.assertIn("запись", msg)
@@ -1571,7 +1573,7 @@ class StoreFile(RepoCase):
 
         def work(nid):
             try:
-                T.call("daiver_resolve_finalize", self.root, {"track": TRACK, "verdict": verdict(nid, "local", "high")})
+                T.call("forge_ui_resolve_finalize", self.root, {"track": TRACK, "verdict": verdict(nid, "local", "high")})
             except BaseException as e:      # noqa: BLE001
                 errors.append(e)
         threads = [threading.Thread(target=work, args=(i,)) for i in ids]
@@ -1608,7 +1610,7 @@ class StoreFile(RepoCase):
                          "ключи отсортированы, отступ 1, кириллица как есть")
 
 
-# ── daiver_resolve_candidates ─────────────────────────────────────────────────
+# ── forge_ui_resolve_candidates ─────────────────────────────────────────────────
 class CandidatesTool(RepoCase):
     def setUp(self):
         super().setUp()
@@ -1671,11 +1673,11 @@ class CandidatesTool(RepoCase):
         self.assertFalse((self.root / "ground").exists(), "читающий вызов не берёт замок и не оставляет следов")
 
     def test_arguments_and_frame(self):
-        self.assertIn("неизвестный аргумент «foo»", self.refusal("daiver_resolve_candidates", track=TRACK, foo=1))
-        self.assertIn("нет обязательного аргумента «track»", self.refusal("daiver_resolve_candidates"))
-        self.assertIn("имя трека", self.refusal("daiver_resolve_candidates", track="a b"))
-        self.assertIn("кадра «x» в треке нет", self.refusal("daiver_resolve_candidates", track=TRACK, frame="x"))
-        self.assertIn("daiver_pixso_pull", self.refusal("daiver_resolve_candidates", track="STOR-9"))
+        self.assertIn("неизвестный аргумент «foo»", self.refusal("forge_ui_resolve_candidates", track=TRACK, foo=1))
+        self.assertIn("нет обязательного аргумента «track»", self.refusal("forge_ui_resolve_candidates"))
+        self.assertIn("имя трека", self.refusal("forge_ui_resolve_candidates", track="a b"))
+        self.assertIn("кадра «x» в треке нет", self.refusal("forge_ui_resolve_candidates", track=TRACK, frame="x"))
+        self.assertIn("forge_ui_pixso_pull", self.refusal("forge_ui_resolve_candidates", track="STOR-9"))
 
     def test_the_answer_is_short_for_a_realistic_screen(self):
         self.repo(frame("Page", [frame(f"section_{s}", [inst(f"s{s}i{k}", f"Comp{k % 6}", {"v": str(k % 3)}) for k in range(40)])
@@ -1687,7 +1689,7 @@ class CandidatesTool(RepoCase):
 
 # ── поверхность инструментов (QG S11, INV-A7) ─────────────────────────────────
 class Surface(RepoCase):
-    NAMES = ("daiver_resolve_candidates", "daiver_resolve_query", "daiver_resolve_finalize")
+    NAMES = ("forge_ui_resolve_candidates", "forge_ui_resolve_query", "forge_ui_resolve_finalize")
 
     def test_the_resolver_contract_tools_exist_with_closed_schemas(self):
         for name in self.NAMES:
@@ -1696,13 +1698,13 @@ class Surface(RepoCase):
             self.assertIs(tool["schema"]["additionalProperties"], False, name)
             self.assertIn("track", tool["schema"]["required"], name)
             self.assertIn("frame", tool["schema"]["properties"], name)
-        self.assertEqual(set(T.TOOLS["daiver_resolve_query"]["schema"]["properties"]), {"track", "frame", "nodeId"})
-        self.assertEqual(T.TOOLS["daiver_resolve_query"]["schema"]["required"], ["track", "nodeId"])
-        self.assertEqual(set(T.TOOLS["daiver_resolve_finalize"]["schema"]["properties"]), {"track", "frame", "verdict"})
-        self.assertEqual(T.TOOLS["daiver_resolve_finalize"]["schema"]["required"], ["track", "verdict"])
+        self.assertEqual(set(T.TOOLS["forge_ui_resolve_query"]["schema"]["properties"]), {"track", "frame", "nodeId"})
+        self.assertEqual(T.TOOLS["forge_ui_resolve_query"]["schema"]["required"], ["track", "nodeId"])
+        self.assertEqual(set(T.TOOLS["forge_ui_resolve_finalize"]["schema"]["properties"]), {"track", "frame", "verdict"})
+        self.assertEqual(T.TOOLS["forge_ui_resolve_finalize"]["schema"]["required"], ["track", "verdict"])
 
     def test_the_verdict_schema_is_the_inv_a7_contract(self):
-        v = T.TOOLS["daiver_resolve_finalize"]["schema"]["properties"]["verdict"]
+        v = T.TOOLS["forge_ui_resolve_finalize"]["schema"]["properties"]["verdict"]
         self.assertEqual(set(v["properties"]), {"nodeId", "decision", "component", "props", "confidence", "rationale",
                                                 "mapRuleProposal"})
         self.assertEqual(v["required"], ["nodeId", "decision", "confidence", "rationale"])
@@ -1713,15 +1715,15 @@ class Surface(RepoCase):
         self.assertEqual(tuple(v["properties"]), RS.VERDICT_FIELDS, "одно место правды — резолв")
 
     def test_descriptions_state_the_limits_from_the_constants(self):
-        d = T.TOOLS["daiver_resolve_query"]["description"]
+        d = T.TOOLS["forge_ui_resolve_query"]["description"]
         for needle in (f"глубина {RS.MAX_DEPTH}", f"{RS.MAX_NODES} узлов", f"{RS.MAX_TEXT_LEN} знаков", "fingerprint", "truncated",
-                       "daiver_map_lookup", "Только читает"):
+                       "forge_ui_map_lookup", "Только читает"):
             self.assertIn(needle, d)
-        self.assertIn("400 знаков", T.TOOLS["daiver_resolve_finalize"]["description"])
-        self.assertIn("×N", T.TOOLS["daiver_resolve_candidates"]["description"])
+        self.assertIn("400 знаков", T.TOOLS["forge_ui_resolve_finalize"]["description"])
+        self.assertIn("×N", T.TOOLS["forge_ui_resolve_candidates"]["description"])
 
     def test_the_hook_test_inventory_lists_the_three_tools(self):
-        text = (HERE.parents[2] / "hooks" / "test_daiver_mcp.py").read_text(encoding="utf-8")
+        text = (HERE.parents[2] / "hooks" / "test_forge_ui_mcp.py").read_text(encoding="utf-8")
         for name in self.NAMES:
             self.assertIn(f'"{name}"', text)
 
@@ -1729,15 +1731,15 @@ class Surface(RepoCase):
         self.repo(screen())
         msgs = [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
                 {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                 "params": {"name": "daiver_resolve_candidates", "arguments": {"track": TRACK}}},
+                 "params": {"name": "forge_ui_resolve_candidates", "arguments": {"track": TRACK}}},
                 {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                 "params": {"name": "daiver_resolve_query", "arguments": {"track": TRACK, "nodeId": "a"}}},
+                 "params": {"name": "forge_ui_resolve_query", "arguments": {"track": TRACK, "nodeId": "a"}}},
                 {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
-                 "params": {"name": "daiver_resolve_finalize", "arguments": {"track": TRACK, "verdict": verdict("a")}}},
+                 "params": {"name": "forge_ui_resolve_finalize", "arguments": {"track": TRACK, "verdict": verdict("a")}}},
                 {"jsonrpc": "2.0", "id": 5, "method": "tools/call",
-                 "params": {"name": "daiver_resolve_finalize", "arguments": {"track": TRACK, "verdict": {"nodeId": "a"}}}},
+                 "params": {"name": "forge_ui_resolve_finalize", "arguments": {"track": TRACK, "verdict": {"nodeId": "a"}}}},
                 {"jsonrpc": "2.0", "id": 6, "method": "tools/call",
-                 "params": {"name": "daiver_resolve_query", "arguments": {"track": TRACK, "nodeId": "nope"}}}]
+                 "params": {"name": "forge_ui_resolve_query", "arguments": {"track": TRACK, "nodeId": "nope"}}}]
         data = "".join(json.dumps(m, ensure_ascii=False) + "\n" for m in msgs)
         r = subprocess.run([sys.executable, "-X", "utf8", str(MCP_SERVER), "--project-root", str(self.root)], input=data,
                            capture_output=True, text=True, encoding="utf-8", timeout=60)
@@ -1773,8 +1775,8 @@ class OnModalFixture(unittest.TestCase):
         cls.base = Path(cls.tmp.name) / "base"
         cls.base.mkdir()
         shutil.copyfile(str(FIXTURE), str(cls.base / "dsl.json"))
-        T.call("daiver_pixso_pull", cls.base, {"track": TRACK, "dslPath": "dsl.json", "frameUrl": URL})
-        T.call("daiver_normalize", cls.base, {"track": TRACK})
+        T.call("forge_ui_pixso_pull", cls.base, {"track": TRACK, "dslPath": "dsl.json", "frameUrl": URL})
+        T.call("forge_ui_normalize", cls.base, {"track": TRACK})
 
     @classmethod
     def tearDownClass(cls):
@@ -1788,7 +1790,7 @@ class OnModalFixture(unittest.TestCase):
         return root
 
     def test_candidates_of_the_real_screen(self):
-        out = T.call("daiver_resolve_candidates", self.base, {"track": TRACK})
+        out = T.call("forge_ui_resolve_candidates", self.base, {"track": TRACK})
         self.assertEqual(out["stats"], {"candidates": 4, "resolved": 0, "todo": 4, "groups": 3})
         self.assertEqual(out["candidates"], [
             '2:153702 frame "Modal"',
@@ -1796,7 +1798,7 @@ class OnModalFixture(unittest.TestCase):
             '2:153704 instance "Variant=Default" <Modal Action> {Variant=Default}'])
 
     def test_projection_of_the_real_screen_frame_and_of_its_instances(self):
-        q = lambda nid: T.call("daiver_resolve_query", self.base, {"track": TRACK, "nodeId": nid})   # noqa: E731
+        q = lambda nid: T.call("forge_ui_resolve_query", self.base, {"track": TRACK, "nodeId": nid})   # noqa: E731
         root = q("2:153702")
         self.assertEqual(root["candidate"], {"id": "2:153702", "kind": "frame", "name": "Modal", "figmaName": "Modal"})
         self.assertEqual(root["tree"], [
@@ -1816,30 +1818,30 @@ class OnModalFixture(unittest.TestCase):
                     '"box"', '"layout"', '"style"', '"font"', '"color"', "inherit"}
         self.assertGreater(len(secrets), 8)
         for nid in ("2:153702", "2:153703", "22:63141", "2:153704"):
-            text = dumps(T.call("daiver_resolve_query", self.base, {"track": TRACK, "nodeId": nid}))
+            text = dumps(T.call("forge_ui_resolve_query", self.base, {"track": TRACK, "nodeId": nid}))
             for secret in secrets:
                 self.assertNotIn(secret, text, f"{nid}: «{secret}» из настоящего канона просочилась в проекцию")
 
     def test_one_resolver_pass_per_distinct_component_and_the_whole_screen_gets_resolved(self):
         root = self.fresh()
-        write_map = lambda text: (root / ".daiver").mkdir(exist_ok=True) or (root / ".daiver" / "component-map.yaml").write_bytes(  # noqa: E731
+        write_map = lambda text: (root / ".forge-ui").mkdir(exist_ok=True) or (root / ".forge-ui" / "component-map.yaml").write_bytes(  # noqa: E731
             text.encode("utf-8"))
         init_repo(root, "stories")
         write_ds(root, ["ModalHeader", "ModalAction", "Modal"])
         write_map("rules:\n  - match: Modal Header\n    outcome: component\n    component: ModalHeader\n")
         call = lambda name, **a: T.call(name, root, a)       # noqa: E731
-        self.assertEqual(call("daiver_resolve_candidates", track=TRACK)["stats"]["todo"], 4)
-        out = call("daiver_resolve_finalize", track=TRACK,
+        self.assertEqual(call("forge_ui_resolve_candidates", track=TRACK)["stats"]["todo"], 4)
+        out = call("forge_ui_resolve_finalize", track=TRACK,
                    verdict=comp_verdict("2:153703", "ModalHeader", "high", rationale="правило карты: Modal Header"))
         self.assertEqual((out["recorded"]["source"], out["reused"], out["remaining"]), ("map", ["22:63141"], 2),
                          "вторая шапка с теми же вариантами получила вердикт сама (INV-B23)")
-        out = call("daiver_resolve_finalize", track=TRACK,
+        out = call("forge_ui_resolve_finalize", track=TRACK,
                    verdict=comp_verdict("2:153704", "ModalAction", "medium", rationale="имя совпало, две кнопки"))
         self.assertEqual((out["recorded"]["source"], out["remaining"]), ("resolver", 1))
-        out = call("daiver_resolve_finalize", track=TRACK,
+        out = call("forge_ui_resolve_finalize", track=TRACK,
                    verdict=verdict("2:153702", "local", "high", rationale="оболочка экрана: свои отступы и тень"))
         self.assertEqual(out["remaining"], 0)
-        self.assertEqual(call("daiver_resolve_candidates", track=TRACK)["candidates"], [])
+        self.assertEqual(call("forge_ui_resolve_candidates", track=TRACK)["candidates"], [])
         got = RS.verdicts(root, TRACK)
         self.assertEqual({k: v["decision"] for k, v in got.items()},
                          {"2:153702": "local", "2:153703": "component", "22:63141": "component", "2:153704": "component"})
@@ -1850,9 +1852,9 @@ class OnModalFixture(unittest.TestCase):
         init_repo(root, "stories")
         write_ds(root, ["Modal"])
         with self.assertRaises(T.ToolError) as cm:
-            T.call("daiver_resolve_finalize", root, {"track": TRACK, "verdict": comp_verdict("2:153704", "ActionBar", "high")})
+            T.call("forge_ui_resolve_finalize", root, {"track": TRACK, "verdict": comp_verdict("2:153704", "ActionBar", "high")})
         self.assertIn("«ActionBar» нет в библиотеке", str(cm.exception))
-        self.assertFalse((root / ".daiver" / "tracks" / TRACK / "resolutions.json").exists())
+        self.assertFalse((root / ".forge-ui" / "tracks" / TRACK / "resolutions.json").exists())
 
 
 # ── добавки по итогам мутационной проверки ────────────────────────────────────
@@ -1911,7 +1913,7 @@ class MutationGaps(RepoCase):
         key = self._three_frames()
         self._write("main", [("a1", key, "local", 9)])
         self._write("second", [("b1", key, "ignore", 1)])
-        hint = self.call("daiver_resolve_query", track=TRACK, nodeId="b2", frame="second")
+        hint = self.call("forge_ui_resolve_query", track=TRACK, nodeId="b2", frame="second")
         self.assertEqual((hint["reuse"]["from"], hint["reuse"]["fromFrame"], hint["reuse"]["verdict"]["decision"]),
                          ("a1", "main", "local"))
 
@@ -1919,21 +1921,21 @@ class MutationGaps(RepoCase):
         key = self._three_frames()
         self._write("main", [("a1", key, "local", 9)])
         self._write("second", [("b1", key, "ignore", 1)])
-        hint = self.call("daiver_resolve_query", track=TRACK, nodeId="a2", frame="main")
+        hint = self.call("forge_ui_resolve_query", track=TRACK, nodeId="a2", frame="main")
         self.assertEqual((hint["reuse"]["from"], "fromFrame" in hint["reuse"], hint["reuse"]["verdict"]["decision"]),
                          ("a1", False, "local"))
 
     def test_among_local_references_the_lowest_seq_wins(self):
         key = self._three_frames()
         self._write("main", [("a1", key, "local", 7), ("a2", key, "ignore", 3)])
-        hint = self.call("daiver_resolve_query", track=TRACK, nodeId="a3", frame="main")
+        hint = self.call("forge_ui_resolve_query", track=TRACK, nodeId="a3", frame="main")
         self.assertEqual((hint["reuse"]["from"], hint["reuse"]["verdict"]["decision"]), ("a2", "ignore"))
 
     def test_a_substitution_the_map_cannot_make_stops_the_resolve(self):
         self.write_map('rules:\n  - match: "/^Tech (.+)$/"\n    outcome: component\n    component: "Tech$1"\n')
         self.repo(frame("Page", [inst("t", "Tech Foo Bar"), inst("ok", "Tech Foo")]))
-        for name, args in (("daiver_resolve_query", {"nodeId": "t"}), ("daiver_resolve_candidates", {}),
-                           ("daiver_resolve_finalize", {"verdict": verdict("ok")})):
+        for name, args in (("forge_ui_resolve_query", {"nodeId": "t"}), ("forge_ui_resolve_candidates", {}),
+                           ("forge_ui_resolve_finalize", {"verdict": verdict("ok")})):
             self.assertIn("после подстановки", self.refusal(name, track=TRACK, **args), name)
 
     def test_a_name_without_letters_cannot_be_looked_up_but_can_be_resolved(self):

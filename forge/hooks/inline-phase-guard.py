@@ -22,8 +22,8 @@ enforcement.
   → BLOCK (exit 2 + stderr).
 
 Продуктивные MCP-инструменты шага (поле реестра веток `phase_tools`, задача 3.4): вызов такого инструмента главным агентом на
-этом шаге — тоже inline-работа фазы (`daiver_pixso_pull`, `daiver_plan_write`, `daiver_build_state_set` …). Читающие инструменты и
-те, что вызывает сам оркестратор после ответа человека (`daiver_map_append`), в реестр не входят.
+этом шаге — тоже inline-работа фазы (`forge_ui_pixso_pull`, `forge_ui_plan_write`, `forge_ui_build_state_set` …). Читающие инструменты и
+те, что вызывает сам оркестратор после ответа человека (`forge_ui_map_append`), в реестр не входят.
 
 Escape-hatch (деградация, когда agent() реально недоступен): overrides/subagent-origin.json
 активной фичи — снимает блок с предупреждением (как у судей).

@@ -47,7 +47,7 @@ forge/
 ├── spec-graph/             # команда /forge-graph для репо спеки или forge --with-graph
 ├── bin/forge-config        # браузерный конфигуратор
 ├── profiles/               # профили back, ui, graph
-├── docs/                   # user-guide, troubleshooting, pipeline-*, v2/; daiver/ — спека daiver + образец Pixso
+├── docs/                   # user-guide, troubleshooting, pipeline-*, v2/; forge-ui/ — спека forge-ui + образец Pixso
 ├── tasks/                  # открытые задачи/наблюдения (см. tasks/*.md)
 ├── install.sh              # поставить forge | forge-ui | spec-graph в <project>/.gigacode/extensions/<kind>/ + ссылка
 │                           #   + блок ground/* и .gigacode/ в .gitignore; снимает старую раскладку

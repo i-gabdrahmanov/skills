@@ -391,7 +391,7 @@ class MockupExemption(MockupWorld):
 
     def test_output_dir_is_compared_without_case(self):
         """Файловые системы macOS и Windows регистр не различают: outputDir в конфиге с заглавной — тот же каталог."""
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         text = cfg.read_text(encoding="utf-8")
         self.assertIn("src/modules", text)
         cfg.write_text(text.replace("src/modules", "src/Modules"), encoding="utf-8")
@@ -400,7 +400,7 @@ class MockupExemption(MockupWorld):
 
     def test_output_dir_dot_is_the_whole_repo_and_gets_no_exception(self):
         """outputDir «.» — весь репо: «файл модуля» там не определить, исключения нет (в том числе для mocks.ts в корне)."""
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         text = cfg.read_text(encoding="utf-8")
         self.assertIn('outputDir: "src/modules"', text)
         cfg.write_text(text.replace('outputDir: "src/modules"', 'outputDir: "."'), encoding="utf-8")
@@ -409,8 +409,8 @@ class MockupExemption(MockupWorld):
                 self.denied(self.write(rel, f"export const e = '{EMAIL}';\n"))
 
     def test_a_config_that_does_not_pass_its_own_check_gives_no_exception(self):
-        """Конфиг без buildCommand — проект не инициализирован (daiver_status: initialized false): outputDir в нём — дефолт движка."""
-        cfg = self.root / ".daiver" / "config.yaml"
+        """Конфиг без buildCommand — проект не инициализирован (forge_ui_status: initialized false): outputDir в нём — дефолт движка."""
+        cfg = self.root / ".forge-ui" / "config.yaml"
         text = cfg.read_text(encoding="utf-8")
         self.assertIn("buildCommand", text)
         cfg.write_text("\n".join(l for l in text.splitlines() if "buildCommand" not in l) + "\n", encoding="utf-8")
@@ -448,7 +448,7 @@ class MockupExemptionIsNarrow(MockupWorld):
         self.denied(self.write(MOCKS, self.CONTENT))
 
     def test_no_config(self):
-        (self.root / ".daiver" / "config.yaml").unlink()
+        (self.root / ".forge-ui" / "config.yaml").unlink()
         r = self.write(MOCKS, self.CONTENT)
         self.denied(r)
         self.assertNotIn("макета", r.stderr)
@@ -467,7 +467,7 @@ class MockupExemptionIsNarrow(MockupWorld):
         self.allowed(self.write(MOCKS, self.CONTENT, hook_path=fake / "hooks" / "pii-boundary.py"))
 
     def test_no_track(self):
-        shutil.rmtree(self.root / ".daiver" / "tracks")
+        shutil.rmtree(self.root / ".forge-ui" / "tracks")
         r = self.write(MOCKS, self.CONTENT)
         self.denied(r, "тексты макета не получены")
 
@@ -487,7 +487,7 @@ class MockupExemptionIsNarrow(MockupWorld):
 
     def test_writes_without_pii_are_not_touched(self):
         """Исключение живёт только на отказе: чистая запись проходит как раньше, и канон не читается."""
-        shutil.rmtree(self.root / ".daiver" / "tracks")
+        shutil.rmtree(self.root / ".forge-ui" / "tracks")
         self.allowed(self.write(MOCKS, "export const title = 'Контакты';\n"))
         self.allowed(self.write("src/modules/Modal/Modal.tsx", "export const A = () => null;\n"))
 
@@ -571,7 +571,7 @@ class MockupExemptionFailsClosed(MockupWorld):
         from unittest import mock
         m = self.hook_module()
         sys.path.insert(0, str(SCRIPTS))
-        from daiver import texts as TX
+        from forge_ui import texts as TX
         with mock.patch.object(TX, "mockup_texts", side_effect=KeyError("x")):
             code, _ = self.run_main(m, self.CONTENT)
         self.assertEqual(code, 2)

@@ -50,6 +50,52 @@ class ExtractFinalJson(unittest.TestCase):
     def setUp(self):
         self.m = _mod()
 
+    def test_braces_quotes_and_arrays_inside_result_do_not_hide_contract(self):
+        import json
+        result = {'step_id': 'ui-design', 'status': 'completed',
+                  'warnings': ['закрывающая } скобка', 'кавычка " и { пример'], 'details': {'a': 1}}
+        self.assertEqual(self.m._extract_json('Итог:\n' + json.dumps(result)), result)
+        self.assertIsNone(self.m._extract_json('[{"step_id":"nested"}]'))
+
+    def test_jsonl_transcript_reads_assistant_text_not_tool_payload(self):
+        import json
+        import tempfile
+        result = {'step_id': 'ui-build', 'status': 'completed'}
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'transcript.jsonl'
+            lines = [
+                {'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': json.dumps(result)}]}},
+                {'type': 'user', 'message': {'role': 'user', 'content': [{'type': 'text', 'text': '{"step_id":"wrong"}'}]}}
+            ]
+            path.write_text('\n'.join(json.dumps(v) for v in lines), encoding='utf-8')
+            self.assertEqual(self.m._extract_json(self.m._read_transcript_tail(str(path))), result)
+            lines.append({'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+                {'type': 'text', 'text': 'Нужны дополнительные данные; шаг не завершён.'}]}})
+            path.write_text('\n'.join(json.dumps(v) for v in lines), encoding='utf-8')
+            self.assertIsNone(self.m._extract_json(self.m._read_transcript_tail(str(path))))
+
+    def test_non_contract_last_message_uses_transcript_without_inventing_origin(self):
+        import io
+        import json
+        from unittest import mock
+        data = {'last_assistant_message': '{"usage": 100}', 'agent_transcript_path': 'unused'}
+        result = {'step_id': 'ui-design', 'status': 'completed'}
+        with mock.patch('sys.stdin', io.StringIO(json.dumps(data))), mock.patch('sys.stderr'), \
+                mock.patch.object(self.m, '_project_root', return_value=Path('.')), \
+                mock.patch.object(self.m, '_read_transcript_tail', return_value=json.dumps(result)), \
+                mock.patch.object(self.m, '_owner_run', return_value=('forgeui', 'TEST-1')), \
+                mock.patch.object(self.m, '_write_origin_marker') as origin, \
+                mock.patch.object(self.m, '_direct_update') as update:
+            self.assertEqual(self.m.main(), 0)
+            origin.assert_called_once()
+            update.assert_called_once()
+        with mock.patch('sys.stdin', io.StringIO(json.dumps(data))), mock.patch('sys.stderr'), \
+                mock.patch.object(self.m, '_project_root', return_value=Path('.')), \
+                mock.patch.object(self.m, '_read_transcript_tail', return_value=''), \
+                mock.patch.object(self.m, '_write_origin_marker') as origin:
+            self.assertEqual(self.m.main(), 0)
+            origin.assert_not_called()
+
     def test_contract_wins_over_longer_gate_output(self):
         gate = ('{"status":"ok","passed":true,"cmd":"./gradlew build",'
                 '"modules":["a","b"],"duration_ms":123456,"note":"' + "x" * 200 + '"}')

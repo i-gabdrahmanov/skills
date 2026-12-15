@@ -37,7 +37,7 @@ from typing import Optional
 #   phase_work      — шаг → (regex пути, описание): productive-артефакт фазы (inline-phase-guard)
 #   phase_tools     — шаг → имена/шаблоны (fnmatch) продуктивных MCP-инструментов шага: ГЛАВНЫЙ агент их не вызывает,
 #                     фазу исполняет субагент (inline-phase-guard; у веток без MCP-движка — пусто). Читающие
-#                     инструменты и те, что вызывает сам оркестратор после решения человека (daiver_init, daiver_map_append),
+#                     инструменты и те, что вызывает сам оркестратор после решения человека (forge_ui_init, forge_ui_map_append),
 #                     сюда не входят — иначе оркестратор заблокировал бы собственную работу
 #   docs_target     — CLI-таргет skill_paths.py, печатающий docs-каталог задачи
 #   doc_approval    — шаг → имя документа: закрыть шаг можно только при маркере
@@ -103,8 +103,8 @@ BRANCHES = {
         "doc_approval": {},
     },
     # UI-ветка (forgeui = forge-ui во фронт-репо): макет → UI-код на библиотеке проекта →
-    # verify-цикл против макета. Детерминированное ядро — движок по спеке daiver
-    # (skills/forgeui/scripts/daiver/, MCP forge-ui). Четыре шага = четыре решения человека:
+    # verify-цикл против макета. Детерминированное ядро — движок по спеке forge_ui
+    # (skills/forgeui/scripts/forge_ui/, MCP forge-ui). Четыре шага = четыре решения человека:
     # утвердить ui-spec.md, подписать план секций, решать по итерациям проверки.
     # См. tasks/019-forge-ui.md.
     "forgeui": {
@@ -119,7 +119,7 @@ BRANCHES = {
         "design_step": "ui-design",
         "final_step": "ui-verify",
         # ui-spec пишет только документ (роль spec: src/ закрыт); ui-design — канон, план и
-        # отчёт резолва в .daiver/ (design: сборки нет); ui-build пишет код; ui-verify гоняет
+        # отчёт резолва в .forge-ui/ (design: сборки нет); ui-build пишет код; ui-verify гоняет
         # проверки, правка кода — переоткрытием ui-build (verify_to_impl).
         "roles": {"ui-spec": "spec", "ui-design": "design", "ui-build": "dev",
                   "ui-verify": "test"},
@@ -127,8 +127,8 @@ BRANCHES = {
         "artifacts": {"ui-spec": ("ui-spec.md",)},
         "phase_work": {
             "ui-spec": (r"(^|/)ui-spec\.md$", "запись фронт-спеки (ui-spec.md)"),
-            "ui-design": (r"(^|/)\.daiver/tracks/[^/]+/(.+/)?(plan\.(json|md)|resolution-report\.md|ui-plan\.md)$",
-                          "запись плана секций / отчёта резолва (.daiver/tracks/…)"),
+            "ui-design": (r"(^|/)\.forge-ui/tracks/[^/]+/(.+/)?(plan\.(json|md)|resolution-report\.md|ui-plan\.md)$",
+                          "запись плана секций / отчёта резолва (.forge-ui/tracks/…)"),
             "ui-build": (r"\.(tsx|jsx|vue|svelte|ts|js|css|less|scss)$",
                          "запись фронтового кода модуля"),
             "ui-verify": (r"\.(tsx|jsx|vue|svelte|ts|js|css|less|scss)$",
@@ -138,16 +138,16 @@ BRANCHES = {
         # кадра и канон, резолв (кандидаты, вердикты, отчёт), план и контракт готовности (пишет ui-plan.md/lock, снимает
         # устаревшее согласие); ui-build: состояние сборки (создаёт и двигает) и svg-арты (с moduleDir копирует в модуль);
         # ui-verify: снимок страницы и инструменты итерации (инструментов пока нет — шаблоны ждут задач 4.x).
-        # НЕ входят: daiver_status/outline/section/source_nodes/color_tokens/ds_*/map_lookup/spec/resolve-чтение — читают;
-        # daiver_init и daiver_map_append вызывает ОРКЕСТРАТОР после ответа пользователя (согласие ui-map-<KEY>);
-        # daiver_track_manifest и daiver_svg_assets на ui-design — вне списка задачи 3.4.
+        # НЕ входят: forge_ui_status/outline/section/source_nodes/color_tokens/ds_*/map_lookup/spec/resolve-чтение — читают;
+        # forge_ui_init и forge_ui_map_append вызывает ОРКЕСТРАТОР после ответа пользователя (согласие ui-map-<KEY>);
+        # forge_ui_track_manifest и forge_ui_svg_assets на ui-design — вне списка задачи 3.4.
         "phase_tools": {
-            "ui-design": ("daiver_pixso_pull", "daiver_normalize", "daiver_resolve_*", "daiver_plan_write",
-                          "daiver_plan_contract"),
-            "ui-build": ("daiver_build_state", "daiver_build_state_set", "daiver_svg_assets"),
-            "ui-verify": ("daiver_screenshot", "daiver_code_compare", "daiver_verify_compare", "daiver_verify_state",
-                          "daiver_verify_state_record", "daiver_render_reference", "daiver_visual_diff", "daiver_visual_review", "daiver_verify_report",
-                          "daiver_e2e_plan", "daiver_e2e_run"),
+            "ui-design": ("forge_ui_pixso_pull", "forge_ui_normalize", "forge_ui_resolve_*", "forge_ui_plan_write",
+                          "forge_ui_plan_contract"),
+            "ui-build": ("forge_ui_build_state", "forge_ui_build_state_set", "forge_ui_svg_assets"),
+            "ui-verify": ("forge_ui_screenshot", "forge_ui_code_compare", "forge_ui_verify_compare", "forge_ui_verify_state",
+                          "forge_ui_verify_state_record", "forge_ui_render_reference", "forge_ui_visual_diff", "forge_ui_visual_review", "forge_ui_verify_report",
+                          "forge_ui_e2e_plan", "forge_ui_e2e_run"),
         },
         "docs_target": "feature-docs",
         "doc_approval": {"ui-spec": "ui-spec"},
@@ -297,7 +297,7 @@ def phase_tools() -> dict:
 
 
 def tool_basename(tool_name) -> str:
-    """Имя инструмента без префикса MCP-сервера: `mcp__forge-ui__daiver_plan_write` → `daiver_plan_write`.
+    """Имя инструмента без префикса MCP-сервера: `mcp__forge-ui__forge_ui_plan_write` → `forge_ui_plan_write`.
     Имя без префикса возвращается как есть; не строка — пустая строка."""
     return tool_name.rsplit("__", 1)[-1] if isinstance(tool_name, str) else ""
 

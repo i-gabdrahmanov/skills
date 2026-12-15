@@ -86,8 +86,8 @@ def main() -> int:
     for t in tests:
         # .sh гоняем bash'ем, а не sys.executable: он же и предмет теста (process
         # substitution, массивы) — sh/dash их не потянет.
-        argv = ["bash", str(t)] if t.suffix == ".sh" else [sys.executable, str(t)]
-        r = subprocess.run(argv, capture_output=True, text=True)
+        argv = ["bash", str(t)] if t.suffix == ".sh" else [sys.executable, "-X", "utf8", str(t)]
+        r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace")
         rel = t.relative_to(REPO)
         if r.returncode == 0:
             passed.append(rel)

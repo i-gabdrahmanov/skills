@@ -1,0 +1,94 @@
+# component-map.yaml — maps "component on the mockup → library component".
+# This is the team's accumulated knowledge: for each confirmed heuristic resolution
+# the agent offers to add a rule here (forge-ui_map_append).
+# Rule formats — see docs/mapping-guide.md.
+
+library:
+  name: "@sber-space-ui/react"
+  # The storybook MCP server is set in forge-ui.config.yaml (library.storybookMcp), not here.
+  # Default component import.
+  #   named: true  → import { Badge } from "@scope/ui"   (named export)
+  #   named: false → import Badge from "@scope/ui/Badge" (default export)
+  #   path with {name} → subpath import: "@scope/ui/{name}" → "@scope/ui/Badge"
+  import:
+    path: "@sber-space-ui/react"
+    named: true
+
+rules:
+  - match:
+      figmaName: Modal Header
+    component: ModalHeader
+    import:
+      path: "@sber-space-ui/react"
+      named: true
+    note: "Экран new-modal-test: заголовок модалки; текстовые слоты text-1/text-2 → props title/subtitle. Вариант Steps=OFF — шапка без степпера."
+  - match:
+      figmaName: Divider
+    component: Divider
+    import:
+      path: "@sber-space-ui/react"
+      named: true
+    note: "Горизонтальный разделитель (1px); direction: 'horizontal' указывать явно (required)."
+  - match:
+      figmaName: Switches
+    component: Switch
+    import:
+      path: "@sber-space-ui/react"
+      named: true
+    note: "Проверено на экране new-modal-test: Size=Md→size:'md', Active=OFF→checked:false, Position=Left→direction:'switch-left'; подпись — children."
+  - match:
+      figmaName: _SteperSmall
+    resolution: local
+    note: Компактный горизонтальный степпер отсутствует в @sber-space-ui (Step — раскрывающийся шаг-аккордеон, indicators — счётчик); собирать локально.
+  - match:
+      figmaName: Row item
+    resolution: local
+    note: Ячейка строки атрибутов модалки (Checkbox + Copy text + StatusSticker) — библиотечного виджета нет; собирать локально, вложенные Checkbox/TextPair резолвить отдельно.
+  - match:
+      figmaName: StatusSticker
+    resolution: local
+    note: "Текстовый статус-стикер (Type=Info/Success, Size=Lg) не имеет библиотечного аналога: Status — только иконка, indicators — Counter без lg/info; собирать как локальный pill (фон по Type, текст из text-1)."
+  # 1. Exact match (+ variants → props mapping):
+  # - match: { figmaName: "Badge" }
+  #   component: Badge
+  #   props: { size: { from: variants.Small, map: { "On": "s", "Off": "m" } } }
+  #
+  # 1b. Component from a different package / with a different export name:
+  # - match: { figmaName: "DatePicker" }
+  #   component: DatePicker
+  #   import: { path: "@scope/ui-lab", named: true, exportName: "DateRangePicker" }
+  #
+  # 2. Name pattern:
+  # - match: { figmaNamePattern: "^header_bf_\\d+$" }
+  #   component: PageHeader
+  #
+  # 3. Many-to-one (two figma components → one library component):
+  # - match: { figmaName: ["StatusChip", "LabelChip"] }
+  #   component: Chip
+  #   note: "distinguished by the kind prop in the library"
+  #
+  # 4. Not in the library → built locally in the module:
+  # - match: { figmaNamePattern: "^promo_banner" }
+  #   resolution: local
+  #
+  # 5. Ignore designers' utility nodes:
+  # - match: { figmaNamePattern: "^(_|tmp_|spec_)" }
+  #   resolution: ignore
+
+icons:
+  # Каждый значок — отдельный именованный компонент из субпути категории, обёртки <Icon/> нет:
+  #   import { Cancel, Magnifier } from '@sber-space-ui/icons/24/Stroke/UserInterface'
+  #   import { SmallDown } from '@sber-space-ui/icons/24/Stroke/Chevron'
+  #   import { Approve } from '@sber-space-ui/icons/16/Stroke'
+  # Базовый путь — префикс; субпуть категории (24/Stroke/UserInterface, 24/Stroke/Arrows,
+  # 16/Stroke, 16/Solid, ...) подбирается под конкретную иконку — подтверждать по реальным
+  # импортам проекта или через space-mcp. Единого корневого экспорта у пакета нет.
+  import:
+    path: "@sber-space-ui/icons"
+    named: true
+  nameMap: {} # "ic24-info": "InfoOutline"
+  # What to do with an icon that can't be confidently mapped to a library icon:
+  #   ask (default) — ask the user which library icon to use;
+  #   keep-name     — use the mockup name as is (only when names match the library).
+  # forge-ui NEVER hand-authors an inline <svg> for an icon — when unsure, it asks.
+  fallback: ask # ask | keep-name

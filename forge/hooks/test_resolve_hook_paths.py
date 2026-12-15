@@ -458,7 +458,7 @@ class TestMcpServers(unittest.TestCase):
             s = json.loads((proj / ".gigacode" / "settings.json").read_text(encoding="utf-8"))
             self.assertEqual(sorted(s["mcpServers"]), ["forge-ui", "jira"])
             root = str(proj.resolve()).replace("\\", "/")
-            self.assertEqual(s["mcpServers"]["forge-ui"]["args"][2], f"{root}/.gigacode/hooks/daiver_mcp.py")
+            self.assertEqual(s["mcpServers"]["forge-ui"]["args"][2], f"{root}/.gigacode/hooks/forge_ui_mcp.py")
 
     def test_profile_switch_drops_other_profiles_server(self):
         """Репо переставили back → ui: мёртвый forge-master не остаётся висеть, и обратно."""

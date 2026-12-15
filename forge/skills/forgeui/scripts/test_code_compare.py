@@ -16,10 +16,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from daiver import canon as C  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver.verify import code_compare as CC  # noqa: E402
-from daiver.verify import jsx_tree as JT  # noqa: E402
+from forge_ui import canon as C  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui.verify import code_compare as CC  # noqa: E402
+from forge_ui.verify import jsx_tree as JT  # noqa: E402
 from test_match import D, T as TXT, box, inst, screen  # noqa: E402
 
 
@@ -340,11 +340,11 @@ class World(unittest.TestCase):
                         name=TB.autoname("Page"), layout={"direction": "column", "gap": 8})
         TB.make_world(self.root, node)
         TB.walk(self.root)                                   # p1 и p2 собраны (outputs), p3 начата
-        h = T.call("daiver_section", self.root, {"track": TB.TRACK, "sectionId": "p3", "weightBudget": TB.BUDGET})["section"]["hash"]
+        h = T.call("forge_ui_section", self.root, {"track": TB.TRACK, "sectionId": "p3", "weightBudget": TB.BUDGET})["section"]["hash"]
         (self.root / "src" / "modules").mkdir(parents=True, exist_ok=True)
         (self.root / "src" / "modules" / "p3.tsx").write_text("export {};\n", encoding="utf-8")
-        T.call("daiver_build_state_set", self.root, {"track": TB.TRACK, "sectionId": "p3", "status": "done", "outputs": ["src/modules/p3.tsx"], "hash": h})
-        self.out = self.root / ".daiver" / "tracks" / TB.TRACK / "verify" / "iter-1"
+        T.call("forge_ui_build_state_set", self.root, {"track": TB.TRACK, "sectionId": "p3", "status": "done", "outputs": ["src/modules/p3.tsx"], "hash": h})
+        self.out = self.root / ".forge-ui" / "tracks" / TB.TRACK / "verify" / "iter-1"
         (self.root / "src" / "modules" / "p3.tsx").write_text(self.FOOTER, encoding="utf-8")
 
     def tearDown(self):
@@ -358,7 +358,7 @@ class World(unittest.TestCase):
         p.write_text(text, encoding="utf-8")
 
     def call(self, **kw):
-        return T.call("daiver_code_compare", self.root, dict({"track": self.TB.TRACK, "iterationDir": self.out.relative_to(self.root).as_posix()}, **kw))
+        return T.call("forge_ui_code_compare", self.root, dict({"track": self.TB.TRACK, "iterationDir": self.out.relative_to(self.root).as_posix()}, **kw))
 
     def test_full_run_writes_four_artifacts(self):
         self.write("src/modules/p1.tsx", "export default function P1() { return <h2>Заголовок</h2>; }\n")
@@ -371,7 +371,7 @@ class World(unittest.TestCase):
         self.assertEqual(sorted(summary["sections"]), ["p1", "p2", "p3"])
         self.assertTrue(summary["treeRecognized"])
         model = json.loads((self.out / "code-model.json").read_text(encoding="utf-8"))
-        self.assertEqual(model["daiver"]["sourceFormat"], "code")
+        self.assertEqual(model["forge_ui"]["sourceFormat"], "code")
         self.assertEqual(model["root"]["id"], "code:root")
 
     def test_changed_text_fails_with_file_line(self):
@@ -421,7 +421,7 @@ class World(unittest.TestCase):
     def test_config_against_files_files_win_with_a_warning(self):
         self.write("src/modules/p1.tsx", "export default function P1() { return <h2>Заголовок</h2>; }\n")
         self.write("src/modules/p2.tsx", "export default function P2() { return <p>Описание</p>; }\n")
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         text = cfg.read_text(encoding="utf-8")
         self.assertIn('framework: "react"', text)
         cfg.write_text(text.replace('framework: "react"', 'framework: "vue"'), encoding="utf-8")
@@ -431,13 +431,13 @@ class World(unittest.TestCase):
 
     def test_iteration_dir_outside_verify_is_refused(self):
         with self.assertRaises(T.ToolError):
-            T.call("daiver_code_compare", self.root, {"track": self.TB.TRACK, "iterationDir": "src/modules"})
+            T.call("forge_ui_code_compare", self.root, {"track": self.TB.TRACK, "iterationDir": "src/modules"})
 
     def test_tool_arguments_are_checked(self):
         with self.assertRaises(T.ToolError):
-            T.call("daiver_code_compare", self.root, {"track": self.TB.TRACK})
+            T.call("forge_ui_code_compare", self.root, {"track": self.TB.TRACK})
         with self.assertRaises(T.ToolError):
-            T.call("daiver_code_compare", self.root, {"track": "../x", "iterationDir": "a"})
+            T.call("forge_ui_code_compare", self.root, {"track": "../x", "iterationDir": "a"})
 
     def test_mocks_next_to_the_outputs_are_included(self):
         self.write("src/modules/mocks.ts", 'export const MOCKS = { head: "Заголовок" };\n')

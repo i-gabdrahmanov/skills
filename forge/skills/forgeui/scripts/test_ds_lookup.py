@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_ds_lookup.py — daiver_ds_inventory / daiver_ds_lookup / daiver_ds_details (задача 2.3; QG U9; INV A1, A2, A4, A5).
+"""test_ds_lookup.py — forge_ui_ds_inventory / forge_ui_ds_lookup / forge_ui_ds_details (задача 2.3; QG U9; INV A1, A2, A4, A5).
 
 Пинит: имя — ключ карты компонентов (`component_map.name_key`), слова имени (разделители, camelCase, буква/цифра);
 уровни связи имени (exact > word > part > shared) и разрыв между ними, больший любых кредитов — точное имя всегда
@@ -12,10 +12,10 @@ details — до 10 компонентов, имена без учёта рег�
 `blocked: library-source-unreachable` у всех трёх инструментов, storybook-mcp — отдельный отказ; поверхность
 инструментов (реестр, схемы, ручная проверка аргументов, JSON-RPC).
 
-Данные: настоящая синтетическая фикстура `fixtures/fake-ds/` (собирается 2.2-й сборкой `daiver_ds_requirements` в
+Данные: настоящая синтетическая фикстура `fixtures/fake-ds/` (собирается 2.2-й сборкой `forge_ui_ds_requirements` в
 каталоге теста) и маленькие построители документов внутри файла. Что НЕ проверено данными: боевой ДС у нас нет —
 формулы баллов и пороги (MIN_PART, веса кредитов, бюджеты ответов) выведены из текста спеки §10.3 и названы в
-докстринге `daiver/ds_lookup.py`; как слабая модель читает `why` и отказы — проба боевого прогона (X.4).
+докстринге `forge_ui/ds_lookup.py`; как слабая модель читает `why` и отказы — проба боевого прогона (X.4).
 """
 from __future__ import annotations
 
@@ -34,15 +34,15 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[2] / "hooks"))
 
-from daiver import component_map as CM  # noqa: E402
-from daiver import config as CFG  # noqa: E402
-from daiver import ds_lookup as DL  # noqa: E402
-from daiver import ds_requirements as DR  # noqa: E402
-from daiver import init as I  # noqa: E402
-from daiver import tools as T  # noqa: E402
+from forge_ui import component_map as CM  # noqa: E402
+from forge_ui import config as CFG  # noqa: E402
+from forge_ui import ds_lookup as DL  # noqa: E402
+from forge_ui import ds_requirements as DR  # noqa: E402
+from forge_ui import init as I  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
 
 FIXTURE = HERE.parent / "fixtures" / "fake-ds"
-MCP_SERVER = HERE.parents[2] / "hooks" / "daiver_mcp.py"
+MCP_SERVER = HERE.parents[2] / "hooks" / "forge_ui_mcp.py"
 SHA = "a" * 64
 
 
@@ -95,11 +95,11 @@ def dep(target: str, name: str, message: str = "", replacement: Optional[str] = 
 def docs_of(comps: Dict[str, Any], dets: Optional[Dict[str, Any]] = None, source: str = "stories",
             scan_paths=("lib/src", "lib/types"), sha: str = SHA) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     env = lambda d: {"version": "0.1.0", "role": "ds-requirements", "doc": d, "schema": 1}      # noqa: E731
-    contract = {"daiver": env("contract"),
+    contract = {"forge_ui": env("contract"),
                 "source": {"librarySource": source, "scanPaths": list(scan_paths), "scanner": "py/1", "sha256": sha,
                            "files": 1, "skipped": []},
                 "components": comps}
-    details = {"daiver": env("details"), "source": {"sha256": sha}, "components": dets or {}}
+    details = {"forge_ui": env("details"), "source": {"sha256": sha}, "components": dets or {}}
     return contract, details
 
 
@@ -419,7 +419,7 @@ class FixtureLookup(FixtureBase):
             r = self.lookup(q)
             self.assertEqual((r["candidates"], r["total"]), ([], 0), q)
             self.assertIn("local", r["note"])
-            self.assertIn("daiver_ds_inventory", r["note"])
+            self.assertIn("forge_ui_ds_inventory", r["note"])
         json.dumps(r, ensure_ascii=False)
 
     def test_import_statement_is_the_contract_one_verbatim(self):
@@ -768,7 +768,7 @@ class FixtureDetails(FixtureBase):
         msg = str(cm.exception)
         self.assertIn("«Buton» нет в контракте (по имени ничего похожего)", msg)
         self.assertIn("«Primary Button» нет в контракте (похожие по имени: Button)", msg)
-        self.assertIn("daiver_ds_inventory", msg)
+        self.assertIn("forge_ui_ds_inventory", msg)
         self.assertIn("придумывать нельзя", msg)
 
     def test_at_most_ten_components_a_call(self):
@@ -1052,7 +1052,7 @@ class Unreachable(Base):
             msg = str(cm.exception)
             self.assertTrue(msg.startswith("blocked: library-source-unreachable — "), msg)
             self.assertIn(expect, msg, label)
-            self.assertIn("daiver_ds_requirements", msg, "назван инструмент, который строит требования")
+            self.assertIn("forge_ui_ds_requirements", msg, "назван инструмент, который строит требования")
             self.assertEqual(cm.exception.reason, "library-source-unreachable")
             self.assertIsInstance(cm.exception, DL.DsLookupError)
             out.append(msg)
@@ -1064,14 +1064,14 @@ class Unreachable(Base):
 
     def test_no_documents_at_all(self):
         msg = self.blocked("требований ДС нет")[0]
-        self.assertIn(".daiver/design-system-requirements.json", msg)
+        self.assertIn(".forge-ui/design-system-requirements.json", msg)
         self.assertIn("design-system-requirements.details.json", msg)
         self.assertIn("не начинать", msg)
 
     def test_only_one_of_the_two_documents(self):
         self.put({"Button": cent("Button")})
         (self.root / DR.DETAILS_REL).unlink()
-        self.assertIn("нет .daiver/design-system-requirements.details.json", self.blocked("требований ДС нет")[0])
+        self.assertIn("нет .forge-ui/design-system-requirements.details.json", self.blocked("требований ДС нет")[0])
 
     def test_not_json(self):
         self.put({"Button": cent("Button")})
@@ -1119,7 +1119,7 @@ class Unreachable(Base):
                 with self.assertRaises(DL.DsLookupError) as cm:
                     call(Path(t.name))
                 self.assertNotIsInstance(cm.exception, DL.LibraryUnreachable)
-                self.assertIn("daiver_init", str(cm.exception))
+                self.assertIn("forge_ui_init", str(cm.exception))
         finally:
             t.cleanup()
 
@@ -1140,7 +1140,7 @@ class Unreachable(Base):
             t.cleanup()
 
     def test_stale_by_library_files_is_not_this_tools_job(self):
-        # Хеш-устаревание требует чтения библиотеки: его говорит daiver_ds_requirements(check:true). Эти три
+        # Хеш-устаревание требует чтения библиотеки: его говорит forge_ui_ds_requirements(check:true). Эти три
         # инструмента библиотеку не читают и по-прежнему отвечают из документа — разделение труда закреплено.
         shutil.copytree(FIXTURE, self.root / "lib")
         DR.build(self.root)
@@ -1216,7 +1216,7 @@ class ToolSurface(Base):
                  {"Button": dent(description="Buttons trigger actions.")})
 
     def test_registry_and_schemas(self):
-        inv, lk, dt = (T.TOOLS[n] for n in ("daiver_ds_inventory", "daiver_ds_lookup", "daiver_ds_details"))
+        inv, lk, dt = (T.TOOLS[n] for n in ("forge_ui_ds_inventory", "forge_ui_ds_lookup", "forge_ui_ds_details"))
         self.assertEqual(inv["schema"]["properties"], {})
         self.assertEqual(sorted(lk["schema"]["properties"]), ["figmaName", "limit", "textSlotKeys", "variants"])
         self.assertEqual(lk["schema"]["required"], ["figmaName"])
@@ -1229,75 +1229,75 @@ class ToolSurface(Base):
         self.assertEqual((limit["minimum"], limit["maximum"]), (DL.MIN_LIMIT, DL.MAX_LIMIT))
         self.assertEqual((DL.DEFAULT_LIMIT, DL.MIN_LIMIT, DL.MAX_LIMIT, DL.MAX_DETAILS), (5, 1, 20, 10), "спека §20.4")
         self.assertEqual(dt["schema"]["properties"]["components"]["maxItems"], DL.MAX_DETAILS)
-        self.assertNotIn("daiver_plan_sign", T.TOOLS)
+        self.assertNotIn("forge_ui_plan_sign", T.TOOLS)
 
     def test_descriptions_carry_the_rules_the_reader_needs(self):
-        d = {n: T.TOOLS[n]["description"] for n in ("daiver_ds_inventory", "daiver_ds_lookup", "daiver_ds_details")}
-        self.assertIn("ОДИН раз на трек", d["daiver_ds_inventory"])
-        self.assertIn("blocked: library-source-unreachable", d["daiver_ds_inventory"])
-        self.assertIn("daiver_ds_requirements", d["daiver_ds_inventory"])
-        self.assertIn("storybook-mcp", d["daiver_ds_inventory"])
+        d = {n: T.TOOLS[n]["description"] for n in ("forge_ui_ds_inventory", "forge_ui_ds_lookup", "forge_ui_ds_details")}
+        self.assertIn("ОДИН раз на трек", d["forge_ui_ds_inventory"])
+        self.assertIn("blocked: library-source-unreachable", d["forge_ui_ds_inventory"])
+        self.assertIn("forge_ui_ds_requirements", d["forge_ui_ds_inventory"])
+        self.assertIn("storybook-mcp", d["forge_ui_ds_inventory"])
         for word in ("exact", "word", "part", "shared", "ДОСЛОВНО", "candidates:[]", "local", "total", "textSlotKeys"):
-            self.assertIn(word, d["daiver_ds_lookup"])
+            self.assertIn(word, d["forge_ui_ds_lookup"])
         # диапазоны баллов в описании — из констант движка, а не вторая копия, которая разойдётся
         cap = DL.CREDIT_CAP
         for lo, hi in ((DL.TITLE_EXACT, DL.EXACT + cap), (DL.WORD, DL.WORD + 99 + cap), (DL.PART, DL.PART + 99 + cap),
                        (DL.SHARED, DL.SHARED + 100 + cap)):
-            self.assertIn(f"{lo}–{hi}", d["daiver_ds_lookup"])
-        self.assertIn(f"{DL.MIN_LIMIT}..{DL.MAX_LIMIT}", d["daiver_ds_lookup"])
-        self.assertIn(f"по умолчанию {DL.DEFAULT_LIMIT}", d["daiver_ds_lookup"])
+            self.assertIn(f"{lo}–{hi}", d["forge_ui_ds_lookup"])
+        self.assertIn(f"{DL.MIN_LIMIT}..{DL.MAX_LIMIT}", d["forge_ui_ds_lookup"])
+        self.assertIn(f"по умолчанию {DL.DEFAULT_LIMIT}", d["forge_ui_ds_lookup"])
         for word in ("ДОСЛОВНО", "propsClosed", "cut", "deprecations", f"не больше {DL.MAX_DETAILS}"):
-            self.assertIn(word, d["daiver_ds_details"])
+            self.assertIn(word, d["forge_ui_ds_details"])
 
     def test_three_tools_through_the_registry(self):
-        inv = self.call("daiver_ds_inventory", {})
+        inv = self.call("forge_ui_ds_inventory", {})
         self.assertEqual(inv["components"], ["Button — Buttons trigger actions.", "Tabs"])
-        r = self.call("daiver_ds_lookup", {"figmaName": "button", "variants": {"Size": "lg"}, "limit": 3})
+        r = self.call("forge_ui_ds_lookup", {"figmaName": "button", "variants": {"Size": "lg"}, "limit": 3})
         self.assertEqual((r["candidates"][0]["name"], r["limit"]), ("Button", 3))
-        e = self.call("daiver_ds_details", {"components": ["button"]})["components"][0]
+        e = self.call("forge_ui_ds_details", {"components": ["button"]})["components"][0]
         self.assertEqual(e["props"], {"size": 'enum: "sm" | "lg"'})
         for res in (inv, r, e):
             json.dumps(res, ensure_ascii=False)
 
     def test_bad_arguments_are_tool_errors(self):
-        self.assertIn("неизвестный аргумент", self.fails("daiver_ds_inventory", {"bogus": 1}))
-        self.assertIn("неизвестный аргумент", self.fails("daiver_ds_lookup", {"figmaName": "A", "bogus": 1}))
-        self.assertIn("figmaName", self.fails("daiver_ds_lookup", {}))
-        self.assertIn("ожидается string", self.fails("daiver_ds_lookup", {"figmaName": 5}))
-        self.assertIn("ожидается object", self.fails("daiver_ds_lookup", {"figmaName": "A", "variants": "x"}))
-        self.assertIn("ожидается array", self.fails("daiver_ds_lookup", {"figmaName": "A", "textSlotKeys": "Label"}))
-        self.assertIn("ожидается number", self.fails("daiver_ds_lookup", {"figmaName": "A", "limit": "5"}))
-        self.assertIn("limit", self.fails("daiver_ds_lookup", {"figmaName": "A", "limit": 2.5}))
-        self.assertIn("нет обязательного аргумента «components»", self.fails("daiver_ds_details", {}))
-        self.assertIn("ожидается array", self.fails("daiver_ds_details", {"components": "Button"}))
-        self.assertIn("не больше 10", self.fails("daiver_ds_details", {"components": [f"C{i}" for i in range(11)]}))
-        self.assertIn("«Ghost» нет в контракте", self.fails("daiver_ds_details", {"components": ["Ghost"]}))
+        self.assertIn("неизвестный аргумент", self.fails("forge_ui_ds_inventory", {"bogus": 1}))
+        self.assertIn("неизвестный аргумент", self.fails("forge_ui_ds_lookup", {"figmaName": "A", "bogus": 1}))
+        self.assertIn("figmaName", self.fails("forge_ui_ds_lookup", {}))
+        self.assertIn("ожидается string", self.fails("forge_ui_ds_lookup", {"figmaName": 5}))
+        self.assertIn("ожидается object", self.fails("forge_ui_ds_lookup", {"figmaName": "A", "variants": "x"}))
+        self.assertIn("ожидается array", self.fails("forge_ui_ds_lookup", {"figmaName": "A", "textSlotKeys": "Label"}))
+        self.assertIn("ожидается number", self.fails("forge_ui_ds_lookup", {"figmaName": "A", "limit": "5"}))
+        self.assertIn("limit", self.fails("forge_ui_ds_lookup", {"figmaName": "A", "limit": 2.5}))
+        self.assertIn("нет обязательного аргумента «components»", self.fails("forge_ui_ds_details", {}))
+        self.assertIn("ожидается array", self.fails("forge_ui_ds_details", {"components": "Button"}))
+        self.assertIn("не больше 10", self.fails("forge_ui_ds_details", {"components": [f"C{i}" for i in range(11)]}))
+        self.assertIn("«Ghost» нет в контракте", self.fails("forge_ui_ds_details", {"components": ["Ghost"]}))
 
     def test_refusals_are_tool_errors_with_the_blocked_reason(self):
         (self.root / DR.CONTRACT_REL).unlink()
-        for name, args in (("daiver_ds_inventory", {}), ("daiver_ds_lookup", {"figmaName": "A"}),
-                           ("daiver_ds_details", {"components": ["A"]})):
+        for name, args in (("forge_ui_ds_inventory", {}), ("forge_ui_ds_lookup", {"figmaName": "A"}),
+                           ("forge_ui_ds_details", {"components": ["A"]})):
             self.assertTrue(self.fails(name, args).startswith("blocked: library-source-unreachable — "), name)
 
     def test_empty_lookup_is_a_result_not_a_tool_error(self):
-        r = self.call("daiver_ds_lookup", {"figmaName": "Toast"})
+        r = self.call("forge_ui_ds_lookup", {"figmaName": "Toast"})
         self.assertEqual(r["candidates"], [])
 
     def test_json_rpc_session(self):
         out = mcp_session(self.root, [
             {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-            mcp_call(2, "daiver_ds_inventory", {}),
-            mcp_call(3, "daiver_ds_lookup", {"figmaName": "Button", "variants": {"Size": "lg"}}),
-            mcp_call(4, "daiver_ds_details", {"components": ["Button", "Tabs"]}),
-            mcp_call(5, "daiver_ds_lookup", {"figmaName": "A", "nope": 1}),
-            mcp_call(6, "daiver_ds_details", {"components": ["Ghost"]}),
-            mcp_call(7, "daiver_ds_lookup", {"figmaName": "Toast"}),
+            mcp_call(2, "forge_ui_ds_inventory", {}),
+            mcp_call(3, "forge_ui_ds_lookup", {"figmaName": "Button", "variants": {"Size": "lg"}}),
+            mcp_call(4, "forge_ui_ds_details", {"components": ["Button", "Tabs"]}),
+            mcp_call(5, "forge_ui_ds_lookup", {"figmaName": "A", "nope": 1}),
+            mcp_call(6, "forge_ui_ds_details", {"components": ["Ghost"]}),
+            mcp_call(7, "forge_ui_ds_lookup", {"figmaName": "Toast"}),
         ])
         self.assertEqual(len(out), 7)
         tools = {t["name"]: t for t in out[0]["result"]["tools"]}
-        for name in ("daiver_ds_inventory", "daiver_ds_lookup", "daiver_ds_details"):
+        for name in ("forge_ui_ds_inventory", "forge_ui_ds_lookup", "forge_ui_ds_details"):
             self.assertIn(name, tools)
-        self.assertEqual(tools["daiver_ds_lookup"]["inputSchema"]["required"], ["figmaName"])
+        self.assertEqual(tools["forge_ui_ds_lookup"]["inputSchema"]["required"], ["figmaName"])
         inv = json.loads(out[1]["result"]["content"][0]["text"])
         self.assertEqual(inv["count"], 2)
         lk = json.loads(out[2]["result"]["content"][0]["text"])
@@ -1312,7 +1312,7 @@ class ToolSurface(Base):
 
     def test_json_rpc_blocked_answer(self):
         (self.root / DR.DETAILS_REL).unlink()
-        out = mcp_session(self.root, [mcp_call(1, "daiver_ds_inventory", {})])
+        out = mcp_session(self.root, [mcp_call(1, "forge_ui_ds_inventory", {})])
         self.assertTrue(out[0]["result"]["isError"])
         self.assertTrue(out[0]["result"]["content"][0]["text"].startswith("✗ blocked: library-source-unreachable — "))
 

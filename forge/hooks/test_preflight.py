@@ -94,7 +94,7 @@ class TestPreflight(unittest.TestCase):
             self.assertTrue(any("eval-guard.py" in e for e in res["errors"]), res["errors"])
 
     def test_ui_guard_not_wired_fails(self):
-        # ui-guard держит запреты daiver кодом (фронт-ветка): лежит файлом, но не вызывается — enforcement выключен молча
+        # ui-guard держит запреты forge_ui кодом (фронт-ветка): лежит файлом, но не вызывается — enforcement выключен молча
         with tempfile.TemporaryDirectory() as d:
             tmp = Path(d)
             _make(tmp, wired=[n for n in ESSENTIAL if n != "ui-guard.py"])

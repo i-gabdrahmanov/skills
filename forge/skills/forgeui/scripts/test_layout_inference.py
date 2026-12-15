@@ -28,10 +28,10 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from daiver import canon as C  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver.ingest import layout as LY  # noqa: E402
-from daiver.ingest import pixso as PX  # noqa: E402
+from forge_ui import canon as C  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui.ingest import layout as LY  # noqa: E402
+from forge_ui.ingest import pixso as PX  # noqa: E402
 
 FIXTURE = HERE.parent / "fixtures" / "pixso-modal" / "dsl.json"
 URL = "https://pixso.example/a?item-id=2:153702"
@@ -952,15 +952,15 @@ class Wiring(unittest.TestCase):
             shutil.copyfile(str(FIXTURE), str(self.root / "dsl.json"))
         else:
             (self.root / "dsl.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-        T.call("daiver_pixso_pull", self.root, {"track": "STOR-100", "dslPath": "dsl.json", "frameUrl": URL})
+        T.call("forge_ui_pixso_pull", self.root, {"track": "STOR-100", "dslPath": "dsl.json", "frameUrl": URL})
 
     def config(self, text):
-        p = self.root / ".daiver" / "config.yaml"
+        p = self.root / ".forge-ui" / "config.yaml"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text, encoding="utf-8")
 
     def normalize(self):
-        out = T.call("daiver_normalize", self.root, {"track": "STOR-100"})
+        out = T.call("forge_ui_normalize", self.root, {"track": "STOR-100"})
         path = self.root / out["canonical"]
         return out, path.read_bytes(), json.loads(path.read_text(encoding="utf-8"))
 

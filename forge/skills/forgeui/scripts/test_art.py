@@ -22,9 +22,9 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from daiver import canon as C  # noqa: E402
-from daiver.ingest import art as AR  # noqa: E402
-from daiver.ingest import pixso as PX  # noqa: E402
+from forge_ui import canon as C  # noqa: E402
+from forge_ui.ingest import art as AR  # noqa: E402
+from forge_ui.ingest import pixso as PX  # noqa: E402
 
 FIXTURE = HERE.parent / "fixtures" / "pixso-modal" / "dsl.json"
 WHITE = {"type": "SOLID", "color": {"r": 255, "g": 255, "b": 255, "a": 1}}

@@ -1,8 +1,8 @@
 """test_multi_frame.py — мультикадровый трек (задача 6.1, спека §4.2, §13.1, §14.1, INV-C3, C39, QG-P3).
 
-Пинит: второй `daiver_pixso_pull` переносит семью первого кадра в `frames/main/` и пишет `frames/<имя>/` для нового; манифест, `dir` и пути требований сходятся; ответ называет переезд строкой
+Пинит: второй `forge_ui_pixso_pull` переносит семью первого кадра в `frames/main/` и пишет `frames/<имя>/` для нового; манифест, `dir` и пути требований сходятся; ответ называет переезд строкой
 «LAYOUT — …»; собственные файлы трека (track.yaml, run.json, ui-plan.md, plan.lock.json, resolution-report.md, verify-report.md, verify-decisions.json, спеки) и чужие файлы пользователя остаются на
-месте байт в байт; пути `.daiver/tracks/<T>/<семья>` в состоянии и артефактах итераций переписываются, а файлы под подписью (plan.json, plan.md, resolutions.json, resolution-report.md) — нет (подпись не
+месте байт в байт; пути `.forge-ui/tracks/<T>/<семья>` в состоянии и артефактах итераций переписываются, а файлы под подписью (plan.json, plan.md, resolutions.json, resolution-report.md) — нет (подпись не
 слетает); `verify-report.md` пересобирается; старый путь продолжает находить файл по новому месту (и не трогает остальные пути); обратно ничего не движется (третий кадр — без переезда); два кадра
 на одном URL — отказ до единого изменения; сбой переезда откатывает всё (манифест не теряет первый кадр); занятая цель — отказ без движения; статус считает ступень по первому нечистому кадру;
 план не-первичного кадра несёт решение о месте корня в едином модуле (`module`) — по умолчанию own-file, inside-primary с проверенным host, отказы для первичного кадра и кадра-состояния,
@@ -20,12 +20,12 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _testkit as K  # noqa: E402
-from daiver import canon as C  # noqa: E402
-from daiver import layout as LAY  # noqa: E402
-from daiver import plan as PL  # noqa: E402
-from daiver import plan_digest as PD  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
+from forge_ui import canon as C  # noqa: E402
+from forge_ui import layout as LAY  # noqa: E402
+from forge_ui import plan as PL  # noqa: E402
+from forge_ui import plan_digest as PD  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
 from test_pixso_pull import synth  # noqa: E402
 from test_verify_state import World, defect  # noqa: E402
 
@@ -36,19 +36,19 @@ URL3 = "https://pixso.example/app/design/abc?item-id=9:10"
 class Layout(World):
     @property
     def tdir(self):
-        return self.root / ".daiver" / "tracks" / self.TB.TRACK
+        return self.root / ".forge-ui" / "tracks" / self.TB.TRACK
 
     def pull(self, frame="dialog", url=URL2, doc=None):
         (self.root / f"{frame}.dsl.json").write_text(json.dumps(doc or synth(1)), encoding="utf-8")
-        return T.call("daiver_pixso_pull", self.root, {"track": self.TB.TRACK, "dslPath": f"{frame}.dsl.json", "frameUrl": url, "frame": frame})
+        return T.call("forge_ui_pixso_pull", self.root, {"track": self.TB.TRACK, "dslPath": f"{frame}.dsl.json", "frameUrl": url, "frame": frame})
 
     def tree(self):
         return {p.relative_to(self.root).as_posix(): p.read_bytes() for p in sorted(self.root.rglob("*")) if p.is_file() and "dsl.json" not in p.name}
 
     def own_files(self):
         t = self.tdir
-        files = {"run.json": '{"mode": "interactive"}', "ui-plan.md": "# План\nпути: .daiver/tracks/STOR-100/plan.json\n", "plan.lock.json": '{"schema": 1}',
-                 "verify-decisions.json": '{"schema": 1, "decisions": [], "marks": []}', "notes.md": "заметка пользователя .daiver/tracks/STOR-100/verify/iter-1",
+        files = {"run.json": '{"mode": "interactive"}', "ui-plan.md": "# План\nпути: .forge-ui/tracks/STOR-100/plan.json\n", "plan.lock.json": '{"schema": 1}',
+                 "verify-decisions.json": '{"schema": 1, "decisions": [], "marks": []}', "notes.md": "заметка пользователя .forge-ui/tracks/STOR-100/verify/iter-1",
                  "tele.json": "{}", "story.spec.md": "# спека"}
         for n, text in files.items():
             (t / n).write_text(text, encoding="utf-8")
@@ -85,8 +85,8 @@ class Layout(World):
 
     def test_paths_in_state_and_iteration_artifacts_are_rewritten_but_signed_files_are_not(self):
         it = self.fake_iteration(1, defects=[defect("a")])
-        old = f".daiver/tracks/{self.TB.TRACK}/verify/iter-1"
-        (it / "note.json").write_text(json.dumps({"iterationDir": old, "other": f".daiver/tracks/OTHER/verify/iter-1", "keep": f".daiver/tracks/{self.TB.TRACK}/frames/x/verify",
+        old = f".forge-ui/tracks/{self.TB.TRACK}/verify/iter-1"
+        (it / "note.json").write_text(json.dumps({"iterationDir": old, "other": f".forge-ui/tracks/OTHER/verify/iter-1", "keep": f".forge-ui/tracks/{self.TB.TRACK}/frames/x/verify",
                                                   "prose": f"см. {old}/actual.png и {old}"}), encoding="utf-8")
         self.rec(1)
         state_before = self.state()
@@ -97,14 +97,14 @@ class Layout(World):
         report.write_text(f"отчёт: {old}\n", encoding="utf-8")
         report_bytes = report.read_bytes()
         r = self.pull()
-        new = f".daiver/tracks/{self.TB.TRACK}/frames/main/verify/iter-1"
+        new = f".forge-ui/tracks/{self.TB.TRACK}/frames/main/verify/iter-1"
         st = json.loads((self.tdir / "frames/main/verify-state.json").read_text(encoding="utf-8"))
         self.assertEqual(st["history"][0]["dir"], new, "history[].dir переписан")
         note = json.loads((self.tdir / "frames/main/verify/iter-1/note.json").read_text(encoding="utf-8"))
         self.assertEqual(note["iterationDir"], new)
         self.assertEqual(note["prose"], f"см. {new}/actual.png и {new}", "и в середине строки, и на конце")
-        self.assertEqual(note["other"], ".daiver/tracks/OTHER/verify/iter-1", "чужой трек не трогаем")
-        self.assertEqual(note["keep"], f".daiver/tracks/{self.TB.TRACK}/frames/x/verify", "уже новый путь не переписывается второй раз")
+        self.assertEqual(note["other"], ".forge-ui/tracks/OTHER/verify/iter-1", "чужой трек не трогаем")
+        self.assertEqual(note["keep"], f".forge-ui/tracks/{self.TB.TRACK}/frames/x/verify", "уже новый путь не переписывается второй раз")
         self.assertEqual((self.tdir / "frames/main/plan.json").read_bytes(), plan_bytes, "plan.json под подписью — не переписывается")
         self.assertEqual(report.read_bytes(), report_bytes, "resolution-report.md под подписью — не переписывается")
         self.assertIn("verify-state.json", " ".join(r["layout"]["rewritten"]))
@@ -201,9 +201,9 @@ class Layout(World):
         it = self.fake_iteration(1, defects=[defect("a")])
         (it / "actual.png").write_bytes(K.png_bytes(20, 10))
         self.pull()
-        r = T.call("daiver_verify_report", self.root, {"track": self.TB.TRACK, "iterationDir": f".daiver/tracks/{self.TB.TRACK}/verify/iter-1"})
+        r = T.call("forge_ui_verify_report", self.root, {"track": self.TB.TRACK, "iterationDir": f".forge-ui/tracks/{self.TB.TRACK}/verify/iter-1"})
         self.assertTrue(r["rendered"])
-        self.assertEqual(r["report"], f".daiver/tracks/{self.TB.TRACK}/frames/main/verify/iter-1/report.html")
+        self.assertEqual(r["report"], f".forge-ui/tracks/{self.TB.TRACK}/frames/main/verify/iter-1/report.html")
 
     def test_redirect_is_a_noop_for_a_single_frame_track(self):
         p = self.tdir / "verify" / "iter-1" / "actual.png"
@@ -212,7 +212,7 @@ class Layout(World):
     # --- статус ---
     def test_status_counts_the_stage_by_the_first_unclean_frame(self):
         self.pull()
-        tr = T.call("daiver_status", self.root, {})["tracks"][0]
+        tr = T.call("forge_ui_status", self.root, {})["tracks"][0]
         self.assertEqual([(f["name"], f["dir"]) for f in tr["frames"]], [("main", "frames/main"), ("dialog", "frames/dialog")])
         self.assertEqual((tr["stage"], tr["frame"]), (tr["frames"][0]["stage"], "main"))
         self.assertIn("dialog", tr["nextStep"], "остальные кадры названы в «Далее по треку»")
@@ -224,9 +224,9 @@ class Module(World):
 
     def setUp(self):
         super().setUp()
-        self.td = self.root / ".daiver" / "tracks" / self.TB.TRACK
+        self.td = self.root / ".forge-ui" / "tracks" / self.TB.TRACK
         (self.root / "d.json").write_text(json.dumps(synth(1)), encoding="utf-8")
-        T.call("daiver_pixso_pull", self.root, {"track": self.TB.TRACK, "dslPath": "d.json", "frameUrl": URL2, "frame": "dialog"})
+        T.call("forge_ui_pixso_pull", self.root, {"track": self.TB.TRACK, "dslPath": "d.json", "frameUrl": URL2, "frame": "dialog"})
         self.canon_for("dialog")
 
     def canon_for(self, name, role=None, state_of=None):
@@ -245,8 +245,8 @@ class Module(World):
         TR.save(self.root, m)
 
     def write(self, frame, plan=None):
-        T.call("daiver_resolve_report", self.root, {"track": self.TB.TRACK})
-        return T.call("daiver_plan_write", self.root, {"track": self.TB.TRACK, "frame": frame, "plan": plan or {}, "weightBudget": self.TB.BUDGET})
+        T.call("forge_ui_resolve_report", self.root, {"track": self.TB.TRACK})
+        return T.call("forge_ui_plan_write", self.root, {"track": self.TB.TRACK, "frame": frame, "plan": plan or {}, "weightBudget": self.TB.BUDGET})
 
     def plan_of(self, frame):
         return json.loads((self.td / "frames" / frame / "plan.json").read_text(encoding="utf-8"))
@@ -271,7 +271,7 @@ class Module(World):
         self.write("dialog", {"placement": {"mode": "inside-primary", "host": "t1", "component": "EditDialog", "reason": "  открывается   поверх экрана  "}})
         m = self.plan_of("dialog")["module"]
         self.assertEqual(m["root"], {"mode": "inside-primary", "component": "EditDialog", "host": "t1", "reason": "открывается поверх экрана"})
-        st = T.call("daiver_plan_contract", self.root, {"track": self.TB.TRACK})
+        st = T.call("forge_ui_plan_contract", self.root, {"track": self.TB.TRACK})
         stale = [o for o in st["open"] if o["id"] == "plan" and o.get("frame") == "dialog"]
         self.assertEqual(stale, [], "план с решением о месте проходит проверку «равен тому, что строит движок»")
         self.assertIn("EditDialog", (self.td / "frames/dialog/plan.md").read_text(encoding="utf-8"))
@@ -309,7 +309,7 @@ class Module(World):
         data = json.loads(p.read_text(encoding="utf-8"))
         data["module"]["root"]["component"] = "Другое"
         p.write_text(PL.dumps(data), encoding="utf-8")
-        st = T.call("daiver_plan_contract", self.root, {"track": self.TB.TRACK})
+        st = T.call("forge_ui_plan_contract", self.root, {"track": self.TB.TRACK})
         self.assertTrue([o for o in st["open"] if o["id"] == "plan" and o.get("frame") == "dialog"], st["open"])
 
     def test_the_digest_names_the_module_only_when_there_is_one(self):
@@ -330,7 +330,7 @@ class Report(World):
     def test_the_frames_bar_links_to_the_latest_report_of_the_other_frame(self):
         self.TB.set_canon(self.root, self.TB.frame("Page", [self.TB.leaf("t1", name="t1", text="x")], name=self.TB.autoname("Page"), size={"w": 10, "h": 10}))
         (self.root / "d.json").write_text(json.dumps(synth(1)), encoding="utf-8")
-        T.call("daiver_pixso_pull", self.root, {"track": self.TB.TRACK, "dslPath": "d.json", "frameUrl": URL2, "frame": "dialog"})
+        T.call("forge_ui_pixso_pull", self.root, {"track": self.TB.TRACK, "dslPath": "d.json", "frameUrl": URL2, "frame": "dialog"})
         m = TR.load(self.root, self.TB.TRACK)
         for name, iters in (("main", (1,)), ("dialog", (1, 2))):
             for n in iters:
@@ -338,15 +338,15 @@ class Report(World):
                 d.mkdir(parents=True, exist_ok=True)
                 (d / "actual.png").write_bytes(K.png_bytes(10, 10))
                 (d / "compare-summary.json").write_text(json.dumps({"status": "clean"}), encoding="utf-8")
-        T.call("daiver_verify_report", self.root, {"track": self.TB.TRACK, "frame": "main", "iterationDir": ".daiver/tracks/STOR-100/frames/main/verify/iter-1"})
-        T.call("daiver_verify_report", self.root, {"track": self.TB.TRACK, "frame": "dialog", "iterationDir": ".daiver/tracks/STOR-100/frames/dialog/verify/iter-1"})
-        T.call("daiver_verify_report", self.root, {"track": self.TB.TRACK, "frame": "dialog", "iterationDir": ".daiver/tracks/STOR-100/frames/dialog/verify/iter-2"})
-        T.call("daiver_verify_report", self.root, {"track": self.TB.TRACK, "frame": "main", "iterationDir": ".daiver/tracks/STOR-100/frames/main/verify/iter-1"})
-        text = (self.root / ".daiver/tracks/STOR-100/frames/main/verify/iter-1/report.html").read_text(encoding="utf-8")
+        T.call("forge_ui_verify_report", self.root, {"track": self.TB.TRACK, "frame": "main", "iterationDir": ".forge-ui/tracks/STOR-100/frames/main/verify/iter-1"})
+        T.call("forge_ui_verify_report", self.root, {"track": self.TB.TRACK, "frame": "dialog", "iterationDir": ".forge-ui/tracks/STOR-100/frames/dialog/verify/iter-1"})
+        T.call("forge_ui_verify_report", self.root, {"track": self.TB.TRACK, "frame": "dialog", "iterationDir": ".forge-ui/tracks/STOR-100/frames/dialog/verify/iter-2"})
+        T.call("forge_ui_verify_report", self.root, {"track": self.TB.TRACK, "frame": "main", "iterationDir": ".forge-ui/tracks/STOR-100/frames/main/verify/iter-1"})
+        text = (self.root / ".forge-ui/tracks/STOR-100/frames/main/verify/iter-1/report.html").read_text(encoding="utf-8")
         self.assertIn('href="../../../dialog/verify/iter-2/report.html"', text, "последний отчёт соседа, ссылка относительная")
         self.assertNotIn("iter-1/report.html", text.split("<main>")[0], "старый отчёт соседа не ссылка")
         self.assertIn('<span class="chip static cur">main', text, "текущий кадр — не ссылка")
-        dialog = (self.root / ".daiver/tracks/STOR-100/frames/dialog/verify/iter-2/report.html").read_text(encoding="utf-8")
+        dialog = (self.root / ".forge-ui/tracks/STOR-100/frames/dialog/verify/iter-2/report.html").read_text(encoding="utf-8")
         self.assertIn('href="../../../main/verify/iter-1/report.html"', dialog)
         self.assertNotIn("http", text.split("<main>")[0].replace("http-equiv", ""), "страница остаётся самодостаточной")
 

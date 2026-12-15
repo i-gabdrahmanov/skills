@@ -17,7 +17,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from daiver import uispec  # noqa: E402
+from forge_ui import uispec  # noqa: E402
 
 SCRIPT = HERE / "check_ui_spec.py"
 TEMPLATE = HERE.parent / "references" / "ui-spec-template.md"

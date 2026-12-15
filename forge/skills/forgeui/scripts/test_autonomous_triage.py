@@ -7,7 +7,7 @@ QG-P5 (часть), N4, N5, N20).
     неизвестный id, повтор, fix не-блокирующего (minor, noise) и fix vision без самоподтверждения — отказ одним сообщением;
   • решения человека (`verify-decisions.json`) соблюдаются первыми и не переворачиваются (skip → declined, false_positive → noise);
   • решение и останов выводит движок: fix_all / fix_some по fix-записям, стоп — clean, потолок итераций (`maxVerifyIterations`), застой
-    (не лучше прошлой, регресс — тоже), «нечего чинить»; после стопа новая итерация не открывается; `daiver_verify_decide` в автономии
+    (не лучше прошлой, регресс — тоже), «нечего чинить»; после стопа новая итерация не открывается; `forge_ui_verify_decide` в автономии
     отказывает; agent-noise не делает итерацию чистой;
   • verify-report.md: режим из записи прогона, блок «Триаж» с действием и причиной, кто закончил цикл;
   • N20 — vision-пункт не чинится автономно без измерения; N5 — low-вердикт компонента в автономии только local; подтверждение резолва
@@ -27,14 +27,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_plan_contract as TPC  # noqa: E402
 import test_verify_state as TVS  # noqa: E402
-from daiver import resolution_report as RR  # noqa: E402
-from daiver import run as RUN  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver.verify import capture as CP  # noqa: E402
-from daiver.verify import devserver as DEV  # noqa: E402
-from daiver.verify import state as VS  # noqa: E402
-from daiver.verify import verify_report as VR  # noqa: E402
+from forge_ui import resolution_report as RR  # noqa: E402
+from forge_ui import run as RUN  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui.verify import capture as CP  # noqa: E402
+from forge_ui.verify import devserver as DEV  # noqa: E402
+from forge_ui.verify import state as VS  # noqa: E402
+from forge_ui.verify import verify_report as VR  # noqa: E402
 from test_implementation_url import free_port  # noqa: E402
 
 defect = TVS.defect
@@ -172,7 +172,7 @@ class StopRules(Auto):
         self.opened()
         got = self.rec(1, triage=[])
         self.assertEqual((got["decision"], got["stop"]), ("clean", "clean"))
-        fin = T.call("daiver_run", self.root, {"track": self.TB.TRACK, "finish": True})
+        fin = T.call("forge_ui_run", self.root, {"track": self.TB.TRACK, "finish": True})
         self.assertEqual(fin["outcome"], "clean")
 
     def test_decide_is_refused_in_autonomy(self):
@@ -224,12 +224,12 @@ class Report(Auto):
 
     def test_n4_no_report_html_no_init_no_map_write(self):
         it = self.fake_iteration(1, "clean", [])
-        rep = T.call("daiver_verify_report", self.root, {"track": self.TB.TRACK, "iterationDir": it.relative_to(self.root).as_posix()})
+        rep = T.call("forge_ui_verify_report", self.root, {"track": self.TB.TRACK, "iterationDir": it.relative_to(self.root).as_posix()})
         self.assertFalse(rep["rendered"])
         self.assertFalse((it / "report.html").exists())
-        self.assertFalse(T.call("daiver_init", self.root, {"answers": {}})["ok"])
+        self.assertFalse(T.call("forge_ui_init", self.root, {"answers": {}})["ok"])
         with self.assertRaises(T.ToolError):
-            T.call("daiver_map_append", self.root, {"track": self.TB.TRACK, "rule": {"match": {"figmaName": "X"}, "component": "X"}})
+            T.call("forge_ui_map_append", self.root, {"track": self.TB.TRACK, "rule": {"match": {"figmaName": "X"}, "component": "X"}})
 
 
 # ── резолв без человека ───────────────────────────────────────────────────────
@@ -296,7 +296,7 @@ class DevServer(TPC.Base):
 
     def test_the_recorded_command_is_started_and_always_stopped(self):
         cmd = f'"{sys.executable}" -m http.server {self.port} --bind 127.0.0.1'
-        self.call("daiver_track_manifest", track=TPC.TRACK, set={"implementation": {"url": self.url, "devCommand": cmd}})
+        self.call("forge_ui_track_manifest", track=TPC.TRACK, set={"implementation": {"url": self.url, "devCommand": cmd}})
         seen = {}
         real = CP.CD.launch_or_skip
 

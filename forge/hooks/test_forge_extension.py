@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -107,7 +108,24 @@ class Build(unittest.TestCase):
         m = json.loads((ui / "gigacode-extension.json").read_text(encoding="utf-8"))
         self.assertEqual(sorted(m["mcpServers"]), ["forge-ui"])
         args = m["mcpServers"]["forge-ui"]["args"]
-        self.assertTrue(any(x.endswith("/forge-ui/hooks/daiver_mcp.py") for x in args), args)
+        self.assertTrue(any(x.endswith("/forge-ui/hooks/forge_ui_mcp.py") for x in args), args)
+
+    def test_hooks_with_spaces_keep_python_runner_and_hook_as_whole_arguments(self):
+        self.root = self.root / "VS Code Projects" / "front repo"
+        self.root.mkdir(parents=True)
+        ext = make_ext(self.root, "forge-ui")
+        python_cmd = '"C:/Program Files/Python313/python.exe" -X utf8'
+        with mock.patch.object(FX.RHP, "find_python_cmd", return_value=python_cmd):
+            FX.build(ext, self.root, "forge-ui")
+        hooks = json.loads((ext / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        for groups in hooks.values():
+            for group in groups:
+                for hook in group["hooks"]:
+                    argv = shlex.split(hook["command"])
+                    self.assertEqual(argv[:3], ["C:/Program Files/Python313/python.exe", "-X", "utf8"])
+                    self.assertEqual(argv[3], FX._cmd_path(ext / "hooks" / FX.RUNNER))
+                    self.assertTrue(Path(argv[4]).is_file(), argv)
+        self.assertEqual(FX.check(ext, self.root), [])
 
     def test_mcp_server_answers_initialize(self):
         ext, _ = self.built("forge-ui")

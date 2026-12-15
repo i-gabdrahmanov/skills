@@ -144,6 +144,8 @@ def _restore_ref_for(project: Path, feature: str, steps: list[dict],
     survivors = [s for s in steps
                  if s.get("id") not in reset_ids and s.get("status") == "completed"]
     for s in reversed(survivors):
+        if s.get("checkpoint_status") == "unavailable":
+            continue  # A ref from an earlier attempt is not evidence for this completion.
         sid = s.get("id")
         if checkpoint.checkpoint_for(project, feature, sid):
             return sid, checkpoint.checkpoint_ref(feature, sid)
@@ -516,7 +518,7 @@ def main() -> int:
                                   "failures": step.get("failures", 0)}
         step["status"] = "pending"
         for f in ("completed_at", "started_at", "duration_ms", "closed_by", "output_file",
-                  "artifacts", "error", "override_warnings", "checkpoint",
+                  "artifacts", "error", "override_warnings", "checkpoint", "checkpoint_status", "checkpoint_warning",
                   "reopens", "failures"):
             step.pop(f, None)
         kept_steps.append(step)

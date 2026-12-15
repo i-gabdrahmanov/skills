@@ -38,6 +38,9 @@
       ]}
     ],
     "PostToolUse": [
+      {"matcher": ".*", "hooks": [
+        {"type": "command", "command": "${PYTHON} ${PROJECT_ROOT}/.gigacode/hooks/forge-ui-attempt-log.py", "name": "forge-ui-attempt-log"}
+      ]},
       {"matcher": "^(read_file|web_fetch|run_shell_command|Read|ReadFile|Fetch|WebFetch|Bash)$", "hooks": [
         {"type": "command", "command": "${PYTHON} ${PROJECT_ROOT}/.gigacode/hooks/prompt-guard.py", "name": "prompt-guard"}
       ]},

@@ -13,8 +13,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from daiver.verify import ids as I  # noqa: E402
-from daiver.verify import suppress as S  # noqa: E402
+from forge_ui.verify import ids as I  # noqa: E402
+from forge_ui.verify import suppress as S  # noqa: E402
 
 
 def node(i, kind="frame", kids=(), **kw):

@@ -16,10 +16,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _testkit as K  # noqa: E402
-from daiver import image as IMG  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver.verify import visual_review as VR  # noqa: E402
+from forge_ui import image as IMG  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui.verify import visual_review as VR  # noqa: E402
 from test_screenshot import skip_without_browser  # noqa: E402
 from test_verify_state import World, defect  # noqa: E402
 
@@ -208,7 +208,7 @@ class Flow(World):
         TR.save(self.root, m)
 
     def call(self, name="iter-1", **kw):
-        return T.call("daiver_visual_review", self.root, dict({"track": self.TB.TRACK, "iterationDir": f".daiver/tracks/{self.TB.TRACK}/verify/{name}"}, **kw))
+        return T.call("forge_ui_visual_review", self.root, dict({"track": self.TB.TRACK, "iterationDir": f".forge-ui/tracks/{self.TB.TRACK}/verify/{name}"}, **kw))
 
     def listing(self):
         return sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if p.is_file())
@@ -309,7 +309,7 @@ class Flow(World):
     def test_vision_off_is_a_skipped_gate_and_an_answer_is_refused(self):
         self.actual()
         self.goal()
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         text = cfg.read_text(encoding="utf-8")
         self.assertIn("vision: on", text)
         cfg.write_text(text.replace("vision: on", "vision: off"), encoding="utf-8")
@@ -412,7 +412,7 @@ class Flow(World):
     def test_errors_are_named(self):
         with self.assertRaises(T.ToolError) as cm:
             self.call()
-        self.assertIn("daiver_screenshot", str(cm.exception))
+        self.assertIn("forge_ui_screenshot", str(cm.exception))
         self.actual()
         with self.assertRaises(T.ToolError):
             self.call()
@@ -421,9 +421,9 @@ class Flow(World):
             self.call(prepare="png")
         self.assertIn("prepare", str(cm.exception))
         with self.assertRaises(T.ToolError):
-            T.call("daiver_visual_review", self.root, {"track": self.TB.TRACK, "iterationDir": "src/x"})
+            T.call("forge_ui_visual_review", self.root, {"track": self.TB.TRACK, "iterationDir": "src/x"})
         with self.assertRaises(T.ToolError):
-            T.call("daiver_visual_review", self.root, {"track": "NOPE-1", "iterationDir": ".daiver/tracks/NOPE-1/verify/i"})
+            T.call("forge_ui_visual_review", self.root, {"track": "NOPE-1", "iterationDir": ".forge-ui/tracks/NOPE-1/verify/i"})
 
     def test_jpeg_copies_through_the_canvas(self):
         skip_without_browser(self)

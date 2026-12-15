@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""test_outline.py — daiver_outline и daiver_section: карта макета и тело секции (задача 1.8; спека §9.1–9.3, §16 nodeUrl,
+"""test_outline.py — forge_ui_outline и forge_ui_section: карта макета и тело секции (задача 1.8; спека §9.1–9.3, §16 nodeUrl,
 §20.4; QG U4, F7, N3; INV B1, B10, B11, B12, F2).
 
 Данные. «Modal» — настоящий образец (4 узла, 3101 байт): на нём пинятся форма строк дайджеста, хеш корня (равен
-`rootHash` daiver_normalize), пустой unproven («экран полностью объявлен»), шаблон ссылок из frameUrl кадра и
+`rootHash` forge_ui_normalize), пустой unproven («экран полностью объявлен»), шаблон ссылок из frameUrl кадра и
 разрез корня на три инстанса при бюджете 1500. Большого экрана в образце нет, поэтому границы секций, лёгкость
 дайджеста и детерминизм доказаны на СИНТЕТИКЕ, собранной из настоящих узлов образца (копии его инстансов со слотами
-content — реальная форма и вес) и маленьких построителей ниже; допущения названы в docstring `daiver/outline.py`.
+content — реальная форма и вес) и маленьких построителей ниже; допущения названы в docstring `forge_ui/outline.py`.
 
 Пинит: бюджет (аргумент > конфиг > 24000, ≤ бюджета подходит, лист тяжелее — oversize целиком, большой бюджет — корень
 целиком); разрез — разбиение дерева, в порядке документа, мельчающее с бюджетом; hash/weight секции равны хешу и весу
@@ -14,7 +14,7 @@ content — реальная форма и вес) и маленьких пос�
 эллипсиса, box только у абсолютных, раскладка как в каноне) и его потолок «весь ответ ≤ ¼ канона» с лестницей свёртки;
 unproven по правилам (оверлей молчит, объявленный контейнер молчит, двойная причина — дважды, кап 60 с честным
 счётчиком, до 20 id детей) и в согласии с `ingest/layout.py`; goalImage с подсказкой; nodeUrlTemplate (Pixso, Figma,
-добавление параметра, путь внутри инстанса, нет URL); daiver_section понимает ровно id outline и не отдаёт канон
+добавление параметра, путь внутри инстанса, нет URL); forge_ui_section понимает ровно id outline и не отдаёт канон
 целиком в обход (N3); отказы инструментов.
 """
 from __future__ import annotations
@@ -34,12 +34,12 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import _testkit as K  # noqa: E402
-from daiver import canon as C  # noqa: E402
-from daiver import outline as OL  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver.ingest import layout as LY  # noqa: E402
-from daiver.ingest import pixso as PX  # noqa: E402
+from forge_ui import canon as C  # noqa: E402
+from forge_ui import outline as OL  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui.ingest import layout as LY  # noqa: E402
+from forge_ui.ingest import pixso as PX  # noqa: E402
 
 FIXTURE = HERE.parent / "fixtures" / "pixso-modal" / "dsl.json"
 URL = "https://pixso.example/a?item-id=2:153702"
@@ -211,15 +211,15 @@ class RepoCase(unittest.TestCase):
         return paths
 
     def config(self, text):
-        p = self.root / ".daiver" / "config.yaml"
+        p = self.root / ".forge-ui" / "config.yaml"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text, encoding="utf-8")
 
     def outline(self, **kw):
-        return T.call("daiver_outline", self.root, dict({"track": TRACK}, **kw))
+        return T.call("forge_ui_outline", self.root, dict({"track": TRACK}, **kw))
 
     def section(self, section_id, **kw):
-        return T.call("daiver_section", self.root, dict({"track": TRACK, "sectionId": section_id}, **kw))
+        return T.call("forge_ui_section", self.root, dict({"track": TRACK, "sectionId": section_id}, **kw))
 
     def refusal(self, name, **args):
         with self.assertRaises(T.ToolError) as cm:
@@ -262,9 +262,9 @@ class Budget(RepoCase):
 
     def test_tool_refuses_wrong_type_and_non_positive(self):
         self.repo(page())
-        self.assertIn("ожидается number", self.refusal("daiver_outline", track=TRACK, weightBudget="много"))
-        self.assertIn("положительное число", self.refusal("daiver_outline", track=TRACK, weightBudget=0))
-        self.assertIn("ожидается number", self.refusal("daiver_section", track=TRACK, sectionId="root", weightBudget=True))
+        self.assertIn("ожидается number", self.refusal("forge_ui_outline", track=TRACK, weightBudget="много"))
+        self.assertIn("положительное число", self.refusal("forge_ui_outline", track=TRACK, weightBudget=0))
+        self.assertIn("ожидается number", self.refusal("forge_ui_section", track=TRACK, sectionId="root", weightBudget=True))
 
     def test_broken_config_value_falls_back_to_default_and_says_so(self):
         self.repo(page())
@@ -410,7 +410,7 @@ class Determinism(RepoCase):
     def test_section_ids_hashes_and_lines_are_the_same_across_processes(self):
         path = self.repo(self.root_node)["canonical"]
         code = ("import sys, json; sys.path.insert(0, %r); from pathlib import Path\n"
-                "from daiver import canon as C, outline as OL\n"
+                "from forge_ui import canon as C, outline as OL\n"
                 "env = C.read_canonical(Path(sys.argv[1]))\n"
                 "print(json.dumps(OL.build_outline(env, 6000, frame_url=%r), ensure_ascii=False))") % (str(HERE), URL)
         outs = []
@@ -736,7 +736,7 @@ class GoalImage(RepoCase):
     def attach(self):
         (self.root / "shots").mkdir(exist_ok=True)
         (self.root / "shots" / "goal.png").write_bytes(K.png_bytes(8, 6))
-        return T.call("daiver_track_manifest", self.root, {"track": TRACK, "frame": "main", "rasterPath": "shots/goal.png"})
+        return T.call("forge_ui_track_manifest", self.root, {"track": TRACK, "frame": "main", "rasterPath": "shots/goal.png"})
 
     def test_no_picture_is_null_with_an_instruction(self):
         self.repo(self.grouped())
@@ -749,17 +749,17 @@ class GoalImage(RepoCase):
         self.repo(self.grouped())
         self.attach()
         out = self.outline()
-        self.assertEqual(out["goalImage"], ".daiver/tracks/STOR-100/visual-requirements.png")
+        self.assertEqual(out["goalImage"], ".forge-ui/tracks/STOR-100/visual-requirements.png")
         self.assertTrue((self.root / out["goalImage"]).is_file())
         self.assertEqual(out["goalImageNext"], OL.GOAL_OPEN)
-        self.assertIn("daiver_source_nodes", out["goalImageNext"], "сначала декларации: они сильнее впечатления")
+        self.assertIn("forge_ui_source_nodes", out["goalImageNext"], "сначала декларации: они сильнее впечатления")
 
     def test_vision_off_says_not_to_open_it(self):
         self.repo(self.grouped(), config="verify:\n  vision: off\n")
         self.attach()
         out = self.outline()
         self.assertEqual(out["goalImageNext"], OL.GOAL_VISION_OFF)
-        self.assertEqual(out["goalImage"], ".daiver/tracks/STOR-100/visual-requirements.png", "путь отдаётся, открывать не велено")
+        self.assertEqual(out["goalImage"], ".forge-ui/tracks/STOR-100/visual-requirements.png", "путь отдаётся, открывать не велено")
 
     def test_picture_is_not_needed_when_there_is_nothing_to_group(self):
         self.repo(page())
@@ -772,7 +772,7 @@ class GoalImage(RepoCase):
     def test_registered_but_missing_file_counts_as_no_picture(self):
         self.repo(self.grouped())
         self.attach()
-        (self.root / ".daiver/tracks/STOR-100/visual-requirements.png").unlink()
+        (self.root / ".forge-ui/tracks/STOR-100/visual-requirements.png").unlink()
         out = self.outline()
         self.assertIsNone(out["goalImage"])
         self.assertEqual(out["goalImageNext"], OL.GOAL_MISSING)
@@ -836,7 +836,7 @@ class NodeUrl(RepoCase):
         self.assertIn("дефис", out["nodeUrlNote"])
 
 
-# ── daiver_section (чистая часть) ─────────────────────────────────────────────
+# ── forge_ui_section (чистая часть) ─────────────────────────────────────────────
 class SectionBody(unittest.TestCase):
     def setUp(self):
         self.root = screen(6, ds_panel)
@@ -955,27 +955,27 @@ class ToolsOnRepo(RepoCase):
 
     def test_arguments_are_checked_by_hand_with_one_message(self):
         self.repo(page())
-        self.assertIn("неизвестный аргумент «foo»", self.refusal("daiver_outline", track=TRACK, foo=1))
-        msg = self.refusal("daiver_section", foo=1)
+        self.assertIn("неизвестный аргумент «foo»", self.refusal("forge_ui_outline", track=TRACK, foo=1))
+        msg = self.refusal("forge_ui_section", foo=1)
         self.assertIn("неизвестный аргумент «foo»", msg)
         self.assertIn("нет обязательного аргумента «track»", msg)
         self.assertIn("нет обязательного аргумента «sectionId»", msg)
-        self.assertIn("ожидается string", self.refusal("daiver_section", track=TRACK, sectionId=5))
-        self.assertIn("непустая строка", self.refusal("daiver_section", track=TRACK, sectionId=""))
+        self.assertIn("ожидается string", self.refusal("forge_ui_section", track=TRACK, sectionId=5))
+        self.assertIn("непустая строка", self.refusal("forge_ui_section", track=TRACK, sectionId=""))
 
     def test_no_track_no_canon_broken_canon_unknown_frame_are_named(self):
-        self.assertIn("daiver_pixso_pull", self.refusal("daiver_outline", track=TRACK))
+        self.assertIn("forge_ui_pixso_pull", self.refusal("forge_ui_outline", track=TRACK))
         paths = self.repo(page())
-        self.assertIn("кадра «nope» в треке нет", self.refusal("daiver_outline", track=TRACK, frame="nope"))
+        self.assertIn("кадра «nope» в треке нет", self.refusal("forge_ui_outline", track=TRACK, frame="nope"))
         paths["canonical"].write_text("{", encoding="utf-8")
-        self.assertIn("не читается", self.refusal("daiver_outline", track=TRACK))
+        self.assertIn("не читается", self.refusal("forge_ui_outline", track=TRACK))
         paths["canonical"].unlink()
-        self.assertIn("daiver_normalize", self.refusal("daiver_outline", track=TRACK))
-        self.assertIn("daiver_normalize", self.refusal("daiver_section", track=TRACK, sectionId="root"))
+        self.assertIn("forge_ui_normalize", self.refusal("forge_ui_outline", track=TRACK))
+        self.assertIn("forge_ui_normalize", self.refusal("forge_ui_section", track=TRACK, sectionId="root"))
 
     def test_track_name_is_validated_like_everywhere(self):
-        self.assertIn("имя трека", self.refusal("daiver_outline", track="../x"))
-        self.assertIn("имя кадра", self.refusal("daiver_outline", track=TRACK, frame="a/b"))
+        self.assertIn("имя трека", self.refusal("forge_ui_outline", track="../x"))
+        self.assertIn("имя кадра", self.refusal("forge_ui_outline", track=TRACK, frame="a/b"))
 
     def test_canon_built_from_another_export_is_warned_about(self):
         self.repo(page(), stats={"sourceSha256": "0" * 64})
@@ -1007,15 +1007,15 @@ class OnModalFixture(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.root = Path(cls.tmp.name)
         shutil.copyfile(str(FIXTURE), str(cls.root / "dsl.json"))
-        T.call("daiver_pixso_pull", cls.root, {"track": TRACK, "dslPath": "dsl.json", "frameUrl": URL})
-        cls.norm = T.call("daiver_normalize", cls.root, {"track": TRACK})
+        T.call("forge_ui_pixso_pull", cls.root, {"track": TRACK, "dslPath": "dsl.json", "frameUrl": URL})
+        cls.norm = T.call("forge_ui_normalize", cls.root, {"track": TRACK})
 
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
     def outline(self, **kw):
-        return T.call("daiver_outline", self.root, dict({"track": TRACK}, **kw))
+        return T.call("forge_ui_outline", self.root, dict({"track": TRACK}, **kw))
 
     def test_the_whole_screen_is_one_section_and_its_hash_is_the_roots(self):
         out = self.outline()
@@ -1060,7 +1060,7 @@ class OnModalFixture(unittest.TestCase):
         self.assertEqual(out["stats"]["oversize"], 3)
 
     def test_section_of_a_real_instance_carries_slots_and_the_ancestor_context(self):
-        body = T.call("daiver_section", self.root, {"track": TRACK, "sectionId": "2:153704", "weightBudget": 1500})
+        body = T.call("forge_ui_section", self.root, {"track": TRACK, "sectionId": "2:153704", "weightBudget": 1500})
         self.assertEqual(body["section"]["hash"], "7a7a580f471f")
         self.assertEqual([a["id"] for a in body["ancestors"]], ["2:153702"])
         self.assertEqual(body["ancestors"][0]["layout"]["direction"], "column")
@@ -1070,16 +1070,16 @@ class OnModalFixture(unittest.TestCase):
 
     def test_the_whole_screen_cannot_be_fetched_around_the_budget(self):
         with self.assertRaises(T.ToolError) as cm:
-            T.call("daiver_section", self.root, {"track": TRACK, "sectionId": "2:153702", "weightBudget": 1500})
+            T.call("forge_ui_section", self.root, {"track": TRACK, "sectionId": "2:153702", "weightBudget": 1500})
         self.assertIn("канон целиком не отдаётся", str(cm.exception))
-        whole = T.call("daiver_section", self.root, {"track": TRACK, "sectionId": "2:153702"})
+        whole = T.call("forge_ui_section", self.root, {"track": TRACK, "sectionId": "2:153702"})
         self.assertEqual(whole["section"]["weight"], 3101, "а при бюджете, в который корень влезает, он и есть секция")
 
     def test_state_of_the_screen_is_untouched_by_reading(self):
-        before = (self.root / ".daiver/tracks/STOR-100/visual-requirements.canonical.json").read_bytes()
+        before = (self.root / ".forge-ui/tracks/STOR-100/visual-requirements.canonical.json").read_bytes()
         self.outline()
-        T.call("daiver_section", self.root, {"track": TRACK, "sectionId": "2:153702"})
-        self.assertEqual((self.root / ".daiver/tracks/STOR-100/visual-requirements.canonical.json").read_bytes(), before)
+        T.call("forge_ui_section", self.root, {"track": TRACK, "sectionId": "2:153702"})
+        self.assertEqual((self.root / ".forge-ui/tracks/STOR-100/visual-requirements.canonical.json").read_bytes(), before)
 
 
 if __name__ == "__main__":

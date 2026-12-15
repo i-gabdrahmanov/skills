@@ -3,7 +3,7 @@
 §20.5; INV-F11, A8; QG N8).
 
 Главное — тесты БЕЗ браузера. Фейковый сервер WebSocket на stdlib живёт в этом файле, а его кодировщик кадров написан заново по RFC
-6455 и не использует `daiver.browser.ws` (иначе тест доказывал бы только согласие кода с самим собой); кроме того кодек сверен с
+6455 и не использует `forge_ui.browser.ws` (иначе тест доказывал бы только согласие кода с самим собой); кроме того кодек сверен с
 байтовыми примерами RFC 6455 §5.7 и примером `Sec-WebSocket-Accept` из §1.3. Пинит:
   • RfcVectors   — кодек: примеры RFC, формы длины 7/16/64, маска (по байту и на мегабайтах), инкрементальный разбор, все виды
                    нарушений (RSV, opcode, маска сервера, управляющий кадр, старший бит длины, размер по заголовку);
@@ -17,7 +17,7 @@
                    evaluate, screenshot, DOM/Input, диалоги закрываются сами;
   • FindBrowser  — порядок env > config > канал > стандартные места > PATH на фейковых исполняемых, битое не заменяется, раскладки
                    платформ, версии, Edge не по умолчанию;
-  • Capabilities — форма ответа `daiver_capabilities`, node/typescript/playwright/vision, останов `no-browser`, инструмент и MCP;
+  • Capabilities — форма ответа `forge_ui_capabilities`, node/typescript/playwright/vision, останов `no-browser`, инструмент и MCP;
   • NoDownloads  — N8: браузера нет → останов с объяснением, не запущено и не открыто ничего; статически: нет сетевых библиотек и
                    командных строк кроме `taskkill`;
   • LaunchFake   — запуск и уборка на фейковом исполняемом файле (процесс в группе, флаги, профиль, порт из DevToolsActivePort,
@@ -59,20 +59,20 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import _testkit as K  # noqa: E402
-from daiver import capabilities as CA  # noqa: E402
-from daiver import config as CFG  # noqa: E402
-from daiver import proc as P  # noqa: E402
-from daiver.browser import BrowserError  # noqa: E402
-from daiver.browser import cdp as C  # noqa: E402
-from daiver.browser import find as BF  # noqa: E402
-from daiver.browser import ws as W  # noqa: E402
+from forge_ui import capabilities as CA  # noqa: E402
+from forge_ui import config as CFG  # noqa: E402
+from forge_ui import proc as P  # noqa: E402
+from forge_ui.browser import BrowserError  # noqa: E402
+from forge_ui.browser import cdp as C  # noqa: E402
+from forge_ui.browser import find as BF  # noqa: E402
+from forge_ui.browser import ws as W  # noqa: E402
 
 POSIX = os.name == "posix"
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 OP_CONT, OP_TEXT, OP_BIN, OP_CLOSE, OP_PING, OP_PONG = 0, 1, 2, 8, 9, 10
 
 
-# ══ независимая серверная сторона WebSocket (RFC 6455 по тексту, без daiver.browser.ws) ═══════════════════════════════════════════
+# ══ независимая серверная сторона WebSocket (RFC 6455 по тексту, без forge_ui.browser.ws) ═══════════════════════════════════════════
 
 def xor_mask(data: bytes, key: bytes) -> bytes:
     """RFC 6455 §5.3 буквально: j = i MOD 4, octet_i XOR key_j."""
@@ -1805,7 +1805,7 @@ class StopAnswer(unittest.TestCase):
         self.assertIn("не скачивай и не ставь", ans["nextStep"])
         json.dumps(ans)
 
-# ══ daiver_capabilities ═══════════════════════════════════════════════════════════════════════════════════════════════════════════
+# ══ forge_ui_capabilities ═══════════════════════════════════════════════════════════════════════════════════════════════════════════
 
 class Capabilities(FindBase):
     KEYS = ["ready", "browser", "node", "typescript", "playwright", "vision", "warnings"]
@@ -1869,7 +1869,7 @@ class Capabilities(FindBase):
     @unittest.skipUnless(POSIX, "фейковый браузер — shell-скрипт")
     def test_the_config_of_the_repo_reaches_the_search(self):
         exe = self.exe("tools", "chrome", text="#!/bin/sh\necho 'Google Chrome 130.1.2.3'\n")
-        self.write(".daiver/config.yaml", f"verify:\n  browserPath: {exe}\n")
+        self.write(".forge-ui/config.yaml", f"verify:\n  browserPath: {exe}\n")
         out = CA.capabilities(self.repo, env={"PATH": ""}, platform="linux", which=lambda n, path=None: None)
         self.assertEqual((out["browser"]["found"], out["browser"]["source"], out["browser"]["version"]), (True, "config.browserPath", "130.1.2.3"))
 
@@ -1917,7 +1917,7 @@ class Capabilities(FindBase):
         on = self.caps()["vision"]
         self.assertEqual(on, {"enabled": True, "note": CA.VISION_ON})
         self.assertIn("не загружается наружу", on["note"])
-        self.write(".daiver/config.yaml", "verify:\n  vision: off\n")
+        self.write(".forge-ui/config.yaml", "verify:\n  vision: off\n")
         off = self.caps()["vision"]
         self.assertEqual(off, {"enabled": False, "note": CA.VISION_OFF})
         self.assertIn("skipped", off["note"])
@@ -1925,7 +1925,7 @@ class Capabilities(FindBase):
     @unittest.skipUnless(POSIX, "фейковый браузер — shell-скрипт")
     def test_warnings_are_the_ones_a_human_must_hear(self):
         self.browser("Chromium 100.0.4896.60")
-        self.write(".daiver/config.yaml", "verify:\n  browserChannel: nonsense\n  viewport: {width: 1.5, height: 2}\n")
+        self.write(".forge-ui/config.yaml", "verify:\n  browserChannel: nonsense\n  viewport: {width: 1.5, height: 2}\n")
         out = self.caps(platform="linux")
         self.assertEqual(len(out["warnings"]), 2, out["warnings"])
         self.assertTrue(any("109" in w and "100.0.4896.60" in w for w in out["warnings"]))
@@ -1933,26 +1933,26 @@ class Capabilities(FindBase):
         self.assertFalse(any("viewport" in w for w in out["warnings"]), "чужие предупреждения конфига сюда не относятся")
 
     def test_the_tool_is_in_the_registry_takes_no_arguments_and_answers_like_the_function(self):
-        from daiver import tools as T
-        tool = T.TOOLS["daiver_capabilities"]
+        from forge_ui import tools as T
+        tool = T.TOOLS["forge_ui_capabilities"]
         self.assertEqual(tool["schema"], {"type": "object", "properties": {}, "additionalProperties": False})
         for word in ("CHROMIUM_EXECUTABLE_PATH", "no-browser", "не скачивай и не ставь", "playwright", "vision", "Только читает"):
             self.assertIn(word, tool["description"])
-        out = T.call("daiver_capabilities", self.repo, {})
+        out = T.call("forge_ui_capabilities", self.repo, {})
         self.assertEqual(list(out)[-6:], self.KEYS[1:])
         with self.assertRaises(T.ToolError):
-            T.call("daiver_capabilities", self.repo, {"browser": "x"})
+            T.call("forge_ui_capabilities", self.repo, {"browser": "x"})
 
     def test_the_tool_works_over_json_rpc_in_a_separate_process(self):
-        server = HERE.parents[2] / "hooks" / "daiver_mcp.py"
+        server = HERE.parents[2] / "hooks" / "forge_ui_mcp.py"
         msgs = [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "daiver_capabilities", "arguments": {}}},
-                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "daiver_capabilities", "arguments": {"x": 1}}}]
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "forge_ui_capabilities", "arguments": {}}},
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "forge_ui_capabilities", "arguments": {"x": 1}}}]
         env = dict(os.environ, **{BF.BROWSER_ENV: str(self.t / "no-such-browser")})
         r = subprocess.run([sys.executable, "-X", "utf8", str(server), "--project-root", str(self.repo)], input="".join(json.dumps(m) + "\n" for m in msgs),
                            capture_output=True, text=True, encoding="utf-8", timeout=60, env=env)
         out = [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
-        self.assertIn("daiver_capabilities", {t["name"] for t in out[0]["result"]["tools"]})
+        self.assertIn("forge_ui_capabilities", {t["name"] for t in out[0]["result"]["tools"]})
         body = json.loads(out[1]["result"]["content"][0]["text"])
         self.assertEqual((body["ready"], body["blocked"]), (False, "no-browser"))
         self.assertIn("файла нет", body["browser"]["reason"])
@@ -1982,7 +1982,7 @@ class NoDownloads(FindBase):
     def test_the_browser_package_has_no_network_libraries_and_runs_no_command_but_taskkill(self):
         banned = {"urllib.request", "urllib.error", "http", "http.client", "http.server", "ftplib", "smtplib", "xmlrpc", "xmlrpc.client",
                   "socketserver", "ssl", "webbrowser", "ensurepip", "pip", "requests", "urllib3", "asyncio", "telnetlib", "poplib", "imaplib"}
-        base = HERE / "daiver"
+        base = HERE / "forge_ui"
         files = sorted((base / "browser").glob("*.py")) + [base / "capabilities.py", base / "proc.py"]
         runners = {"run", "Popen", "call", "check_call", "check_output", "popen_group", "system"}
         literal_commands: List[str] = []
@@ -2407,7 +2407,7 @@ class LaunchFake(LaunchBase):
 HOST = '''
 import signal, sys, time
 sys.path.insert(0, {scripts!r})
-from daiver.browser import cdp as C
+from forge_ui.browser import cdp as C
 {before}
 chrome = C.Chrome.launch({exe!r}, temp_root={tmp!r}, launch_timeout=20)
 print("READY", chrome.proc.pid, chrome.profile, flush=True)

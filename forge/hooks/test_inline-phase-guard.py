@@ -412,16 +412,16 @@ def _mcp(tool: str, server: str = "forge-ui") -> str:
 
 # что главный агент НЕ вызывает на шаге (продуктивное) — по задаче 3.4 и её заметкам (2.6, 3.1, 3.2)
 PRODUCTIVE = {
-    "ui-design": ("daiver_pixso_pull", "daiver_normalize", "daiver_resolve_candidates", "daiver_resolve_query",
-                  "daiver_resolve_finalize", "daiver_resolve_report", "daiver_plan_write", "daiver_plan_contract"),
-    "ui-build": ("daiver_build_state", "daiver_build_state_set", "daiver_svg_assets"),
-    "ui-verify": ("daiver_screenshot", "daiver_code_compare", "daiver_verify_state", "daiver_verify_state_record", "daiver_verify_compare", "daiver_render_reference", "daiver_visual_diff", "daiver_visual_review", "daiver_verify_report", "daiver_e2e_plan", "daiver_e2e_run"),
+    "ui-design": ("forge_ui_pixso_pull", "forge_ui_normalize", "forge_ui_resolve_candidates", "forge_ui_resolve_query",
+                  "forge_ui_resolve_finalize", "forge_ui_resolve_report", "forge_ui_plan_write", "forge_ui_plan_contract"),
+    "ui-build": ("forge_ui_build_state", "forge_ui_build_state_set", "forge_ui_svg_assets"),
+    "ui-verify": ("forge_ui_screenshot", "forge_ui_code_compare", "forge_ui_verify_state", "forge_ui_verify_state_record", "forge_ui_verify_compare", "forge_ui_render_reference", "forge_ui_visual_diff", "forge_ui_visual_review", "forge_ui_verify_report", "forge_ui_e2e_plan", "forge_ui_e2e_run"),
 }
 # читающие и «оркестраторские» инструменты — свободны на любом шаге: иначе оркестратор заблокировал бы собственную работу
-FREE_TOOLS = ("daiver_status", "daiver_init", "daiver_map_append", "daiver_map_lookup", "daiver_outline", "daiver_section",
-              "daiver_source_nodes", "daiver_ds_inventory", "daiver_ds_lookup", "daiver_ds_details", "daiver_ds_requirements",
-              "daiver_color_tokens", "daiver_spec", "daiver_track_manifest", "daiver_capabilities", "daiver_frame_states",
-              "daiver_frame_baseline", "daiver_propose_sources", "daiver_directive", "daiver_run")
+FREE_TOOLS = ("forge_ui_status", "forge_ui_init", "forge_ui_map_append", "forge_ui_map_lookup", "forge_ui_outline", "forge_ui_section",
+              "forge_ui_source_nodes", "forge_ui_ds_inventory", "forge_ui_ds_lookup", "forge_ui_ds_details", "forge_ui_ds_requirements",
+              "forge_ui_color_tokens", "forge_ui_spec", "forge_ui_track_manifest", "forge_ui_capabilities", "forge_ui_frame_states",
+              "forge_ui_frame_baseline", "forge_ui_propose_sources", "forge_ui_directive", "forge_ui_run")
 
 
 class TPhaseTools(unittest.TestCase):
@@ -454,7 +454,7 @@ class TPhaseTools(unittest.TestCase):
         sid = "e2e-" + uuid.uuid4().hex
         with tempfile.TemporaryDirectory() as d:
             tmp = Path(d); _make_ui(tmp, "ui-design")
-            payload = {"tool_name": _mcp("daiver_plan_write"), "session_id": sid, "tool_input": {}}
+            payload = {"tool_name": _mcp("forge_ui_plan_write"), "session_id": sid, "tool_input": {}}
             self.assertEqual(_run(tmp, payload), 2, "без отметки — это оркестратор inline")
             subagent_scope.enter(sid, "general-purpose-1", "general-purpose")
             try:
@@ -488,16 +488,16 @@ class TPhaseTools(unittest.TestCase):
     def test_nothing_is_blocked_when_the_run_is_over_or_absent(self):
         with tempfile.TemporaryDirectory() as d:
             tmp = Path(d); _make_ui(tmp, None)
-            self.assertEqual(_run(tmp, {"tool_name": _mcp("daiver_plan_write"), "tool_input": {}}), 0)
+            self.assertEqual(_run(tmp, {"tool_name": _mcp("forge_ui_plan_write"), "tool_input": {}}), 0)
         with tempfile.TemporaryDirectory() as d:
-            self.assertEqual(_run(Path(d), {"tool_name": _mcp("daiver_plan_write"), "tool_input": {}}), 0)
+            self.assertEqual(_run(Path(d), {"tool_name": _mcp("forge_ui_plan_write"), "tool_input": {}}), 0)
 
     def test_the_back_end_runs_are_untouched(self):
         """Другая ветка: те же имена инструментов ничего не значат; чужие MCP (Jira) не судятся вовсе."""
         for skill_step in ("04-build-T1", "02-design", "03-jira", "02-sdd"):
             with tempfile.TemporaryDirectory() as d:
                 tmp = Path(d); _make(tmp, skill_step)
-                for name in (_mcp("daiver_plan_write"), _mcp("daiver_build_state_set"), "mcp__atlassian__create_issue",
+                for name in (_mcp("forge_ui_plan_write"), _mcp("forge_ui_build_state_set"), "mcp__atlassian__create_issue",
                              "mcp__jira__jira_create_issue", "mcp__confluence__search"):
                     with self.subTest(step=skill_step, tool=name):
                         self.assertEqual(_run(tmp, {"tool_name": name, "tool_input": {"summary": "x"}}), 0)
@@ -509,7 +509,7 @@ class TPhaseTools(unittest.TestCase):
             ov.mkdir()
             (ov / "subagent-origin.json").write_text(json.dumps({"reason": "agent недоступен", "step_id": "ui-design"}),
                                                      encoding="utf-8")
-            rc, err = _run_full(tmp, {"tool_name": _mcp("daiver_plan_write"), "tool_input": {}})
+            rc, err = _run_full(tmp, {"tool_name": _mcp("forge_ui_plan_write"), "tool_input": {}})
             self.assertEqual(rc, 0, err)
             self.assertIn("WARN", err)
 

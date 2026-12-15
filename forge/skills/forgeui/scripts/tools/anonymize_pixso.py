@@ -21,8 +21,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from daiver.pixso import anonymize as A  # noqa: E402
-from daiver.pixso import dsl as D  # noqa: E402
+from forge_ui.pixso import anonymize as A  # noqa: E402
+from forge_ui.pixso import dsl as D  # noqa: E402
 
 
 def main(argv=None) -> int:

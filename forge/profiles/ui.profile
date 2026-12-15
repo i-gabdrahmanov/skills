@@ -3,6 +3,7 @@
 # и doctor.py — в таргете как .gigacode/.forge-profile. Хуки (control-plane) едут целиком.
 profile ui
 skill forgeui
+skill design-analyst
 skill pipeline-state
 skill config-helper
 # только скрипты: их импортируют хуки и брифы (pipeline_phases, resolve_phases, skill_paths,

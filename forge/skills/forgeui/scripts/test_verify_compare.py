@@ -1,4 +1,4 @@
-"""test_verify_compare.py — `daiver_verify_compare`: id, свёртка, жизненный цикл, метрики, конвейер и инструмент (задача 4.6, спека §14.4.6–14.4.7,
+"""test_verify_compare.py — `forge_ui_verify_compare`: id, свёртка, жизненный цикл, метрики, конвейер и инструмент (задача 4.6, спека §14.4.6–14.4.7,
 §16, INV-C25, C28, QG-U16, U17, F2, F4, X3).
 
 Пинит: id не от значений (X3) и общий у DOM- и код-гейта; свёртку 12 строк с одним неверным gap в один дефект с coverage и то, что общий предок
@@ -17,14 +17,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from daiver import canon as C  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver.ingest import pixso as PX  # noqa: E402
-from daiver.verify import group as G  # noqa: E402
-from daiver.verify import ids as I  # noqa: E402
-from daiver.verify import impl_model as IM  # noqa: E402
-from daiver.verify import lifecycle as LC  # noqa: E402
-from daiver.verify import verify_compare as VC  # noqa: E402
+from forge_ui import canon as C  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui.ingest import pixso as PX  # noqa: E402
+from forge_ui.verify import group as G  # noqa: E402
+from forge_ui.verify import ids as I  # noqa: E402
+from forge_ui.verify import impl_model as IM  # noqa: E402
+from forge_ui.verify import lifecycle as LC  # noqa: E402
+from forge_ui.verify import verify_compare as VC  # noqa: E402
 from test_check import real_page  # noqa: E402
 from test_ds_gate import APP, HDR, btn_design, library, plan_of  # noqa: E402
 from test_match import FIXTURE, D, P, T as TXT, box, comp, page, screen  # noqa: E402
@@ -72,7 +72,7 @@ class Ids(unittest.TestCase):
         self.assertEqual(I.signature(None), "")
 
     def test_code_gate_uses_the_same_function(self):
-        from daiver.verify import code_compare as CC
+        from forge_ui.verify import code_compare as CC
         self.assertIs(CC.defect_id, I.defect_id)
 
 
@@ -174,6 +174,17 @@ class Lifecycle(unittest.TestCase):
 
 
 class Pipeline(unittest.TestCase):
+    def test_missing_export_data_remains_visible_even_without_blocking_defects(self):
+        design = {'root': screen([TXT('d:text', 'Название')]), 'stats': {
+            'materialization': {'diagnostics': {'MISSING_COMPONENT_DEFINITION': {'count': 1, 'examples': [{'id': 'missing'}]}},
+                                'counts': {'overridesUnmatched': 1}, 'overridesUnmatched': [{'id': 'switch', 'text': 'Подпись'}]},
+            'styles': {'unresolvedStyles': {'fill': {'count': 1, 'ids': ['style:1']}}}}}
+        res = report(design, page([P('p:text', 'Название')]))
+        self.assertEqual(res['counts']['blocking'], 0)
+        self.assertTrue(res['unverified']['designData']['incomplete'])
+        self.assertIn('UNMATCHED_OVERRIDE', res['nextStep'])
+        self.assertIn('MISSING_STYLE', res['unverified']['summary'])
+
     @classmethod
     def setUpClass(cls):
         cls.design = PX.normalize_doc(json.loads(FIXTURE.read_text(encoding="utf-8")), "sha")["root"]
@@ -331,7 +342,7 @@ class World(unittest.TestCase):
         node = TB.frame("Page", [TB.leaf("t1", name="t1", text="Заголовок"), TB.leaf("t2", name="t2", text="Описание")],
                         name=TB.autoname("Page"), layout={"direction": "column", "gap": 8})
         TB.make_world(self.root, node)
-        self.verify = self.root / ".daiver" / "tracks" / TB.TRACK / "verify"
+        self.verify = self.root / ".forge-ui" / "tracks" / TB.TRACK / "verify"
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -343,7 +354,7 @@ class World(unittest.TestCase):
         return d.relative_to(self.root).as_posix()
 
     def call(self, name, **kw):
-        return T.call("daiver_verify_compare", self.root, dict({"track": self.TB.TRACK, "iterationDir": f".daiver/tracks/{self.TB.TRACK}/verify/{name}"}, **kw))
+        return T.call("forge_ui_verify_compare", self.root, dict({"track": self.TB.TRACK, "iterationDir": f".forge-ui/tracks/{self.TB.TRACK}/verify/{name}"}, **kw))
 
     def read(self, name, file):
         return json.loads((self.verify / name / file).read_text(encoding="utf-8"))
@@ -357,7 +368,7 @@ class World(unittest.TestCase):
         s = self.read("iter-1", "compare-summary.json")
         self.assertEqual((s["frame"], s["gates"]["match"], s["defectIds"]), ("main", "pass", []))
         self.assertTrue(s["pairs"])
-        self.assertEqual(self.read("iter-1", "impl-model.json")["daiver"]["sourceFormat"], "dom")
+        self.assertEqual(self.read("iter-1", "impl-model.json")["forge_ui"]["sourceFormat"], "dom")
         self.assertFalse(s["ds"]["ran"])
 
     def test_changed_text_is_a_defect_with_lifecycle_across_iterations(self):
@@ -416,20 +427,20 @@ class World(unittest.TestCase):
     def test_the_code_gate_reads_the_summary_this_tool_wrote(self):
         self.put("iter-1", snapshot(["Заголовок", "Описание"]))
         self.call("iter-1")
-        from daiver.verify import code_compare as CC
+        from forge_ui.verify import code_compare as CC
         dom = CC._dom_summary(self.verify / "iter-1" / "compare-summary.json")
         self.assertTrue(dom["pairs"] and dom["defectIds"] == [])
 
     def test_errors_are_named(self):
         with self.assertRaises(T.ToolError) as cm:
             self.call("iter-9")
-        self.assertIn("daiver_screenshot", str(cm.exception))
+        self.assertIn("forge_ui_screenshot", str(cm.exception))
         with self.assertRaises(T.ToolError):
-            T.call("daiver_verify_compare", self.root, {"track": self.TB.TRACK, "iterationDir": "src/x"})
+            T.call("forge_ui_verify_compare", self.root, {"track": self.TB.TRACK, "iterationDir": "src/x"})
         with self.assertRaises(T.ToolError):
-            T.call("daiver_verify_compare", self.root, {"track": self.TB.TRACK})
+            T.call("forge_ui_verify_compare", self.root, {"track": self.TB.TRACK})
         with self.assertRaises(T.ToolError):
-            T.call("daiver_verify_compare", self.root, {"track": "NOPE-1", "iterationDir": ".daiver/tracks/NOPE-1/verify/i"})
+            T.call("forge_ui_verify_compare", self.root, {"track": "NOPE-1", "iterationDir": ".forge-ui/tracks/NOPE-1/verify/i"})
         d = self.verify / "iter-1"
         d.mkdir(parents=True)
         (d / "snapshot.json").write_text("не json", encoding="utf-8")
