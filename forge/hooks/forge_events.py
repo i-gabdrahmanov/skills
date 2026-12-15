@@ -35,6 +35,7 @@ Append-only лог даёт то же свойство другим примит
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
@@ -43,8 +44,8 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _project import (append_locked, approvals_dir, gate_result_path, ground_dir,  # noqa: E402
-                      judge_path, origin_path, override_path, state_dir)
+from _project import (append_locked, approvals_dir, feature_docs_dir, gate_result_path,  # noqa: E402
+                      ground_dir, judge_path, origin_path, override_path, safe_slug, state_dir)
 
 EVENTS_FILE = "events.jsonl"
 APPROVALS_FILE = "approvals.jsonl"
@@ -234,8 +235,13 @@ def gate(root: Path, skill: str, feature: str, step_id: str,
                           produced_by="record_gate")
 
 
+TASK_JUDGES = frozenset(("build-judge", "reuse-judge"))
+SCOPED_JUDGES = TASK_JUDGES | {"red-judge"}
+
+
 def judge(root: Path, skill: str, feature: str, name: str,
-          events: Optional[list[dict]] = None, *, layer: Optional[str] = None) -> Optional[dict]:
+          events: Optional[list[dict]] = None, *, layer: Optional[str] = None,
+          step_id: Optional[str] = None) -> Optional[dict]:
     """Вердикт судьи (run_judge). None — судья не отработал.
 
     `layer` — какой СЛОЙ вердикта нужен. У гибридного судьи их два, и оба живут в одном
@@ -253,6 +259,12 @@ def judge(root: Path, skill: str, feature: str, name: str,
     Записи БЕЗ поля layer (прогоны до тегирования) считаются входными — совместимость.
     """
     ev = events if events is not None else read_events(root, skill, feature)
+    if step_id is not None:
+        boundary = _reopen_boundary(ev, step=step_id)
+        return next((record for record in reversed(ev[boundary + 1:])
+                     if _authentic(record, "judge") and record.get("judge") == name
+                     and record.get("step_id") == step_id
+                     and (layer is None or record.get("layer") == layer)), None)
     boundary = _reopen_boundary(ev, judge_name=name)
     if layer is None:
         rec = _last(ev, "judge", match={"judge": name}, boundary=boundary)
@@ -270,20 +282,43 @@ def judge(root: Path, skill: str, feature: str, name: str,
     return _legacy_marker(judge_path(root, skill, feature, name), produced_by="run_judge")
 
 
+def legacy_completed_red(root: Path, skill: str, feature: str, step: str,
+                         events: list[dict]) -> Optional[dict]:
+    """Совместимость для зависимости, закрытой до привязки RED-вердиктов к задаче."""
+    if _reopen_boundary(events, step=step) >= 0:
+        return None
+    boundary = _reopen_boundary(events, judge_name="red-judge")
+    verdict = _last(events, "judge",
+                    match={"judge": "red-judge", "step_id": None}, boundary=boundary)
+    if verdict is not None or boundary >= 0:
+        return verdict
+    return _legacy_marker(judge_path(root, skill, feature, "red-judge"), produced_by="run_judge")
+
+
 def override(root: Path, skill: str, feature: str, name: str,
-             events: Optional[list[dict]] = None) -> Optional[dict]:
+             events: Optional[list[dict]] = None, *, step_id: Optional[str] = None) -> Optional[dict]:
     """Ручное снятие блокировки (override_judge, R4). None — нет либо отозван.
 
     Отзыв (бывший `--remove`, удалявший файл) — это запись revoked:true: снятие гейта
     остаётся в истории, а не исчезает бесследно."""
     ev = events if events is not None else read_events(root, skill, feature)
-    boundary = _reopen_boundary(ev, override_target=name)
-    rec = _last(ev, "override", match={"target": name}, boundary=boundary)
+    if step_id is None:
+        boundary = _reopen_boundary(ev, override_target=name)
+        rec = _last(ev, "override", match={"target": name}, boundary=boundary)
+    else:
+        boundary = _reopen_boundary(ev, step=step_id)
+        rec = next((r for r in reversed(ev[boundary + 1:]) if _authentic(r, "override")
+                    and r.get("target") == name
+                    and (r.get("step_id") == step_id
+                         or (r.get("revoked") and not r.get("step_id")))), None)
     if rec is not None:
         return None if rec.get("revoked") else rec
     if boundary >= 0:
         return None  # откат забрал и снятие гейта: новое согласие — новый override
-    return _legacy_marker(override_path(root, skill, feature, name), require_provenance=False)
+    legacy = _legacy_marker(override_path(root, skill, feature, name), require_provenance=False)
+    if step_id is not None and (not legacy or legacy.get("step_id") != step_id):
+        return None
+    return legacy
 
 
 def overrides(root: Path, skill: str, feature: str,
@@ -369,6 +404,10 @@ def approval(root: Path, key: str) -> Optional[dict]:
 #   git-discard             — git reset --hard / clean -f / checkout . стирают незакоммиченное.
 CONSENT_PREFIXES = ("gate-override", "rollback", "skip-judges", "policy-repin",
                     "policy-downgrade", "acceptance", "abandon", "archive-force", "git-discard",
+                    "security-review", "human-approval", "change-advisory", "jira-create",
+                    # pause-<F>: прогон на паузе выпадает из резолва активного — гейты его
+                    # фазы перестают действовать. Самовыписанная пауза = сам снял с себя TDD/SoD.
+                    "pause",
                     # tech-plan-<F>: утверждение плана техзадачи ЗАДАЁТ скоуп записи (targets)
                     # и разрешённый diff (expected_changes). Самовыписанное согласие = сам себе
                     # расширил, что можно менять, — тот же класс, что снятие гейта.
@@ -397,7 +436,8 @@ CONSENT_PREFIXES = ("gate-override", "rollback", "skip-judges", "policy-repin",
                     # держалась одной прозой (аудит 2026-11-07). jira-plan — перед созданием задач во
                     # внешнем трекере (необратимо), fix-plan — утверждение фикс-плана, brd/sdd-approved —
                     # закрытие документных гейтов. UI-ключи (ui-spec-approved-*) — отдельной задачей.
-                    "jira-plan", "fix-plan", "brd-approved", "sdd-approved")
+                    "jira-plan", "fix-plan", "brd-approved", "sdd-approved", "design-approved",
+                    "merge-plan")
 
 
 def consent_required(key: str) -> bool:
@@ -470,8 +510,26 @@ def consent_quote_problem(quote: str) -> Optional[str]:
 
 def file_sha256(path: Path) -> str:
     """sha256 содержимого файла (привязка согласия/снимка к конкретной версии артефакта)."""
-    import hashlib
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def design_approval_digest(project: Path, feature: str) -> str:
+    """SHA-256 пары канонических артефактов 02-design для этой фичи."""
+    return _design_digest(feature_docs_dir(project) / safe_slug(feature))
+
+
+def _design_digest(directory: Path) -> str:
+    return hashlib.sha256(
+        bytes.fromhex(file_sha256(directory / "tech-design.md"))
+        + bytes.fromhex(file_sha256(directory / "task-plan.json"))
+    ).hexdigest()
+
+
+def design_judge_inputs(directory: Path) -> dict:
+    """Хеши артефактов и версия обязательных проверок design-judge."""
+    return {"design_sha256": _design_digest(directory),
+            "sdd_sha256": file_sha256(directory / "sdd.md"),
+            "design_check_version": 1}
 
 
 def revoke_approval(root: Path, key: str, reason: str = "") -> dict:

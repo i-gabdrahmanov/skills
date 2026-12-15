@@ -1,11 +1,11 @@
 # component-map.yaml — maps "component on the mockup → library component".
 # This is the team's accumulated knowledge: for each confirmed heuristic resolution
-# the agent offers to add a rule here (daiver_map_append).
+# the agent offers to add a rule here (forge-ui_map_append).
 # Rule formats — see docs/mapping-guide.md.
 
 library:
   name: "@sber-space-ui/react"
-  # The storybook MCP server is set in daiver.config.yaml (library.storybookMcp), not here.
+  # The storybook MCP server is set in forge-ui.config.yaml (library.storybookMcp), not here.
   # Default component import.
   #   named: true  → import { Badge } from "@scope/ui"   (named export)
   #   named: false → import Badge from "@scope/ui/Badge" (default export)
@@ -90,5 +90,5 @@ icons:
   # What to do with an icon that can't be confidently mapped to a library icon:
   #   ask (default) — ask the user which library icon to use;
   #   keep-name     — use the mockup name as is (only when names match the library).
-  # daiver NEVER hand-authors an inline <svg> for an icon — when unsure, it asks.
+  # forge-ui NEVER hand-authors an inline <svg> for an icon — when unsure, it asks.
   fallback: ask # ask | keep-name

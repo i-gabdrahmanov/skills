@@ -172,6 +172,42 @@ class T(unittest.TestCase):
                              f"cwd=подкаталог должен резолвиться в toplevel; stderr: {r.stderr}")
 
 
+class RedSignature(unittest.TestCase):
+    def test_three_guards_allow_only_declared_new_signature_after_test_writer(self):
+        import forge_events as FE
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            step = "04-test-T1"
+            target = "app/src/main/java/x/Resolver.java"
+            test = "app/src/test/java/x/ResolverTest.java"
+            _seed_full(root, [{"id": step, "status": "in_progress"}])
+            _seed_taskplan(root, [{"id": "T1", "artifacts": [target]}])
+            (root / test).parent.mkdir(parents=True)
+            (root / test).write_text("class ResolverTest {}")
+            signature = ("package x; public class Resolver { public int value() "
+                         "{ throw new java.lang.UnsupportedOperationException(); } }")
+
+            def send(hook, content, path=target, tool="Write"):
+                payload = json.dumps({"cwd": str(root), "tool_name": tool,
+                                      "tool_input": {"file_path": path, "content": content}})
+                return subprocess.run([sys.executable, str(HOOK.with_name(hook))], input=payload,
+                                      capture_output=True, text=True, timeout=30)
+
+            self.assertEqual(send("tdd-guard.py", signature).returncode, 2)
+            FE.append_event(root, "feature-pipeline", "exp", "origin", step_id=step, test_files=[test])
+            for hook in ("tdd-guard.py", "sod-enforcer.py", "eval-guard.py"):
+                with self.subTest(hook=hook):
+                    self.assertEqual(send(hook, signature).returncode, 0)
+            for hook in ("tdd-guard.py", "sod-enforcer.py"):
+                implementation = signature.replace("throw new java.lang.UnsupportedOperationException();",
+                                                   "return 42;")
+                self.assertEqual(send(hook, implementation).returncode, 2)
+                self.assertEqual(send(hook, signature, tool="Edit").returncode, 2)
+            (root / target).parent.mkdir(parents=True)
+            (root / target).write_text(signature)
+            self.assertEqual(send("tdd-guard.py", signature).returncode, 2)
+
+
 class PerTaskBindingWithoutInProgress(unittest.TestCase):
     """Регресс: привязка блока к КОНКРЕТНОЙ задаче держалась на статусе `in_progress`, которого
     на живых прогонах нет. Хук уходил в консервативный фолбэк «любой pending test-шаг блокирует

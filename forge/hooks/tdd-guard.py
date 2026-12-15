@@ -231,6 +231,10 @@ def main() -> int:
     cfg = load_project_config(root)
     quality_cfg = cfg.get("quality") or {}
 
+    if len(writes) == 1 and "src/main/java/" in str(writes[0][0]).replace("\\", "/"):
+        from _tdd_stub import allows
+        if allows(root, cwd, tool_name, tool_input):
+            return 0
     for target, content in writes:
         rc = _check_write(root, cfg, quality_cfg, target, content)
         if rc:

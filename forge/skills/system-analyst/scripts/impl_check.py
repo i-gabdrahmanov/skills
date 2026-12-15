@@ -8,9 +8,8 @@
 Что сверяется по каждой задаче плана (детерминированно, без LLM):
   • artifacts — новые файлы задачи лежат в коде (тот же суффиксный матч, что у гейта сборки
     check_build.py: пути в плане бывают от корня репо и от module/src/main/java);
-  • reuses    — изменяемые существующие файлы на месте и ТРОНУТЫ с начала прогона (git: коммит
-    после started_at манифеста либо незакоммиченная правка). Нетронутый reuse — пометка, не
-    отказ: правка могла оказаться не нужна, но мастер должен это знать;
+  • reuses — переиспользуемые файлы на месте. changes — обязательные правки, проверяемые
+    относительно baseline прогона или по git-истории для старого прогона без baseline;
   • шаг сборки задачи в манифесте прогона (04-build-<id>; у forgefix — fix-green) закрыт;
   • КРИТЕРИИ ПРИЁМКИ: у каждого (кроме задач, освобождённых от тестов) в коде есть тест с
     маркером `@acceptance <фича>:<задача>.<n>` (check_acceptance.py), и последний гейт шага
@@ -26,7 +25,7 @@
                no-test (у критерия нет теста) | unverified (тесты критериев есть, но гейт
                приёмки на шаге сборки не проходил) | unconfirmed (ручной критерий человек
                не подтвердил).
-Статус фичи:   implemented | partial | not-implemented | no-plan.
+Статус фичи:   implemented | partial | not-implemented | no-plan | invalid-plan.
 
 Usage:
     impl_check.py --project-root <root> --docs <каталог доков фичи> [--feature F] [--json]
@@ -43,7 +42,8 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 _FP = SCRIPT_DIR.parents[1] / "feature-pipeline" / "scripts"
 _HOOKS = SCRIPT_DIR.parents[2] / "hooks"
-for _p in (_FP, _HOOKS):
+_STATE = SCRIPT_DIR.parents[1] / "pipeline-state" / "scripts"
+for _p in (_FP, _HOOKS, _STATE):
     if str(_p) not in sys.path and _p.is_dir():
         sys.path.insert(0, str(_p))
 
@@ -89,49 +89,72 @@ def _git(root: Path, *args: str) -> "str | None":
     return r.stdout if r.returncode == 0 else None
 
 
-def _touched(root: Path, path: Path, since: "str | None") -> "bool | None":
-    """Файл менялся с начала прогона: коммит после since либо правка в рабочем дереве.
-    None — проверить нечем (нет git / нет started_at)."""
+def _touched(root: Path, path: Path, since: "str | None", baseline: "str | None") -> "bool | None":
+    """Сравнение с baseline или изменение по git-истории старого прогона."""
     try:
         rel = str(path.resolve().relative_to(root.resolve()))
     except ValueError:
+        return None
+    if baseline:
+        initial = _git(root, "rev-parse", "--verify", f"{baseline}:{rel}")
+        current = _git(root, "hash-object", "--path", rel, "--", rel)
+        return initial.strip() != current.strip() if initial and current else None
+    if not since:
         return None
     dirty = _git(root, "status", "--porcelain", "--", rel)
     if dirty is None:
         return None
     if dirty.strip():
         return True
-    if not since:
-        return None
     log = _git(root, "log", f"--since={since}", "--format=%H", "-1", "--", rel)
     return None if log is None else bool(log.strip())
+
+
+def _reuse_path(root: Path, ref: str, find_artifact):
+    if "/" in ref or Path(ref).suffix in (".java", ".kt", ".xml", ".sql", ".yml", ".yaml", ".json"):
+        return find_artifact(root, ref)
+    name = ref.rsplit(".", 1)[-1]
+    if "." in ref:
+        return next((p for ext in (".java", ".kt")
+                     if (p := find_artifact(root, ref.replace(".", "/") + ext))), None)
+    hits = [p for ext in (".java", ".kt") for p in root.rglob(name + ext)
+            if "src" in p.relative_to(root).parts]
+    return hits[0] if len(hits) == 1 else None
 
 
 def check(root, docs_dir, feature: "str | None" = None) -> dict:
     """Сверка task-plan.json из docs_dir с кодом под root. Ничего не пишет."""
     import check_build
     root, docs_dir = Path(root), Path(docs_dir)
+    root = root.resolve()
     feature = feature or docs_dir.name
     plan_path = docs_dir / PLAN_NAME
     out = {"status": "no-plan", "plan": str(plan_path), "tasks": [], "done": 0, "total": 0,
            "error": None}
-    if not plan_path.is_file():
+    if not plan_path.exists() and not plan_path.is_symlink():
         out["error"] = f"нет {PLAN_NAME} в {docs_dir} — сверять с кодом нечего"
         return out
     try:
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        out["error"] = f"{PLAN_NAME} нечитаем: {e}"
-        return out
-    tasks = [t for t in (plan.get("tasks") or []) if isinstance(t, dict)]
-    if not tasks:
-        out["error"] = f"в {PLAN_NAME} нет задач"
+        tasks = plan.get("tasks") if isinstance(plan, dict) else None
+        if not isinstance(tasks, list) or not tasks or any(
+                not isinstance(t, dict) or not isinstance(t.get("id"), str) or not t["id"].strip()
+                or any(key in t and (not isinstance(t[key], list)
+                                    or any(not isinstance(item, str) or not item.strip() for item in t[key]))
+                       for key in ("artifacts", "reuses", "changes"))
+                or not isinstance(t.get("acceptance"), list) or not t["acceptance"]
+                for t in tasks) or len({t["id"] for t in tasks}) != len(tasks):
+            raise ValueError("нужен непустой список задач с уникальными ID, приёмкой и массивами путей")
+    except (OSError, ValueError) as e:
+        out.update(status="invalid-plan", error=f"{PLAN_NAME} нечитаем или невалиден: {e}")
         return out
 
     skill, man = _manifest(root, feature)
     steps = {s.get("id"): s.get("status") for s in (man or {}).get("steps", [])
              if isinstance(s, dict)}
     since = (man or {}).get("started_at")
+    from checkpoint import checkpoint_for
+    baseline = checkpoint_for(root, feature, "00-baseline") if man else None
 
     import check_acceptance as CA
     cfg = CA._cfg(root)
@@ -143,18 +166,25 @@ def check(root, docs_dir, feature: "str | None" = None) -> dict:
         missing, found = [], []
         for art in t.get("artifacts") or []:
             p = check_build.find_artifact(root, str(art))
-            (found if p else missing).append(str(art))
-        untouched, absent_reuse = [], []
+            present = p is not None and p.is_file() and p.resolve().is_relative_to(root)
+            (found if present else missing).append(str(art))
+        untouched, absent_reuse, unverified_change = [], [], []
         for ref in t.get("reuses") or []:
-            ref = str(ref)
-            if "/" not in ref and not ref.endswith((".java", ".kt", ".xml", ".sql", ".yml",
-                                                    ".yaml", ".json")):
-                continue          # FQN/голое имя класса: путь не восстановить — не судим
-            p = check_build.find_artifact(root, ref)
-            if p is None:
+            p = _reuse_path(root, ref, check_build.find_artifact)
+            if p is None or not p.is_file() or not p.resolve().is_relative_to(root):
                 absent_reuse.append(ref)
-            elif _touched(root, p, since) is False:
+        for ref in t.get("changes") or []:
+            raw_path = ref.replace("\\", "/")
+            p = root / raw_path
+            if (raw_path.startswith("/") or ":" in raw_path or ".." in Path(raw_path).parts
+                    or not p.is_file() or not p.resolve().is_relative_to(root)):
+                absent_reuse.append(ref)
+                continue
+            touched = _touched(root, p, since, baseline)
+            if touched is False:
                 untouched.append(ref)
+            elif touched is None:
+                unverified_change.append(ref)
         step_id = f"04-build-{tid}"
         if step_id not in steps and skill in _FLAT_BUILD_STEP and len(tasks) == 1:
             step_id = _FLAT_BUILD_STEP[skill]
@@ -172,10 +202,12 @@ def check(root, docs_dir, feature: "str | None" = None) -> dict:
                 a["confirmed"] = bool(gate) and a["status"] == "covered"
         if missing or absent_reuse:
             status = "missing"
-        elif step is not None and step != "completed":
-            status = "not-built"
         elif any(a["status"] == "no-test" for a in acc):
             status = "no-test"
+        elif step != "completed":
+            status = "not-built"
+        elif untouched or unverified_change:
+            status = "unverified-change"
         elif need_tests and not gate:
             status = "unverified"
         elif any(a["status"] == "manual" and not a["confirmed"] for a in acc):
@@ -185,6 +217,8 @@ def check(root, docs_dir, feature: "str | None" = None) -> dict:
         rows.append({"id": tid, "title": str(t.get("title") or ""), "status": status,
                      "found": found, "missing": missing + absent_reuse,
                      "untouched": untouched, "step": step_id,
+                     "unverified_change": unverified_change,
+                     "legacy_reuses": t.get("reuses") or [] if "changes" not in t else [],
                      "step_status": step, "acceptance": acc,
                      "gate_ts": (gate or {}).get("ts")})
 
@@ -196,7 +230,7 @@ def check(root, docs_dir, feature: "str | None" = None) -> dict:
 
 
 def summary(res: dict) -> str:
-    if res["status"] == "no-plan":
+    if res["status"] in ("no-plan", "invalid-plan"):
         return f"с кодом не сверено ({res['error']})"
     return f"код сверен с task-plan: реализовано {res['done']}/{res['total']} задач"
 
@@ -216,11 +250,14 @@ def task_line(r: dict) -> str:
             tail += f"; {len(manual)} — вручную"
         elif acc and not tested:
             tail += "; критерии приёмки тестами не проверяются (задача освобождена от тестов)"
-        if r["untouched"]:
-            tail += f"; не тронуты с начала прогона: {', '.join(r['untouched'])}"
+        if r.get("legacy_reuses"):
+            tail += "; файлы reuses найдены, обязательность правки в плане не указана"
         return f"{head} — {tail}"
     if r["status"] == "missing":
         return f"{head} — НЕ реализована: нет в коде {', '.join(r['missing'])}"
+    if r["status"] == "unverified-change":
+        paths = r["untouched"] + r["unverified_change"]
+        return f"{head} — НЕ подтверждена обязательная правка: {', '.join(paths)}"
     if r["status"] == "no-test":
         n = sum(1 for a in acc if a["status"] == "no-test")
         return f"{head} — НЕ подтверждена: у {n} из {len(tested)} критериев приёмки нет теста"
@@ -277,7 +314,7 @@ def main(argv=None) -> int:
         print(summary(res))
         for r in res["tasks"]:
             print(f"   {'✓' if r['status'] == 'done' else '✗'} {task_line(r)}")
-    return 3 if res["status"] in ("partial", "not-implemented") else 0
+    return 3 if res["status"] in ("partial", "not-implemented", "invalid-plan") else 0
 
 
 if __name__ == "__main__":

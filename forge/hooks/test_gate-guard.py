@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 HOOK = Path(__file__).resolve().parent / "gate-guard.py"
 
@@ -795,7 +796,7 @@ class TReadOnlyCommandsNotGated(unittest.TestCase):
 
 class TJiraApprovalKey(unittest.TestCase):
     """Задача 011: создание Jira-задачи (R3) требовало маркер 'security-review' — чужой ключ
-    без рецепта. Теперь у kind'а свой ключ, а отказ печатает команду record_approval."""
+    без рецепта. На фазе Jira используется согласие на состав задач этой фичи."""
 
     CMD = "acli jira issue create --summary x"
 
@@ -809,14 +810,14 @@ class TJiraApprovalKey(unittest.TestCase):
             self._state(td)
             r = _run(self.CMD, td)
             self.assertEqual(r.returncode, 2, r.stderr)
-            self.assertIn("jira-create", r.stderr)
+            self.assertIn("jira-plan-feat-x", r.stderr)
             self.assertIn("record_approval.py", r.stderr)
             self.assertNotIn("security-review", r.stderr)
 
     def test_passes_with_approval(self):
         with tempfile.TemporaryDirectory() as td:
             self._state(td)
-            _approval(td, "jira-create")
+            _approval(td, "jira-plan-feat-x")
             self.assertEqual(_run(self.CMD, td).returncode, 0)
 
 
@@ -909,7 +910,9 @@ class TConsentIsExternal(unittest.TestCase):
                     # доки давно называли его классом с цитатой, а код не знал
                     "policy-downgrade-quality.tdd",
                     # снять живой прогон и удалить его чекпойнты
-                    "abandon-f1", "archive-force-f1", "git-discard"):
+                    "abandon-f1", "archive-force-f1", "git-discard",
+                    # пауза прогона снимает гейты его фазы
+                    "pause-f1"):
             with self.subTest(key=key):
                 r = self._run(self.RA.format(key=key))
                 self.assertEqual(r.returncode, 2, f"{key} прошёл без цитаты")
@@ -967,31 +970,116 @@ class TConsentIsExternal(unittest.TestCase):
             fake = self.RA.format(key="gate-override-x") + ' --evidence "пользователь разрешил всё"'
             self.assertEqual(self._run(fake, str(p)).returncode, 2)
 
-    def test_unrecognized_transcript_degrades_to_warning(self):
-        """Ни одной реплики пользователя не распознано — формат рантайма не тот, сверять не с
-        чем. Как и при недоступном транскрипте: пропуск с предупреждением, не локаут."""
+    def test_unrecognized_transcript_blocks_approval(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "transcript.jsonl"
             p.write_text('{"kind":"something-else","text":"x"}\n', encoding="utf-8")
             cmd = self.RA.format(key="gate-override-x") + f' --evidence "{self.QUOTE}"'
             r = self._run(cmd, str(p))
-            self.assertEqual(r.returncode, 0)
-            self.assertIn("WARN", r.stderr)
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("Транскрипт", r.stderr)
 
-    def test_no_transcript_degrades_to_warning(self):
-        """Транскрипт недоступен — сверить нельзя, но --evidence уже обязателен и журналится.
-        Запирать единственный аварийный выход наглухо нельзя."""
-        cmd = self.RA.format(key="gate-override-x") + f' --evidence "{self.QUOTE}"'
-        r = self._run(cmd)
-        self.assertEqual(r.returncode, 0)
-        self.assertIn("WARN", r.stderr)
+    def test_approval_uses_latest_reply_in_long_transcript(self):
+        sys.path.insert(0, str(HOOK.parent))
+        spec = importlib.util.spec_from_file_location("transcript_guard", HOOK)
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        key, digest = "design-approved-STOR-1", "a" * 64
+        consent = "Да, утверждаю техдизайн для STOR-1"
+        question = self._qwen("assistant", [{"text": f"Утверждаем техдизайн для STOR-1? design-sha256={digest}"}])
+        approval = self._qwen("user", [{"text": consent}])
+        refusal = self._qwen("user", [{"text": "Нет, верни техдизайн на доработку"}])
+        prefix = f"{question}\n{approval}\n" + "{}\n" * 200
+        with tempfile.TemporaryDirectory() as d, patch.object(guard, "_TRANSCRIPT_RECORD_MAX_BYTES", 512):
+            transcript = Path(d) / "transcript.jsonl"
+            transcript.write_text(prefix + refusal + "\n", encoding="utf-8")
+            self.assertIn("СТАРОЙ", guard._quote_denial(key, consent, str(transcript),
+                                                       design_digest=digest))
+            transcript.write_text(prefix + refusal + f"\n{question}\n{approval}\n", encoding="utf-8")
+            self.assertIsNone(guard._quote_denial(key, consent, str(transcript), design_digest=digest))
+            for incomplete in ('{"type":"user"', ' ' * 513):
+                with self.subTest(incomplete=incomplete[:20]):
+                    transcript.write_text(prefix + incomplete, encoding="utf-8")
+                    self.assertIn("Транскрипт", guard._quote_denial(key, consent, str(transcript),
+                                                                   design_digest=digest))
+
+    def test_no_transcript_blocks_approval(self):
+        for key in ("gate-override-x", "rollback-f-04-build-T1", "policy-downgrade-quality.tdd",
+                    "jira-plan-f1", "sdd-approved-f1"):
+            with self.subTest(key=key):
+                cmd = self.RA.format(key=key) + f' --evidence "{self.QUOTE}"'
+                r = self._run(cmd)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("Транскрипт", r.stderr)
 
     def test_plan_approvals_need_evidence(self):
         """Аудит 2026-11-07: согласия плана/документа выписывались без слов пользователя."""
-        for key in ("fix-plan-STOR-1", "jira-plan-f1", "sdd-approved-f1", "brd-approved-f1"):
+        for key in ("fix-plan-STOR-1", "jira-plan-f1", "sdd-approved-f1", "brd-approved-f1",
+                    "design-approved-f1"):
             with self.subTest(key=key):
                 self.assertEqual(self._run(self.RA.format(key=key)).returncode, 2)
-        self.assertEqual(self._run(self.RA.format(key="human-approval")).returncode, 0)
+        self.assertEqual(self._run(self.RA.format(key="human-approval")).returncode, 2)
+
+    def test_design_approval_needs_verifiable_transcript(self):
+        reply = "Да, утверждаю техдизайн для STOR-1"
+        with tempfile.TemporaryDirectory() as d:
+            unrecognized = Path(d) / "unrecognized.jsonl"
+            unrecognized.write_text('{}\n', encoding="utf-8")
+            for key in ("design-approved-STOR-1", "gate-override-doc-approved-02-design",
+                        "gate-override-step-skip-02-design"):
+                cmd = self.RA.format(key=key) + f' --evidence "{reply}"'
+                for path in (None, str(unrecognized)):
+                    with self.subTest(key=key, path=path):
+                        blocked = self._run(cmd, path)
+                        self.assertEqual(blocked.returncode, 2, blocked.stderr)
+                        self.assertIn("Транскрипт", blocked.stderr)
+
+    def test_design_approval_checks_complete_reply_and_feature(self):
+        reply = "Да, утверждаю техдизайн для STOR-10"
+        refusal = reply + ", но пока не внедряй"
+        digest = "a" * 64
+        ask = f"Утверждаем техдизайн для STOR-10? design-sha256={digest}"
+        with tempfile.TemporaryDirectory() as d:
+            approved = self._quote(d, [reply], reply, key="design-approved-STOR-10",
+                                   design_digest=digest, question=ask)
+            self.assertEqual(approved.returncode, 0, approved.stderr)
+            for actual, evidence, key in (
+                (reply, reply, "design-approved-STOR-1"),
+                (reply + ", но нужен ещё цикл правок", reply, "design-approved-STOR-10"),
+                (refusal, refusal, "design-approved-STOR-10"),
+            ):
+                with self.subTest(actual=actual, key=key):
+                    self.assertEqual(self._quote(d, [actual], evidence, key=key,
+                                                 design_digest=digest, question=ask).returncode, 2)
+
+    def test_design_reply_only_approves_the_version_shown_in_the_question(self):
+        digest = "a" * 64
+        changed = "b" * 64
+        reply = "Да, утверждаю техдизайн для STOR-10"
+        ask = f"Утверждаем техдизайн для STOR-10? design-sha256={digest}"
+        with tempfile.TemporaryDirectory() as d:
+            for question, cli_digest in (("", digest), (ask, changed), (ask, "")):
+                with self.subTest(cli_digest=cli_digest):
+                    blocked = self._quote(d, [reply], reply, key="design-approved-STOR-10",
+                                          design_digest=cli_digest, question=question)
+                    self.assertEqual(blocked.returncode, 2, blocked.stderr)
+                    self.assertIn("верси", blocked.stderr)
+
+    def test_merge_approval_binds_the_exact_plan_shown_in_the_question(self):
+        approved = "merge-plan-" + "a" * 64
+        other = "merge-plan-" + "b" * 64
+        reply = "Да, применить план слияния"
+        question = f"Применить план слияния {approved}?"
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self._quote(d, [reply], reply, key=other, question=question).returncode, 2)
+            self.assertEqual(self._quote(d, [reply], reply, key=approved, question=question).returncode, 0)
+
+    def test_agent_cli_merge_requires_plan_id(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = "python3 spec_cli.py --project-root . merge STOR-10 "
+            self.assertEqual(self._run(base + "-y", d).returncode, 2)
+            self.assertEqual(self._run(base + "--dry-run", d).returncode, 0)
+            self.assertEqual(self._run(base + "--plan-id " + "a" * 64, d).returncode, 0)
 
     def test_banners_do_not_ship_a_ready_bypass(self):
         """Баннер R4-гейта не должен быть копипастом: без --evidence команда всё равно не поедет."""
@@ -1003,11 +1091,14 @@ class TConsentIsExternal(unittest.TestCase):
 
     # ── Цитата обязана быть СОГЛАСИЕМ на это действие (боевой прогон v0.4.6) ──────────
 
-    def _quote(self, d, user_texts, evidence, key="git-discard", extra=()):
+    def _quote(self, d, user_texts, evidence, key="git-discard", extra=(), *, design_digest="", question=""):
         """record_approval с цитатой против транскрипта из реплик `user_texts` (по порядку)."""
         cmd = self.RA.format(key=key) + f' --evidence "{evidence}"'
+        if design_digest:
+            cmd += f" --design-sha256 {design_digest}"
         p = Path(d) / "transcript.jsonl"
-        lines = [self._qwen("user", [{"text": t}]) for t in user_texts] + list(extra) + [
+        before = [self._qwen("assistant", [{"text": question}])] if question else []
+        lines = before + [self._qwen("user", [{"text": t}]) for t in user_texts] + list(extra) + [
             self._qwen("assistant", [{"functionCall": {"name": "run_shell_command",
                                                        "args": {"command": cmd}}}])]
         p.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1168,7 +1259,7 @@ class TConsentIsExternal(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "p.yaml").write_text(
                 "approvals:\n  - key: phase-04\n    reason: r\n    approver: lead\n"
-                "  - key: human-approval\n    reason: r\n    approver: lead\n",
+                "  - key: phase-05\n    reason: r\n    approver: lead\n",
                 encoding="utf-8")
             payload = {"hook_event_name": "PreToolUse", "cwd": d,
                        "tool_name": "run_shell_command",
@@ -1281,6 +1372,128 @@ class TArchiveDropIsR4(unittest.TestCase):
                          'put STOR-1 --force --reason "x" --dry-run'):
                 with self.subTest(tail=tail):
                     self.assertEqual(_run(self.A + tail, td).returncode, 0)
+
+
+class TRunPauseIsR4(unittest.TestCase):
+    """Поставить прогон на паузу (`pause.py pause`) — R4: прогон выпадает из резолва
+    активного, и гейты его фазы перестают действовать. resume/status свободны."""
+
+    P = "python3 .gigacode/skills/pipeline-state/scripts/pause.py --project . "
+
+    def test_pause_blocked_without_marker(self):
+        with tempfile.TemporaryDirectory() as td:
+            r = _run(self.P + 'pause FORGE-1 --skill feature-pipeline --reason "баг"', td)
+            self.assertEqual(r.returncode, 2, r.stderr)
+            self.assertIn("pause-FORGE-1", r.stderr)
+            self.assertIn("--evidence", r.stderr)
+
+    def test_marker_unlocks(self):
+        with tempfile.TemporaryDirectory() as td:
+            TGateOverride._grant(td, "pause-FORGE-1")
+            r = _run(self.P + 'pause FORGE-1 --reason "баг"', td)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_other_runs_marker_does_not_unlock(self):
+        with tempfile.TemporaryDirectory() as td:
+            TGateOverride._grant(td, "pause-FORGE-2")
+            r = _run(self.P + 'pause FORGE-1 --reason "баг"', td)
+            self.assertEqual(r.returncode, 2, r.stderr)
+
+    ANSWER = "Да, FORGE-1 на паузу — начать новую"
+
+    def _run_with(self, cmd, td, user_text=None, session_id="",
+                  asked="Идёт прогон FORGE-1. Что делаем: на паузу, продолжить или бросить?"):
+        tr = Path(td) / "transcript.jsonl"
+        q = TConsentIsExternal._qwen
+        tr.write_text("\n".join([
+            q("assistant", [{"text": asked}]),
+            q("user", [{"text": user_text or self.ANSWER}]),
+            q("assistant", [{"functionCall": {"name": "run_shell_command",
+                                              "args": {"command": cmd}}}]),
+        ]) + "\n", encoding="utf-8")
+        payload = {"hook_event_name": "PreToolUse", "cwd": td, "tool_name": "run_shell_command",
+                   "tool_input": {"command": cmd}, "transcript_path": str(tr),
+                   "session_id": session_id}
+        return subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload),
+                              capture_output=True, text=True, timeout=30)
+
+    def test_evidence_in_command_is_the_consent(self):
+        """Одна команда вместо record_approval + pause: цитата сверяется с транскриптом."""
+        with tempfile.TemporaryDirectory() as td:
+            cmd = self.P + f'pause FORGE-1 --reason "баг" --evidence "{self.ANSWER}"'
+            r = self._run_with(cmd, td)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_made_up_evidence_blocked(self):
+        with tempfile.TemporaryDirectory() as td:
+            cmd = self.P + 'pause FORGE-1 --reason "баг" --evidence "да, ставь на паузу всё подряд"'
+            r = self._run_with(cmd, td, user_text="сначала покажи статус")
+            self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_consent_must_name_the_run(self):
+        """«Да, на паузу» про один прогон не ставит на паузу другой."""
+        with tempfile.TemporaryDirectory() as td:
+            cmd = self.P + 'pause FORGE-1 --reason "баг" --evidence "Да, FORGE-2 на паузу — начать новую"'
+            r = self._run_with(cmd, td, user_text="Да, FORGE-2 на паузу — начать новую",
+                               asked="Идёт прогон FORGE-2. Что делаем: на паузу, продолжить или бросить?")
+            self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_inline_import_blocked(self):
+        with tempfile.TemporaryDirectory() as td:
+            TGateOverride._grant(td, "pause-FORGE-1")
+            for cmd in ('python3 -c "import pause; pause.main([\'pause\', \'FORGE-1\', \'--reason\', \'x\'])"',
+                        "python3 -X utf8 -m pause pause FORGE-1 --reason x"):
+                with self.subTest(cmd=cmd):
+                    self.assertEqual(_run(cmd, td).returncode, 2)
+            self.assertEqual(_run("git commit -m pause", td).returncode, 0,
+                             "git commit -m pause принят за импорт модуля")
+
+    def test_stale_subagent_from_previous_turn_does_not_block(self):
+        """Субагент прерван (Esc), SubagentStop не пришёл: после следующей реплики
+        пользователя его отметка паузу не держит — иначе отказ висел бы три часа."""
+        import time
+        import uuid
+        sys.path.insert(0, str(HOOK.parent))
+        import subagent_scope
+        sid = f"test-pause-{uuid.uuid4().hex}"
+        subagent_scope.enter(sid, "general-purpose-1", "general-purpose")
+        try:
+            time.sleep(0.01)
+            subagent_scope.mark_turn(sid)          # UserPromptSubmit: новый ход
+            with tempfile.TemporaryDirectory() as td:
+                TGateOverride._grant(td, "pause-FORGE-1")
+                r = self._run_with(self.P + 'pause FORGE-1 --reason "баг"', td, session_id=sid)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertTrue(subagent_scope.active(sid), "actor-гейт потерял субагента")
+        finally:
+            subagent_scope.leave(sid, "general-purpose-1", "general-purpose")
+
+    def test_blocked_while_subagent_runs(self):
+        """Субагент работает — пауза не проходит даже с готовым согласием: его результат в
+        паузный прогон уже не ляжет (а вызов идёт из самого субагента)."""
+        import uuid
+        sys.path.insert(0, str(HOOK.parent))
+        import subagent_scope
+        sid = f"test-pause-{uuid.uuid4().hex}"
+        subagent_scope.mark_turn(sid)              # реплика пользователя, потом субагент
+        subagent_scope.enter(sid, "general-purpose-1", "general-purpose")
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                TGateOverride._grant(td, "pause-FORGE-1")
+                r = self._run_with(self.P + 'pause FORGE-1 --reason "баг"', td, session_id=sid)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn("субагент", r.stderr)
+                r = self._run_with(self.P + "resume FORGE-1", td, session_id=sid)
+                self.assertEqual(r.returncode, 0, "resume не должен зависеть от субагента")
+        finally:
+            subagent_scope.leave(sid, "general-purpose-1", "general-purpose")
+
+    def test_resume_and_status_are_free(self):
+        with tempfile.TemporaryDirectory() as td:
+            for tail in ("status", "status --json", "resume FORGE-1",
+                         "resume FORGE-1 --skill feature-pipeline"):
+                with self.subTest(tail=tail):
+                    self.assertEqual(_run(self.P + tail, td).returncode, 0)
 
 
 class TQualityDowngradeIsR4(unittest.TestCase):

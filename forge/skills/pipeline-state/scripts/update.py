@@ -45,7 +45,7 @@ from _util import (gate_result_path, judges_dir, load_project_config, origins_di
                    task_docs_dir as _task_docs_dir)
 import forge_events as FE  # журнал evidence (импорт _util уже положил hooks/ в sys.path)
 import _branches as BR  # реестр плоских веток (fix, tech) — hooks/, как forge_events
-from _project import exclusive_lock, safe_component, install_rel as _install_rel  # noqa: E402
+from _project import exclusive_lock, safe_component, install_rel as _install_rel, run_paused  # noqa: E402
 
 # Соглашение «какие фазы обязаны идти через субагента» — ЕДИНЫЙ источник pipeline_phases
 # (co-located feature-pipeline). best-effort импорт + inline-fallback, чтобы переименование
@@ -154,16 +154,24 @@ def _check_judges(step: dict, project: Path, skill: str, feature: str):
     events = FE.read_events(project, skill, feature)
     blocking = []
     overridden = []
+    step_id = step["id"]
+    design_inputs = None
 
     for judge_name in required:
         # Вердикт — из журнала прогона (kind:"judge", produced_by:"run_judge"); при его
         # отсутствии — из старой раскладки judges/<name>.json (прогон до миграции).
-        verdict = FE.judge(project, skill, feature, judge_name, events=events)
+        task_scoped = judge_name in FE.TASK_JUDGES or (
+            judge_name == "red-judge" and step_id.startswith("04-test-"))
+        scoped = task_scoped or judge_name == "design-judge"
+        verdict = FE.judge(project, skill, feature, judge_name, events=events,
+                           step_id=step_id if scoped else None,
+                           layer="final" if scoped else None)
+        ov = FE.override(project, skill, feature, judge_name, events=events,
+                         step_id=step_id if task_scoped else None)
 
         # 1. Вердикта нет: судья не запускался, либо запись/файл нечитаемы, либо провенанс
         # чужой (подделка не отличается от отсутствия — и в обоих случаях шаг не закрыть).
         if verdict is None:
-            ov = _load_override(project, skill, feature, judge_name)
             if ov:
                 overridden.append(
                     f"⚠️  '{judge_name}' не запускался — пропущен вручную. "
@@ -181,7 +189,6 @@ def _check_judges(step: dict, project: Path, skill: str, feature: str):
         # verdict/checks/summary/step_id. Голый {"passed":true} — не вердикт.
         if (not isinstance(verdict.get("passed"), bool)
                 or not any(k in verdict for k in ("verdict", "checks", "summary", "step_id"))):
-            ov = _load_override(project, skill, feature, judge_name)
             if ov:
                 overridden.append(f"⚠️  '{judge_name}' схема невалидна — пропущен вручную. "
                                   f"Причина: {ov.get('reason', '?')}")
@@ -193,9 +200,27 @@ def _check_judges(step: dict, project: Path, skill: str, feature: str):
             )
             continue
 
+        if judge_name == "design-judge" and verdict["passed"]:
+            try:
+                current = FE.design_judge_inputs(_docs_dir_for(project, skill, feature))
+            except (OSError, ValueError) as exc:
+                problem = f"Входы design-judge недоступны: {exc}"
+            else:
+                problem = None
+                if verdict.get("design_check_version") != current["design_check_version"]:
+                    problem = "design-judge запускался до добавления обязательной проверки разделов"
+                elif any(verdict.get(key) != value for key, value in current.items()):
+                    problem = "design-judge проверял другую версию техдизайна, плана задач или SDD"
+            if problem:
+                if ov:
+                    overridden.append(f"⚠️ {problem}. Причина override: {ov.get('reason', '?')}")
+                else:
+                    blocking.append(f"❌ {problem}. Перезапусти run_judge.py design {feature}.")
+                continue
+            design_inputs = current
+
         # 3. Вердикт есть, но FAIL
         if not verdict.get("passed", False):
-            ov = _load_override(project, skill, feature, judge_name)
             if ov:
                 issues = verdict.get("blocking_issues", [])
                 overridden.append(
@@ -226,6 +251,7 @@ def _check_judges(step: dict, project: Path, skill: str, feature: str):
             f"Шаг {step['id']} не может быть закрыт: {len(blocking)} блокирующих проблем(ы).\n" +
             "\n".join(blocking)
         )
+    return design_inputs
 
 
 def _check_subagent_origin(step: dict, closed_by: str, project: Path, skill: str, feature: str):
@@ -281,10 +307,11 @@ def _check_subagent_origin(step: dict, closed_by: str, project: Path, skill: str
     )
 
 
-# Доко-фазы, закрытие которых требует человеческого утверждения дока (Гейт 1 / Гейт SDD).
+# Доко-фазы, закрытие которых требует человеческого утверждения документа.
 # Префикс id шага → имя дока. Ключ маркера: <doc>-approved-<feature>. Плоские ветки
 # (ui-spec → ui-spec-approved-<feature>) — из реестра _branches, не копией здесь.
-_DOC_APPROVAL_STEPS = (("00-brd", "brd"), ("02-sdd", "sdd")) + tuple(BR.doc_approvals().items())
+_DOC_APPROVAL_STEPS = (("00-brd", "brd"), ("02-sdd", "sdd"),
+                       ("02-design", "design")) + tuple(BR.doc_approvals().items())
 
 
 def _approval_marker_valid(project: Path, key: str) -> bool:
@@ -296,10 +323,10 @@ def _approval_marker_valid(project: Path, key: str) -> bool:
     return FE.approval(project, key) is not None
 
 
-def _check_doc_approval(step: dict, project: Path, skill: str, feature: str):
-    """Гарантия «BRD/SDD утверждён человеком» — на EVIDENCE, не на словах модели.
+def _check_doc_approval(step: dict, project: Path, skill: str, feature: str, design_inputs=None):
+    """Проверяет обязательное согласие пользователя перед закрытием документной фазы.
 
-    Закрыть 00-brd/02-sdd можно только при маркере <doc>-approved-<feature> (record_approval
+    Для закрытия нужен маркер <doc>-approved-<feature> (record_approval
     после явного «да» пользователя). На прогонах модель не задавала вопросов
     вообще — теперь без утверждения фаза не закрывается детерминированно.
     Escape-hatch: override doc-approved-<step_id> (создание — R4 через override_judge)."""
@@ -307,13 +334,39 @@ def _check_doc_approval(step: dict, project: Path, skill: str, feature: str):
     doc = next((d for p, d in _DOC_APPROVAL_STEPS if step_id.startswith(p)), None)
     if doc is None:
         return
+    document = "tech-design.md" if doc == "design" else f"{doc}.md"
     key = f"{doc}-approved-{feature}"
-    if _approval_marker_valid(project, key):
+    approval = FE.approval(project, key)
+    problem = f"нет валидного approval-маркера '{key}' в ground/approvals.jsonl"
+    version_hint = ""
+    version_arg = ""
+    if doc == "design":
+        if design_inputs is not None:
+            try:
+                latest = FE.design_judge_inputs(_docs_dir_for(project, skill, feature))
+            except (OSError, ValueError) as exc:
+                raise StepGateBlocked(f"Не удалось повторно сверить входы design-judge: {exc}") from exc
+            if latest != design_inputs:
+                raise StepGateBlocked("Входы design-judge изменились при закрытии шага. Повтори проверку.")
+        version_hint = (f"Сначала получи версию через record_approval.py --project {project} "
+                        f"--design-digest {feature} и покажи её в вопросе как design-sha256=<хеш>. ")
+        version_arg = " --design-sha256 <показанный-хеш>"
+        if approval:
+            try:
+                current = (design_inputs["design_sha256"] if design_inputs is not None
+                           else FE.design_approval_digest(project, feature))
+            except (OSError, ValueError) as exc:
+                problem = f"не удалось сверить версию техдизайна: {exc}"
+            else:
+                if approval.get("design_sha256") == current:
+                    return
+                problem = f"маркер '{key}' не подтверждает текущие tech-design.md и task-plan.json"
+    elif approval:
         return
     ov = _load_override(project, skill, feature, f"doc-approved-{step_id}")
     if ov:
         step.setdefault("override_warnings", [])
-        msg = (f"⚠️  шаг '{step_id}' закрыт без утверждения {doc}.md — пропущено вручную. "
+        msg = (f"⚠️  шаг '{step_id}' закрыт без утверждения {document} — пропущено вручную. "
                f"Причина: {ov.get('reason', '?')}")
         if msg not in step["override_warnings"]:
             step["override_warnings"].append(msg)
@@ -321,12 +374,12 @@ def _check_doc_approval(step: dict, project: Path, skill: str, feature: str):
         return
     record_script = Path(__file__).resolve().parent / "record_approval.py"
     raise StepGateBlocked(
-        f"Шаг {step_id} нельзя закрыть: {doc}.md не утверждён пользователем "
-        f"(нет валидного approval-маркера '{key}' в ground/approvals.jsonl).\n"
-        f"   Порядок: (1) спроси пользователя («утверждаем {doc.upper()}?»); "
+        f"Шаг {step_id} нельзя закрыть: {document} не утверждён пользователем "
+        f"({problem}).\n"
+        f"   Порядок: (1) {version_hint}Спроси пользователя («утверждаем {document} для {feature}?»); "
         f"(2) ТОЛЬКО после явного «да»:\n"
         f"   python3 {record_script} --project {project} --key {key} "
-        f"--approved-by user --reason \"<кто/почему>\"\n"
+        f"--approved-by user --reason \"<кто/почему>\" --evidence \"<дословный ответ>\"{version_arg}\n"
         f"   (3) повтори update.py. Молча закрывать доко-фазу нельзя. Если утверждение "
         f"объективно неприменимо:\n"
         + _override_hint(f"doc-approved-{step_id}", feature, step_id,
@@ -824,6 +877,14 @@ def main():
         print(f"ERROR: manifest not found at {manifest_path}. Run init.py first.", file=sys.stderr)
         sys.exit(3)
 
+    # Прогон на паузе выпал из резолва — гейты его фазы не действуют. Двигать его шаги в этом
+    # состоянии = вести прогон без enforcement, ровно то, чего пауза разрешать не должна.
+    if run_paused(pdir):
+        print(f"ERROR: прогон {args.skill}/{args.feature} на паузе — шаги не двигаются. "
+              f"Вернуть его: pause.py resume {args.feature} (если идёт другой прогон — сначала "
+              f"спроси пользователя, что с ним).", file=sys.stderr)
+        sys.exit(3)
+
     # Чтение → гейты → запись манифеста — под замком прогона. Параллельные шаги (04-test-T1,
     # 04-test-T2, …) закрываются отдельными процессами update.py, и без замка каждый читал
     # манифест до записи соседа и затирал её своей копией: выживала одна запись из
@@ -870,22 +931,23 @@ def _apply(args, project: Path, pdir: Path, manifest_path: Path) -> None:
     # становился каналом подмены своего результата: один честный прогон — и дальше любой
     # вердикт, любые артефакты. Повторное закрытие обязано заново предъявить те же гейты;
     # если вердикты на месте, оно и пройдёт заново.
+    design_inputs = None
     if not args.skip_judges and args.status == "completed":
         _check_subagent_origin(step, args.closed_by, project, args.skill, args.feature)
         _check_gate_result(step, project, args.skill, args.feature)
-        _check_judges(step, project, args.skill, args.feature)
+        design_inputs = _check_judges(step, project, args.skill, args.feature)
         _check_grounding_substance(step, project, args.skill, args.feature)
         _check_required_decisions(step, project, args.skill, args.feature)
         _check_step_artifacts(step, project, args.skill, args.feature)
-    # Утверждение BRD/SDD человеком — не «гейт закрытия», и --skip-judges его не снимает: флаг
+    # Утверждение документа проверяется и при --skip-judges: флаг
     # обещает обойти судей, gate-result, origin, решения и артефакты, а 02-sdd с ним
     # закрывался без sdd-approved (боевой прогон v0.4.6). Восстановлению статусов после
     # init.py --force это не мешает — маркер утверждения лежит в проектном журнале.
     if args.status == "completed":
-        _check_doc_approval(step, project, args.skill, args.feature)
+        _check_doc_approval(step, project, args.skill, args.feature, design_inputs)
 
     # Fallback=STOP: обязательный шаг нельзя тихо пропустить (skipped) без override
-    if not args.skip_judges and args.status == "skipped":
+    if args.status == "skipped" and (not args.skip_judges or args.step_id.startswith("02-design")):
         _check_required_skip(step, project, args.skill, args.feature)
 
     step["status"] = args.status

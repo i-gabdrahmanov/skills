@@ -45,6 +45,7 @@ SCRIPTS = HERE.parent / "skills" / "system-analyst" / "scripts"
 _SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:/fixes/[A-Za-z0-9][A-Za-z0-9._-]*)?$")
 _CAP = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _REQ_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_PLAN_ID = re.compile(r"^[0-9a-f]{64}\Z")
 _MODULE = re.compile(r"^[A-Za-z0-9._/-]+$")
 
 
@@ -67,8 +68,8 @@ def _run_cli(root: Path, argv: List[str]) -> dict:
     """spec_cli.main в этом же процессе: вывод перехватывается, stdin глушится.
 
     stdin сервера — канал JSON-RPC; любой input() внутри движка съел бы следующий запрос.
-    Поэтому записи всегда идут с -y (подтверждение у пользователя спрашивает агент ДО вызова,
-    так требует бриф команды), а stdin на время вызова подменяется пустым."""
+    Запись merge получает plan_id предварительно согласованного плана. stdin на время
+    вызова подменяется пустым."""
     spec_cli, _ = _engine()
     spec_cli._GRAMMAR_CACHE.clear()     # карта могла поменяться между вызовами
     out, err = io.StringIO(), io.StringIO()
@@ -185,7 +186,11 @@ def t_merge(root: Path, a: dict) -> dict:
     if _flag(a, "dry_run", True):
         argv.append("--dry-run")
     else:
-        argv.append("-y")      # подтверждение — у пользователя, ДО вызова (см. бриф команды)
+        plan_id = _opt(a, "plan_id", _PLAN_ID, "SHA-256 предпросмотра")
+        if not plan_id:
+            return {"exit": 3, "stdout": "approval-required: запроси предпросмотр и передай plan_id.",
+                    "stderr": ""}
+        argv += ["--plan-id", plan_id]
     for key, flag in (("ensure_sections", "--ensure-sections"), ("master_first", "--master-first"),
                       ("allow_modify", "--allow-modify"), ("no_archive", "--no-archive"),
                       ("allow_unimplemented", "--allow-unimplemented")):
@@ -277,13 +282,13 @@ TOOLS: Dict[str, dict] = {
         "fn": t_merge,
         "description": (
             "Слить дельту фичи в мастер сервиса (spec_cli merge). По умолчанию dry_run=true — "
-            "план без записи. Запись (dry_run=false) — только после того, как пользователь "
-            "увидел план и сказал «да». exit 3 в ответе — нужно решение пользователя: покажи "
+            "план без записи. Для dry_run=false передай plan_id из согласованного предпросмотра. "
+            "Запись требует согласия merge-plan-<plan_id>. exit 3 — нужно решение пользователя: покажи "
             "варианты из отчёта и спроси, сам не выбирай. not-confirmed = мастер уже "
             "записан: записанное руками не удаляй и не переноси, merge не повторяй."),
         "schema": {"type": "object", "properties": {
             "slug": _S, "all": _B, "capability": _S,
-            "dry_run": {**_B, "default": True},
+            "dry_run": {**_B, "default": True}, "plan_id": _S,
             "ensure_sections": {**_B, "description": "дописать раздел требований в конец мастера"},
             "master_first": _B, "allow_modify": _B,
             "modify": {"type": "array", "items": _S}, "no_archive": _B,

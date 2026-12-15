@@ -270,6 +270,7 @@ def tally(files: Iterable[Path]) -> dict:
     red: list[str] = []
     green: list[str] = []
     skipped = 0
+    cases = []
     reports = 0
     for f in files:
         try:
@@ -278,14 +279,17 @@ def tally(files: Iterable[Path]) -> dict:
             continue
         reports += 1
         for tc in root.iter("testcase"):
-            name = f"{tc.get('classname', '?')}.{tc.get('name', '?')}"
+            cls, method = tc.get("classname", "?"), tc.get("name", "?")
+            name = f"{cls}.{method}"
             if tc.find("skipped") is not None:
                 skipped += 1
             elif tc.find("failure") is not None or tc.find("error") is not None:
                 red.append(name)
+                cases.append((cls, method, "failed"))
             else:
                 green.append(name)
-    return {"reports": reports, "red": red, "green": green, "skipped": skipped}
+                cases.append((cls, method, "passed"))
+    return {"reports": reports, "red": red, "green": green, "skipped": skipped, "cases": cases}
 
 
 def summarize(root: Path,

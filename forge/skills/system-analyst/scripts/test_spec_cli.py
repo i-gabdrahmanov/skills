@@ -435,6 +435,62 @@ class ArchiveOnMergeTest(MergeArchiveBase):
         self.assertTrue((self.docs / "sdd.md").is_file())
         self.assertIn("dry-run", out)
 
+    def test_preview_conflict_matches_apply_without_touching_master(self):
+        self._r("merge", "report-export", "-y", "--no-archive")
+        before = self.spec.read_bytes()
+        sdd = self.docs / "sdd.md"
+        sdd.write_text(SDD_A.replace("отчёт сформирован", "отчёт подписан"), encoding="utf-8")
+        for flag in ("--dry-run", "-y"):
+            rc, out = self._r("merge", "report-export", flag, "--json")
+            self.assertEqual(rc, 3, out)
+            row = json.loads(out)["features"][0]
+            self.assertEqual(row["blocked"], ["REQ-0001"])
+            self.assertFalse(row["archive_planned"] or row["archived"] or row["master_written"])
+            self.assertEqual(self.spec.read_bytes(), before)
+        self.assertTrue(sdd.is_file())
+
+    def test_nested_scenarios_and_unmapped_acceptance_survive_archive(self):
+        (self.docs / "sdd.md").write_text(
+            "# SDD: Экспорт\n## 3. Функциональные требования\n"
+            "Гость не может экспортировать.\n### Экспорт отчёта\nСистема экспортирует отчёт.\n"
+            "#### Сценарий CSV\n- Given оператор When сохраняет Then получает CSV\n"
+            "## 7. Критерии приёмки\n- Given аудитор When сохраняет Then журнал содержит запись\n",
+            encoding="utf-8")
+        rc, out = self._r("merge", "report-export", "-y", "--json")
+        self.assertEqual(rc, 0, out)
+        reqs = engine.parse_master(self.spec.read_text(encoding="utf-8"))
+        self.assertEqual([r["title"] for r in reqs],
+                         ["Экспорт — общие требования", "Экспорт отчёта", "Экспорт — критерии приёмки"])
+        self.assertIn("Гость не может экспортировать", reqs[0]["statement"])
+        self.assertIn("получает CSV", reqs[1]["scenarios"][0])
+        self.assertIn("журнал содержит запись", reqs[2]["scenarios"][0])
+        self.assertTrue(self.archived.exists())
+
+    def test_disabled_master_leaves_docs_and_master_unchanged(self):
+        policy = self.root / "ground/pipeline.json"
+        cfg = json.loads(policy.read_text(encoding="utf-8"))
+        cfg["docs"]["master"]["enabled"] = False
+        policy.write_text(json.dumps(cfg), encoding="utf-8")
+        rc, out = self._r("merge", "report-export", "-y", "--json")
+        self.assertEqual(rc, 3, out)
+        self.assertEqual(json.loads(out)["problem"], "master-disabled")
+        self.assertFalse(self.spec.exists() or self.archived.exists())
+        self.assertTrue((self.docs / "sdd.md").is_file())
+
+    def test_preview_and_apply_report_different_archive_fields(self):
+        rc, out = self._r("merge", "report-export", "--dry-run", "--json")
+        self.assertEqual(rc, 0, out)
+        row = json.loads(out)["features"][0]
+        self.assertTrue(row["archive_planned"])
+        self.assertFalse(row["archived"] or row["master_written"] or self.spec.exists())
+        self.assertTrue(row["patch"])
+        rc, out = self._r("merge", "report-export", "-y", "--json")
+        self.assertEqual(rc, 0, out)
+        applied = json.loads(out)["features"][0]
+        self.assertTrue(applied["archived"] and applied["master_written"])
+        self.assertFalse(applied["archive_planned"])
+        self.assertEqual(applied["archive_target"], row["archive_target"])
+
     def test_unfinished_run_keeps_docs_but_merge_succeeds(self):
         """Архивация — best-effort: её отказ не делает слияние неуспешным."""
         st = self.root / "ground/statements/feature-pipeline/report-export/manifest.json"
@@ -513,7 +569,7 @@ class MasterFirstFlagTest(MergeArchiveBase):
 
     def test_matching_delta_is_verified_and_archived(self):
         self._r("merge", "report-export", "-y", "--no-archive")
-        rc, out = self._r("merge", "report-export", "--master-first")
+        rc, out = self._r("merge", "report-export", "--master-first", "-y")
         self.assertEqual(rc, 0)
         self.assertIn("сверка прошла", out)
         self.assertFalse(self.docs.exists())
@@ -646,6 +702,9 @@ class ReportTest {
         super().setUp()
         (self.docs / "task-plan.json").write_text(json.dumps(PLAN, ensure_ascii=False),
                                                   encoding="utf-8")
+        self.build_steps = FULL_STEPS + ["04-build-T1", "04-build-T2"]
+        self.manifest = self.root / "ground/statements/feature-pipeline/report-export/manifest.json"
+        self.manifest.write_text(json.dumps(_manifest("feature-pipeline", self.build_steps)), encoding="utf-8")
         self.code = self.root / "app" / "src" / "main" / "java" / "com" / "x"
 
     def _write(self, rel):
@@ -724,12 +783,62 @@ class ReportTest {
 
     def test_open_build_step_is_not_done(self):
         self._all_code()
+        self._tests()
         st = self.root / "ground/statements/feature-pipeline/report-export/manifest.json"
-        st.write_text(json.dumps(_manifest("feature-pipeline", FULL_STEPS + ["04-build-T2"],
+        st.write_text(json.dumps(_manifest("feature-pipeline", self.build_steps,
                                            **{"04-build-T2": "pending"})), encoding="utf-8")
         rc, out = self._r("merge", "report-export", "-y", "--dry-run")
         self.assertEqual(rc, 3)
         self.assertIn("шаг 04-build-T2 не закрыт (pending)", out)
+
+    def test_missing_build_step_blocks_even_with_acceptance_gate(self):
+        self._all_code()
+        self._tests()
+        self._gate("04-build-T1")
+        self._gate("04-build-T2")
+        self.manifest.write_text(json.dumps(_manifest("feature-pipeline", FULL_STEPS)), encoding="utf-8")
+        rc, out = self._r("merge", "report-export", "-y", "--json")
+        self.assertEqual(rc, 3, out)
+        self.assertEqual(json.loads(out)["features"][0]["impl"]["tasks"][0]["status"], "not-built")
+        self.assertFalse(self.spec.exists())
+
+    def test_unchanged_required_file_blocks_baseline_but_legacy_reuse_passes(self):
+        import subprocess
+        from checkpoint import create_checkpoint
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True)
+
+        git("init", "-q")
+        self._write("service/Existing.java")
+        path = (self.code / "service/Existing.java").relative_to(self.root).as_posix()
+        self.assertIsNotNone(create_checkpoint(self.root, "report-export", "00-baseline"))
+        self._all_code()
+        self._tests()
+        self._gate("04-build-T1")
+        self._gate("04-build-T2")
+        plan = json.loads(json.dumps(PLAN))
+        plan["tasks"][0]["reuses"] = [path]
+        task_file = self.docs / "task-plan.json"
+        task_file.write_text(json.dumps(plan), encoding="utf-8")
+        rc, out = self._r("merge", "report-export", "--dry-run", "--json")
+        self.assertEqual(rc, 0, out)
+        plan["tasks"][0]["changes"] = [path]
+        task_file.write_text(json.dumps(plan), encoding="utf-8")
+        rc, out = self._r("merge", "report-export", "-y", "--json")
+        self.assertEqual(rc, 3, out)
+        self.assertEqual(json.loads(out)["features"][0]["impl"]["tasks"][0]["untouched"], [path])
+        self.assertFalse(self.spec.exists())
+        (self.root / path).write_text("class Existing { int revised; }\n", encoding="utf-8")
+        rc, out = self._r("merge", "report-export", "-y", "--json")
+        self.assertEqual(rc, 0, out)
+
+    def test_unreadable_plan_cannot_be_overridden_as_unimplemented(self):
+        (self.docs / "task-plan.json").write_text("{", encoding="utf-8")
+        rc, out = self._r("merge", "report-export", "-y", "--json", "--allow-unimplemented")
+        self.assertEqual(rc, 3)
+        self.assertEqual(json.loads(out)["features"][0]["problem"], "invalid-plan")
+        self.assertFalse(self.spec.exists())
 
     def test_manual_criterion_needs_human_and_lands_in_master(self):
         plan = json.loads(json.dumps(PLAN))

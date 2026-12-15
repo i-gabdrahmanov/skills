@@ -119,6 +119,22 @@ class TestPreflightResync(unittest.TestCase):
         self.assertEqual(self._preflight("01-grounding"), 0,
                          "следующий легальный шаг должен проходить сразу после закрытия предыдущего")
 
+    def test_journal_requires_current_final_verdict_for_completed_dependency(self):
+        sys.path.insert(0, str(FP.parents[2] / "hooks"))
+        import forge_events as FE
+        manifest = self.sd / "manifest.json"
+        manifest.write_text(json.dumps({"steps": [
+            {"id": "02-sdd", "status": "completed", "required_judges": ["sdd-judge"]},
+            {"id": "02-design", "status": "pending", "depends_on": ["02-sdd"]},
+        ]}))
+        scope = (self.proj, "feature-pipeline", self.feature)
+        FE.append_event(*scope, "judge", judge="sdd-judge", layer="llm", passed=True)
+        self.assertEqual(self._preflight("02-design"), 1)
+        FE.append_event(*scope, "judge", judge="sdd-judge", layer="final", passed=True)
+        self.assertEqual(self._preflight("02-design"), 0)
+        FE.append_event(*scope, "reopen", step_id="02-sdd", judges=["sdd-judge"])
+        self.assertEqual(self._preflight("02-design"), 1)
+
     def test_skip_ahead_still_blocked(self):
         """Снятие кэша не ослабило guard: пропуск фазы по-прежнему блокируется."""
         self.assertEqual(self._preflight("00-brd"), 0)

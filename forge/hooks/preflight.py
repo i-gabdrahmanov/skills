@@ -151,9 +151,8 @@ def _find_foreign_hook_paths(settings: dict, project_root=None, prefixes=None) -
     def _walk(node, path=""):
         if isinstance(node, str) and path.endswith("command"):
             # Хук — последний токен команды (интерпретатор ± "-X utf8" — перед ним).
-            m = re.search(r"(\S+\.py)\s*$", node)
-            if m:
-                p = m.group(1)
+            _, p = _split_command(node.replace("\\", "/"))
+            if p:
                 if not _inside(p):
                     found.append(p)
         elif isinstance(node, dict):
@@ -215,15 +214,14 @@ def _iter_hook_commands(hooks_block: dict) -> list:
 
 def _split_command(command: str):
     """(интерпретатор, путь_скрипта) из строки command. Любой элемент может быть None."""
-    script = None
-    m = re.search(r"(\S+\.py)\s*$", command or "")
-    if m:
-        script = m.group(1)
-    interp = None
-    mi = re.match(r'\s*(?:"([^"]+)"|(\S+))', command or "")
-    if mi:
-        interp = mi.group(1) or mi.group(2)
-    return interp, script
+    import shlex
+    try:
+        parts = shlex.split(command or "")
+    except ValueError:
+        return None, None
+    if not parts:
+        return None, None
+    return parts[0], parts[-1] if parts[-1].endswith(".py") else None
 
 
 def _check_commands_runnable(hooks_block: dict, wiring_src: str, hooks_dir, errors: list) -> None:
@@ -335,8 +333,9 @@ def _check_ambiguous_active_run(project_root, warnings: list) -> None:
     проверка появилась: пользователь снёс чужие прогоны `rm -rf` — единственным, что
     сработало, — потому что узнать о них было нечем.
 
-    Только WARNING: два живых прогона законны (фикс внутри стори), и решать, какой лишний,
-    может только пользователь.
+    Только WARNING: решать, какой из них отложить или бросить, может только пользователь.
+    Новый такой пары init.py уже не создаст (exit 3, пока сосед не на паузе), но старые
+    состояния и прогоны, приехавшие с `git pull`, сюда ещё попадают.
     """
     try:
         from _project import resolve_active_run
@@ -349,10 +348,11 @@ def _check_ambiguous_active_run(project_root, warnings: list) -> None:
     warnings.append(
         f"активный прогон неоднозначен — кандидаты: {names}. Активным считается "
         f"{run['skill']}/{run['feature']} (свежайший по mtime), и гейты поедут по нему. "
-        f"Какой прогон брошен, знает только пользователь — сам не снимай, спроси его "
-        f"(список: archive.py status). По его явному ответу — pipeline-state/scripts/"
-        f"archive.py abandon <feature> --skill <S> --reason \"<почему>\": это R4, нужен "
-        f"approval-маркер abandon-<feature> с его цитатой (вернуть — archive.py restore). "
+        f"Что с лишним, знает только пользователь — сам не снимай, спроси его (список: "
+        f"pause.py status): отложить — pipeline-state/scripts/pause.py pause <feature> "
+        f"--reason \"<…>\" --evidence \"<его ответ дословно>\" (R4; вернуть — pause.py "
+        f"resume); брошен — archive.py abandon <feature> --skill <S> --reason \"<почему>\" "
+        f"(R4, маркер abandon-<feature>; вернуть — archive.py restore). "
         f"Руками из ground/statements/ не удаляй."
     )
 

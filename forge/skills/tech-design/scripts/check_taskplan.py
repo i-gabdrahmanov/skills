@@ -234,6 +234,11 @@ def validate(plan: dict, known_modules: set[str] | None, scan_given: bool,
             _check_acceptance_items(t, loc, errors)
         if not t.get("artifacts"):
             errors.append(f"task {loc}: пустой artifacts")
+        changes = t.get("changes", [])
+        if not isinstance(changes, list) or any(
+                not isinstance(p, str) or not p.strip() or p.startswith(("/", "\\"))
+                or ".." in p.replace("\\", "/").split("/") or ":" in p for p in changes):
+            errors.append(f"task {loc}: changes должен содержать пути существующих файлов от корня репо")
         layers = t.get("layers", [])
         if not layers:
             errors.append(f"task {loc}: пустой layers")

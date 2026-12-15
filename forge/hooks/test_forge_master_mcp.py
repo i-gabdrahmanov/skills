@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -69,6 +70,17 @@ class McpTest(unittest.TestCase):
     def text(self, reply: dict) -> str:
         return reply["result"]["content"][0]["text"]
 
+    def _plan_id(self, reply):
+        match = re.search(r"plan_id=([0-9a-f]{64})", self.text(reply))
+        self.assertIsNotNone(match, self.text(reply))
+        return match.group(1)
+
+    def _approve(self, plan_id):
+        script = HOOKS.parent / "skills/pipeline-state/scripts/record_approval.py"
+        subprocess.run([sys.executable, "-B", str(script), "--project", str(self.root),
+                        "--key", "merge-plan-" + plan_id, "--reason", "test fixture",
+                        "--evidence", "Да, применить план слияния"], check=True, capture_output=True)
+
     def test_handshake_and_tools(self):
         out = rpc(self.root, INIT, {"jsonrpc": "2.0", "method": "notifications/initialized"},
                   {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
@@ -90,15 +102,17 @@ class McpTest(unittest.TestCase):
         self.assertEqual((self.spec / "inbound-adapter" / "inbound-adapter.md")
                          .read_text(encoding="utf-8"), PROSE, "dry_run по умолчанию не пишет")
 
+        plan_id = self._plan_id(out[3])
+        self._approve(plan_id)
         out = rpc(self.root, INIT, call(2, "master_merge", {
             "slug": "NPF-42", "capability": "inbound-adapter", "ensure_sections": True,
-            "dry_run": False, "no_archive": True}))
+            "dry_run": False, "plan_id": plan_id}))
         self.assertIn("[exit 0]", self.text(out[1]))
         self.assertIn("REQ-0001", (self.spec / "inbound-adapter" / "inbound-adapter.md")
                       .read_text(encoding="utf-8"))
 
     def test_merge_without_map_is_decision_not_error(self):
-        out = rpc(self.root, INIT, call(2, "master_merge", {"slug": "NPF-42", "dry_run": False}))
+        out = rpc(self.root, INIT, call(2, "master_merge", {"slug": "NPF-42"}))
         self.assertFalse(out[1]["result"]["isError"])
         self.assertIn("no-map", self.text(out[1]))
         self.assertIn("[exit 3]", self.text(out[1]))
@@ -139,13 +153,38 @@ class McpTest(unittest.TestCase):
         self.assertEqual(out[2]["error"]["code"], -32601)
 
     def test_stdin_not_consumed_by_engine(self):
-        """merge без dry_run идёт с -y; следующий запрос в том же потоке обязан дойти."""
+        """Следующий запрос в том же потоке обязан дойти."""
         out = rpc(self.root, INIT, call(2, "master_research"), call(3, "master_map_confirm"),
                   call(4, "master_merge", {"slug": "NPF-42", "capability": "db-service",
                                            "dry_run": False, "ensure_sections": True,
                                            "no_archive": True}),
                   {"jsonrpc": "2.0", "id": 5, "method": "ping"})
         self.assertEqual([r["id"] for r in out], [1, 2, 3, 4, 5])
+
+    def test_apply_requires_approval_and_refuses_changed_inputs(self):
+        args = {"slug": "NPF-42", "capability": "inbound-adapter",
+                "ensure_sections": True, "no_archive": True}
+        preview = rpc(self.root, INIT, call(2, "master_research"), call(3, "master_map_confirm"),
+                      call(4, "master_merge", args))[-1]
+        plan_id = self._plan_id(preview)
+        apply = dict(args, dry_run=False, plan_id=plan_id)
+        target = self.spec / "inbound-adapter/inbound-adapter.md"
+        self.assertIn("approval-required", self.text(rpc(self.root, INIT, call(2, "master_merge", apply))[-1]))
+        self._approve(plan_id)
+        sdd = self.root / "docs/feature-pipeline/NPF-42/sdd.md"
+        for changed, original in ((sdd, SDD), (target, PROSE)):
+            with self.subTest(path=changed.name):
+                changed.write_text(original + "\nПравка после предпросмотра.\n", encoding="utf-8")
+                before = target.read_bytes()
+                out = rpc(self.root, INIT, call(2, "master_merge", apply))[-1]
+                self.assertIn("stale-plan", self.text(out))
+                self.assertEqual(target.read_bytes(), before)
+                changed.write_text(original, encoding="utf-8")
+        out = rpc(self.root, INIT, call(2, "master_merge", apply))[-1]
+        self.assertIn("[exit 0]", self.text(out))
+        merged = target.read_bytes()
+        rpc(self.root, INIT, call(2, "master_merge", apply))
+        self.assertEqual(target.read_bytes(), merged)
 
 
 if __name__ == "__main__":

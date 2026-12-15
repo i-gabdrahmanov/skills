@@ -20,9 +20,11 @@ REPO = Path(__file__).resolve().parents[3]
 INIT = REPO / "skills/pipeline-state/scripts/init.py"
 UPDATE = REPO / "skills/pipeline-state/scripts/update.py"
 ADD = REPO / "skills/feature-pipeline/scripts/add_steps.py"
+PAUSE = REPO / "skills/pipeline-state/scripts/pause.py"
 
 sys.path.insert(0, str(REPO / "skills/feature-pipeline/scripts"))
 import pipeline_phases as _pp  # noqa: E402
+import forge_events as FE  # noqa: E402
 
 STATIC = [
     {"id": "00-brd", "depends_on": []},
@@ -37,8 +39,7 @@ DYN = [
     {"id": "04-test-TASK1", "depends_on": []},
     {"id": "04-build-TASK1", "depends_on": []},
 ]
-JUDGES = ["brd-judge", "design-judge", "eval-judge", "coverage-judge", "spec-judge",
-          "red-judge", "build-judge", "reuse-judge"]
+JUDGES = ["brd-judge", "eval-judge", "coverage-judge", "spec-judge", "red-judge"]
 ALL_STEPS = [s["id"] for s in STATIC] + [s["id"] for s in DYN]
 
 
@@ -56,9 +57,14 @@ class MultiFeatureGate(unittest.TestCase):
         self._tmp.cleanup()
 
     def _setup_feature(self, feat):
-        (self.proj / "docs/feature-pipeline" / feat).mkdir(parents=True, exist_ok=True)
-        _run([INIT, "--project", self.proj, "--skill", "feature-pipeline",
-              "--feature", feat, "--steps", json.dumps(STATIC)], self.proj)
+        docs = self.proj / "docs/feature-pipeline" / feat
+        docs.mkdir(parents=True, exist_ok=True)
+        for name in ("sdd.md", "tech-design.md", "task-plan.json"):
+            (docs / name).write_text("fixture", encoding="utf-8")
+        inputs = FE.design_judge_inputs(docs)
+        r = _run([INIT, "--project", self.proj, "--skill", "feature-pipeline",
+                  "--feature", feat, "--steps", json.dumps(STATIC)], self.proj)
+        self.assertEqual(r.returncode, 0, f"init {feat}: {r.stderr}")
         _run([ADD, "--skill", "feature-pipeline", "--feature", feat,
               "--steps", json.dumps(DYN)], self.proj)
         jdir = self.proj / "ground/statements/feature-pipeline" / feat / "judges"
@@ -68,6 +74,14 @@ class MultiFeatureGate(unittest.TestCase):
             (jdir / f"{n}.json").write_text(json.dumps(
                 {"produced_by": "run_judge", "judge": n, "verdict": "PASS", "passed": True,
                  "checks": [], "summary": "ok"}), encoding="utf-8")
+        FE.append_event(self.proj, "feature-pipeline", feat, "judge", judge="design-judge",
+                        step_id="02-design", layer="final", passed=True, verdict="PASS", **inputs)
+        for name in FE.TASK_JUDGES:
+            FE.append_event(self.proj, "feature-pipeline", feat, "judge", judge=name,
+                            step_id="04-build-TASK1", layer="final", passed=True, verdict="PASS")
+        FE.append_event(self.proj, "feature-pipeline", feat, "judge", judge="red-judge",
+                        step_id="04-test-TASK1", layer="final", passed=True, verdict="PASS")
+        FE.append_approval(self.proj, f"design-approved-{feat}", design_sha256=inputs["design_sha256"])
         # маркеры утверждения доков (их пишет record_approval после «да» пользователя) —
         # update._check_doc_approval не закроет 00-brd/02-sdd без них
         appr = self.proj / "ground/approvals"
@@ -109,26 +123,43 @@ class MultiFeatureGate(unittest.TestCase):
                       "--output-json", json.dumps({"step_id": sid})], self.proj)
             self.assertEqual(r.returncode, 0, f"{feat}/{sid}: {r.stderr or r.stdout}")
 
+    def _pause(self, feat):
+        """Пауза по согласию пользователя: маркер pause-<feat> (как его пишет record_approval)."""
+        key = f"pause-{feat}"
+        appr = self.proj / "ground/approvals"
+        appr.mkdir(parents=True, exist_ok=True)
+        (appr / f"{key}.json").write_text(json.dumps(
+            {"produced_by": "record_approval", "key": key, "approved_by": "user",
+             "reason": "test"}), encoding="utf-8")
+        r = _run([PAUSE, "--project", self.proj, "pause", feat, "--reason", "другая фича"],
+                 self.proj)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_two_features_isolated(self):
+        # Живым прогон в репозитории может быть один: вторую фичу начинают, поставив первую
+        # на паузу (init.py иначе отказывает). Изоляция фазового состояния — в обе стороны.
         self._setup_feature("KID-1")
+        self._pause("KID-1")
         self._setup_feature("KID-2")
 
         # Кэша фазовой машины на диске нет вообще — ни общего, ни пофичного.
         self.assertEqual(list(self.proj.glob("ground/phases/**/gate.json")), [])
 
-        # завершаем KID-1 полностью
-        self._close_all("KID-1")
-        self.assertEqual(self._gate("KID-1")["current_phase"], "")
-
-        # KID-2 не затронута настройкой KID-1
-        self.assertNotEqual(self._gate("KID-2")["current_phase"], "",
-                            "фазовое состояние KID-2 затронуто работой KID-1 (C1 регресс)")
-
-        # завершаем KID-2 — KID-1 остаётся завершённой
+        # завершаем KID-2 полностью
         self._close_all("KID-2")
         self.assertEqual(self._gate("KID-2")["current_phase"], "")
-        self.assertEqual(self._gate("KID-1")["current_phase"], "",
-                         "после работы KID-2 состояние KID-1 изменилось (C1 регресс)")
+
+        # KID-1 не затронута работой KID-2
+        self.assertNotEqual(self._gate("KID-1")["current_phase"], "",
+                            "фазовое состояние KID-1 затронуто работой KID-2 (C1 регресс)")
+
+        # возвращаем KID-1 и завершаем — KID-2 остаётся завершённой
+        r = _run([PAUSE, "--project", self.proj, "resume", "KID-1"], self.proj)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self._close_all("KID-1")
+        self.assertEqual(self._gate("KID-1")["current_phase"], "")
+        self.assertEqual(self._gate("KID-2")["current_phase"], "",
+                         "после работы KID-1 состояние KID-2 изменилось (C1 регресс)")
 
 
 if __name__ == "__main__":

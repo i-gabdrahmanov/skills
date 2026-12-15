@@ -462,5 +462,38 @@ class TestMavenModuleGraph(unittest.TestCase):
             self.assertEqual(v[0]["severity"], "error")
 
 
+class TestLayerDiff(unittest.TestCase):
+    def test_existing_import_is_reported_and_new_import_blocks(self):
+        import json
+        import subprocess
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "src/main/java/Entity.java"
+            path.parent.mkdir(parents=True)
+            imports = "import ru.x.app.service.Existing;\n"
+            path.write_text(_java("ru.x.app.entity", imports + "class Entity {}"))
+
+            def git(*args):
+                subprocess.run(["git", "-C", directory, *args], check=True, capture_output=True)
+
+            git("init", "-q")
+            git("add", ".")
+            git("-c", "user.name=Forge tests", "-c", "user.email=forge@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "-qm", "base")
+            cmd = [sys.executable, str(Path(__file__).with_name("check_architecture.py")),
+                   "--root", directory, "--package-root", ROOT, "--json"]
+            path.write_text(_java("ru.x.app.entity", imports + "class Entity { int value; }"))
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Existing", json.loads(result.stdout)["inherited"][0]["detail"])
+            path.write_text(_java("ru.x.app.entity", imports
+                                  + "import ru.x.app.service.Added;\nclass Entity {}"))
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("Added", json.loads(result.stdout)["violations"][0]["detail"])
+
+
 if __name__ == "__main__":
     unittest.main()

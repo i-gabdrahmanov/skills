@@ -7,18 +7,19 @@ R0–R5, evidence bundle, security-хуки, информационный учё
 состояние берут из `<project>/ground/...`, гейты ищут по `../skills/...`, политику — из
 `risk-policy.json` рядом.
 
-> **Модель установки — extension внутри проекта.** Канон: `bash install.sh forge|forge-ui <project>`
+> **Модель установки — extension внутри проекта.** Канон: `bash install.sh forge|forge-ui|spec-graph <project>`
 > → `<project>/.gigacode/extensions/<kind>/` (манифест, `hooks/` + `hooks/hooks.json`, `skills/`,
-> `commands/`) + ссылка в `~/.gigacode/extensions` (`gigacode extensions link`), включение — только
+> `commands/`, `bin/forge-config`) + ссылка в `~/.gigacode/extensions` (`gigacode extensions link`), включение — только
 > для этого workspace. Старую co-located раскладку (`.gigacode/{hooks,skills,commands}` + блок hooks в
 > `settings.json`) `install.sh` снимает сам; остатки на user-уровне (`~/.gigacode/skills|hooks`) —
 > `cleanup-legacy.sh`. Подробно — INSTALL.md.
 
-Этот файл — **единственный источник правды по составу хуков**. README.md, INSTALL.md и
-FORGE.md ссылаются на него односторонне. Дрейф «доки ↔ проводка» пинится
-`hooks/test_docs_hooks_consistency.py` (fail на любом расхождении).
+Эталон проводки — [settings.hooks.json](settings.hooks.json). Тест
+`test_docs_hooks_consistency.py` сверяет эталон с цепочками в FORGE.md и проверяет
+перечень зарегистрированных хуков. Для блокирующих PreToolUse установщик включает
+режим `_run_hook.py --blocking`. Исключение или неожиданный код обработчика дают exit 2.
 
-## Состав хуков (17 шт.)
+## Состав хуков (19 шт.)
 
 | Скрипт | Событие | Назначение | Блок |
 |---|---|---|---|
@@ -26,19 +27,21 @@ FORGE.md ссылаются на него односторонне. Дрейф �
 | `tdd-guard.py` | PreToolUse Write/Edit + Bash | форсит TDD (блок `src/main` пока RED pending) + тест-стратегию (блок `@DataJpaTest`/`@SpringBootTest` при `test_layer=service-unit` — только для файлов в `src/test/`) | exit 2 |
 | `tech-guard.py` | PreToolUse Write/Edit + Bash | tech-ветка (`forgetech`): запись в файл проекта (вне `docs/`, `ground/`, выходных каталогов сборки) только на шаге `tech-apply`, при согласии `tech-plan-<F>`, привязанном к sha256 текущего `change-plan.json`, после снимка «до» (`check_invariants.py snapshot`) и только в `targets` плана. Вне прогона forgetech — noop | exit 2 |
 | `ui-guard.py` | PreToolUse Write/Edit + Bash + Read/Grep | ui-ветка (`forgeui`, forge-ui во фронт-репо): запреты forge_ui слоя F кодом. (1) `read_file`/`grep_search`/`read_many_files` и shell-читатели не пускаются к канону и сырым экспортам макета (`*.canonical.json`, `visual-requirements.pixso*.json`, `visual-requirements.json\|html` и любой файл с головой Pixso DSL `{"dsl":{"converterVersion"`); в shell разрешены только перечисление и измерение (ls, stat, wc, file, shasum); отказ называет `forge_ui_outline`/`forge_ui_section`/`forge_ui_source_nodes`. (2) Запись в `project.outputDir` (из `.forge-ui/config.yaml`) — только на шаге `ui-build`; на `ui-verify` правка = переоткрытие `ui-build` (подсказка как у sod-enforcer). (3) Запись на `ui-build` — только при действительной подписи плана: `plan_contract.signature_state` (согласие `ui-plan-<KEY>`, привязанное к lock'у, собранному из текущих артефактов); вердикт кешируется в `ground/statements/forgeui/<KEY>/ui-guard-cache.json` по снимку stat'ов входов. (4) Инлайн-`<svg` (и data-URI svg) в кодовых файлах outputDir — отказ, кроме помеченного плейсхолдера арта. Вне прогона forgeui — noop; внутри — fail-closed | exit 2 |
+| `graph-guard.py` | PreToolUse Write/Edit + Bash | защищает заметки, связи и служебные данные spec-graph. Изменения проходят через инструменты `graph_*` | exit 2 |
 | `eval-guard.py` | PreToolUse Write/Edit + Bash | блок записи в `src/main`, пока pre-write eval задачи (`compile`) не пройден (Eval-Driven). `coverage`/`test_pass` выполнимы только ПОСЛЕ кода — их держат гейты закрытия шага | exit 2 |
 | `destructive-blocker.py` | PreToolUse `run_shell_command` | чёрный список (`rm -rf /`, force-push `-f`/`--force`, DROP, base64→sh, xargs rm, rmtree корня) | exit 2 |
 | `fork-syntax-guard.py` | PreToolUse `run_shell_command` | инструктивный блок синтаксиса, который режет нативный сейфти форка (`$(...)`, backticks, `find -exec`, `ls -R`) — объясняет замену (Glob/Grep/Read) вместо молчаливого deny | exit 2 |
-| `pii-boundary.py` | PreToolUse Write/Edit/Bash | блок записи PII/секретов вне scope (вкл. inline-python `open()`/`write_text`). Исключение для мок-данных макета (forge-ui): запись только в `<project.outputDir>/**/mocks.ts` и `__mocks__/`, активный прогон `forgeui`, `.forge-ui/config.yaml` на месте и проходит проверку, и КАЖДАЯ PII-подобная строка дословно есть в текстах канона трека (`forge_ui.texts.mockup_texts`); нет движка, трека, конфига или канона — хук как раньше, сбой сверки — отказ, не пропуск | exit 2 |
-| `state-write-guard.py` | PreToolUse Write/Edit/Bash | запрет прямой записи моделью в control-plane state (`manifest.json`, `policy.json`, `approvals.jsonl`, `events.jsonl`, `evals.json`, `feature-gates.json`, `task-plan.json`, `ui-guard-cache.json`, `ground/inventory/**`, `ground/archive/**`, а во фронт-репо — `.forge-ui/**` состояние движка forge-ui: любой `*.yaml` (конфиг, карта компонентов, `track.yaml`), `design-system-requirements*.json`, а в `tracks/<KEY>/…` `plan.json`/`plan.lock.json`/`resolutions.json`/`build-state.json`/`verify-state.json`/`run.json`, `plan.md`/`ui-plan.md`/`resolution-report.md`, канон и `visual-requirements.*`, `verify/`, `versions/`, `baseline/`; `inbox/` (выгрузки макета) и `assets/` не охраняются) — только через санкц. скрипты; сравнение регистронезависимое; отдельно ловится УДАЛЕНИЕ живого control-plane (`rm`/`mv`/`touch`/`shred`) — без манифеста все хуки становятся noop; + запрет писать артефакты фазы в каталог харнеса (skills/hooks/commands), пока идёт прогон | exit 2 |
+| `pii-boundary.py` | PreToolUse Write/Edit/Bash | блок записи PII/секретов вне scope (вкл. inline-python `open()`/`write_text`). Исключение для мок-данных макета (forge-ui): запись только в `<project.outputDir>/**/mocks.ts` и `__mocks__/`, активный прогон `forgeui`, `.forge-ui/config.yaml` на месте и проходит проверку, и КАЖДАЯ PII-подобная строка дословно есть в текстах канона трека (`forge-ui.texts.mockup_texts`); нет движка, трека, конфига или канона — хук как раньше, сбой сверки — отказ, не пропуск | exit 2 |
+| `state-write-guard.py` | PreToolUse Write/Edit/Bash | запрет прямой записи моделью в control-plane state (`manifest.json`, `policy.json`, `approvals.jsonl`, `events.jsonl`, `evals.json`, `feature-gates.json`, `task-plan.json`, `ui-guard-cache.json`, `paused.json`, `ground/inventory/**`, `ground/archive/**`, а во фронт-репо — `.forge-ui/**` состояние движка forge-ui: любой `*.yaml` (конфиг, карта компонентов, `track.yaml`), `design-system-requirements*.json`, а в `tracks/<KEY>/…` `plan.json`/`plan.lock.json`/`resolutions.json`/`build-state.json`/`verify-state.json`/`run.json`, `plan.md`/`ui-plan.md`/`resolution-report.md`, канон и `visual-requirements.*`, `verify/`, `versions/`, `baseline/`; `inbox/` (выгрузки макета) и `assets/` не охраняются) — только через санкц. скрипты; сравнение регистронезависимое; отдельно ловится УДАЛЕНИЕ живого control-plane (`rm`/`mv`/`touch`/`shred`) — без манифеста все хуки становятся noop; + запрет писать артефакты фазы в каталог харнеса (skills/hooks/commands), пока идёт прогон | exit 2 |
 | `sod-enforcer.py` | PreToolUse Write/Edit/Bash | separation of duties: роль из активного шага (test не пишет src/main; design/spec/jira не билдят: gradle, mvn, линтеры, `npm`/`pnpm`/`yarn`/`npx` с `run\|build\|test\|exec`, `tsc`, `vite`, `playwright` — как команда в начале сегмента; роли dev и test их запускают). git commit/push не гейтится — доставка на пользователе | exit 2 |
 | `inline-phase-guard.py` | PreToolUse Write/Edit/Bash + `mcp__.*` | actor-guard: ГЛАВНЫЙ агент (пустой `agent_type`) не производит артефакты/код subagent-фазы inline и не вызывает продуктивные MCP-инструменты шага (поле реестра веток `phase_tools`: `forge_ui_pixso_pull`/`forge_ui_normalize`/`forge_ui_resolve_*`/`forge_ui_plan_*` на ui-design, `forge_ui_build_state*`/`forge_ui_svg_assets` на ui-build, `forge_ui_screenshot`/`forge_ui_verify_*` на ui-verify) | exit 2 |
 | `grounding-evidence.py` | PreToolUse Read | пишет запись `grounding` в журнал прогона при чтении grounding-excerpt — `gate-guard` снимает по нему блок фазы `01-grounding` | нет |
-| `prompt-guard.py` | UserPromptSubmit + PostToolUse(read/fetch/shell) | детект prompt-injection → additionalContext | нет |
+| `prompt-guard.py` | UserPromptSubmit + PostToolUse(read/fetch/shell) | детект prompt-injection → additionalContext; на UserPromptSubmit — граница хода для `subagent_scope` (отметка субагента прошлого хода не держит отказ паузы прогона) | нет |
 | `file-journal.py` | PostToolUse Write/Edit/Bash | безусловный журнал изменённых файлов активной фичи (`journal/files.jsonl`) — скоуп восстановления кода для `rollback.py` | нет |
 | `state-recorder.py` | SubagentStop | авто-запись шага в pipeline-state по `step_id` | нет |
 | `context-injector.py` | SubagentStart | инъекция grounding-excerpt/conventions | нет |
 | `phase-gate.py` | Stop | блок завершения с висящим шагом (`in_progress` либо `pending` с gate-result/origin); одноразово на сессию | block |
+| `context_metrics.py` | Stop, SubagentStop | заполнение контекста, чтения брифов, сжатия; локальный отчёт `context_metrics.py report` | нет |
 
 Не-хуки рядом: `preflight.py` (проверка «харнес активен?» ПЕРЕД пайплайном — ловит
 «0 hook entries»), `risk-policy.json` (policy-as-code, читает `risk_ladder.py`),
@@ -100,7 +103,7 @@ Write/Edit-цепочка матчит ещё и `mcp__.*`: создание з�
 | Каталог | Зачем |
 |---|---|
 | исходный репо `forge/` (родитель `hooks/`) | **source-of-truth**: `hooks/` + `skills/` + `commands/` + профили; отсюда `install.sh` собирает поставку |
-| `<project>/.gigacode/extensions/<forge\|forge-ui>/` | установленный extension: манифест, `hooks/` + `hooks/hooks.json`, `skills/`, `commands/` — каталог целиком форжевый |
+| `<project>/.gigacode/extensions/<forge\|forge-ui\|spec-graph>/` | установленный extension: манифест, `hooks/` + `hooks/hooks.json`, `skills/`, `commands/` — каталог целиком форжевый |
 | `~/.gigacode/extensions/<forge-…-хеш>/` | только ссылка рантайма на каталог выше (`{type: link, source}`) |
 | `<project>/.gigacode/{hooks,skills,commands}` + `settings.json`, `~/.gigacode/skills\|hooks` | старые раскладки; ПЕРЕКРЫВАЮТ extension (project > extension) и задваивают хуки; в проекте снимает `install.sh`, на user-уровне — `cleanup-legacy.sh` |
 
@@ -112,15 +115,17 @@ Write/Edit-цепочка матчит ещё и `mcp__.*`: создание з�
 ```bash
 bash install.sh forge    /path/to/back-repo
 bash install.sh forge-ui /path/to/front-repo
+bash install.sh spec-graph /path/to/spec-repo
 ```
 
 `install.sh` снимает старую раскладку (если была), собирает поставку по профилю и подменяет ею
 каталог extension'а целиком, пишет манифест и `hooks/hooks.json` (`forge_extension.py build`),
 ставит ссылку и включает extension только для этого workspace (`forge_extension.py link`; с другими
 forge-проектами машины — взаимно выключен), кладёт блок в `.gitignore`, прогоняет `preflight.py`
-(advisory). Подробнее — INSTALL.md §1.
+и продолжает установку при кодах 0 и 2. При ошибке проверки обновление восстанавливает
+предыдущий каталог поставки. [Установка](../INSTALL.md#1-установка).
 
-Снять — `bash uninstall.sh forge|forge-ui /path/to/repo` (ссылка в рантайме + каталог extension'а).
+Снять — `bash uninstall.sh forge|forge-ui|spec-graph /path/to/repo` (ссылка в рантайме + каталог extension'а).
 Проект переехал или сменился python — `bash .gigacode/extensions/<kind>/deploy-local.sh`.
 
 > ⚠️ **Не копируй скиллы и хуки вручную по отдельности.** Провальный прогон pprb-kid
@@ -223,6 +228,51 @@ Exit-коды:
 - Нестабилен один хук — убери его строку из события в `hooks/hooks.json` extension'а (переустановка
   вернёт). Чтобы выключить хук во ВСЕХ установках, убери строку из эталона `settings.hooks.json`
   в исходнике и переустанови (`update.sh`).
-- Политику рисков менять в `risk-policy.json` без правки кода: да/нет конкретному
-  действию определяется regex-паттернами (`destructive_blacklist`, `pii_patterns` и т.д.).
+- Настройки проекта, гейтов, риска и выбранной фичи доступны оператору в `forge-config`.
+  CLI для этих операций — `config.py` скилла `config-helper`. Оба интерфейса применяют
+  штатные проверки и правила подтверждения Forge. [Запуск](../INSTALL.md#браузерный-конфигуратор-forge).
 - Диагностику без запуска пайплайна — `preflight.py` (см. выше).
+
+## Метрики контекста
+
+Пример запуска из корня проекта после установки.
+
+```bash
+python3 .gigacode/hooks/context_metrics.py report
+python3 .gigacode/hooks/context_metrics.py events
+```
+
+Установщик подставляет в эти команды путь выбранного профиля. Обе команды принимают
+`--project <корень проекта>`. `report` выдаёт JSON по веткам, `events` — JSONL для анализа отдельных
+замеров. Сбор включается при загрузке обновлённого extension. Локальная база
+`ground/context-metrics/metrics.sqlite3` содержит числовые измерения, идентификаторы, имена брифов
+и позиции чтения. Одна транзакция фиксирует события и позицию в JSONL-транскрипте. Проектная
+`.gitignore` Forge покрывает этот каталог.
+
+- `first_input_tokens_median` и `entry_input_tokens_median` — медианы первого запроса в ходе
+  загрузки ветки и следующего запроса после успешного чтения её SKILL.md. Вторая метрика включает
+  всю историю и системный промпт. `entry_samples` показывает число прогонов с замером.
+- `peak_context_pct` — максимальная доля занятого окна в процентах по фазам, отдельно для
+  оркестратора и субагентов. На основном Stop учитывается также снимок рантайма. Суммировать
+  размеры запросов для вычисления заполненности окна нельзя. `peak_input_tokens` показывает
+  максимум входных токенов даже при отсутствии размера окна.
+- `main_compression_share` — доля прогонов со сжатием основного транскрипта среди прогонов
+  с наблюдениями в основном транскрипте. Событие `compression` в JSONL содержит показатели
+  до и после и доступную отметку рантайма об оценке. `compression_events_by_phase` показывает
+  число событий по фазам и ролям. `null` означает отсутствие измерения.
+- `brief_bytes` и `repeated_brief_bytes` — байты UTF-8 в текстах успешных ответов
+  `read_file` и `skill`. Повтором считается тот же бриф с теми же offset/limit в том же
+  окне и прогоне. Пересекающиеся диапазоны с разными границами учитываются отдельно.
+  `brief_estimated_tokens` использует `o200k_base` при наличии tiktoken с локальным кэшем
+  словаря. Иначе применяется приближение для смеси русского текста и кода в брифах Forge —
+  4,6 байта UTF-8 на токен. Метод указан в каждом событии чтения. Чтения через shell и текст,
+  добавленный рантаймом вне ответа инструмента, в эту разбивку не входят.
+
+Привязка к прогону и фазе восстанавливается по времени записи, манифесту и зависимостям
+шагов. Совпадение по времени предполагает, что сессия в этом проекте относится к прогону.
+При пересечении прогонов или отсутствии манифеста события доступны в JSONL и учитываются
+в `unattributed_events`. При неоднозначности шага пик попадает в `unknown`. Размер отдельного
+окна доступен при наличии счётчиков у рантайма. Хук читает основной транскрипт на Stop
+и отдельный транскрипт каждого субагента на SubagentStop. Задвоенные события распознаются
+по идентификаторам. Неполная последняя строка ждёт следующего вызова; повреждённые записи
+и строки больше 16 МиБ оставляют отметку `skipped_record`.
