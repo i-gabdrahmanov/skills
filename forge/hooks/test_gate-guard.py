@@ -1081,6 +1081,16 @@ class TConsentIsExternal(unittest.TestCase):
             self.assertEqual(self._run(base + "--dry-run", d).returncode, 0)
             self.assertEqual(self._run(base + "--plan-id " + "a" * 64, d).returncode, 0)
 
+    def test_edit_approval_binds_the_exact_plan_shown_in_the_question(self):
+        key = "edit-plan-" + "a" * 64
+        reply = "Да, применить правку спецификации"
+        with tempfile.TemporaryDirectory() as d:
+            for other in ("edit-plan-" + "b" * 64, key.replace("edit-", "merge-")):
+                self.assertEqual(self._quote(d, [reply], reply, key=key,
+                                             question=f"Применить {other}?").returncode, 2)
+            self.assertEqual(self._quote(d, [reply], reply, key=key,
+                                         question=f"Применить {key}?").returncode, 0)
+
     def test_banners_do_not_ship_a_ready_bypass(self):
         """Баннер R4-гейта не должен быть копипастом: без --evidence команда всё равно не поедет."""
         with tempfile.TemporaryDirectory() as d:

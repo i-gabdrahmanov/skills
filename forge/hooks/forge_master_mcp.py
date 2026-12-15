@@ -203,6 +203,20 @@ def t_merge(root: Path, a: dict) -> dict:
     return _run_cli(root, argv)
 
 
+def t_edit(root: Path, a: dict) -> dict:
+    cap = _need(a, "capability", _CAP, "имя сервиса")
+    if not isinstance(a.get("before"), str) or not isinstance(a.get("after"), str):
+        raise ToolError("before и after должны быть строками")
+    argv = ["edit", "--capability", cap, "--before=" + a["before"], "--after=" + a["after"]]
+    if not _flag(a, "dry_run", True):
+        plan_id = _opt(a, "plan_id", _PLAN_ID, "SHA-256 предпросмотра")
+        if not plan_id:
+            return {"exit": 3, "stdout": "approval-required: сначала запроси предпросмотр.",
+                    "stderr": ""}
+        argv += ["--plan-id", plan_id]
+    return _run_cli(root, argv)
+
+
 def t_read(root: Path, a: dict) -> dict:
     """Текст мастера сервиса по карте (подтверждённой или черновику) — для сверки и ревью."""
     _, spec_map = _engine()
@@ -296,6 +310,17 @@ TOOLS: Dict[str, dict] = {
                 "слить, хотя часть task-plan в коде не найдена — только по выбору пользователя "
                 "после отчёта not-implemented; что не сделано, уйдёт в журнал мастера")}},
             "additionalProperties": False},
+    },
+    "master_edit": {
+        "fn": t_edit,
+        "description": ("Точечная правка авторского текста в Markdown-спецификации сервиса "
+                        "из подтверждённой карты. Покажи diff пользователю. Для записи нужны "
+                        "dry_run=false, plan_id предпросмотра и согласие edit-plan-<plan_id>."),
+        "schema": {"type": "object", "properties": {
+            "capability": _S, "before": {**_S, "description": "точная уникальная цитата"},
+            "after": {**_S, "description": "новый текст на месте цитаты"},
+            "dry_run": {**_B, "default": True}, "plan_id": _S},
+            "required": ["capability", "before", "after"], "additionalProperties": False},
     },
     "master_read": {
         "fn": t_read,

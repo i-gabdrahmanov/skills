@@ -510,7 +510,7 @@ def master_lock(spec_path: Path):
     return exclusive_lock(Path(tempfile.gettempdir()) / f"forge-master-{key}.lock")
 
 
-def write_master(spec_path: Path, text: str) -> None:
+def write_master(spec_path: Path, text: "str | bytes") -> None:
     """Атомарно: tmp рядом и os.replace — оборванная запись не оставит мастер обрезанным.
 
     Пишем в ЦЕЛЬ симлинка. Мастер из соседнего репо часто подключён ссылкой из репо кода
@@ -519,7 +519,10 @@ def write_master(spec_path: Path, text: str) -> None:
     копия spec.md с записью (боевой прогон KIDPPRB-10815, v0.6)."""
     target = Path(os.path.realpath(spec_path))
     tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
+    if isinstance(text, bytes):
+        tmp.write_bytes(text)
+    else:
+        tmp.write_text(text, encoding="utf-8")
     try:
         import shutil
         shutil.copymode(target, tmp)      # права мастера (группа на запись и т.п.) — как были
