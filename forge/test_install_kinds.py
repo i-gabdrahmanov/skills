@@ -114,12 +114,12 @@ class InstallKinds(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
         ext = tgt / ".gigacode" / "extensions" / "forge-ui"
         skills = sorted(p.name for p in (ext / "skills").iterdir() if p.is_dir())
-        self.assertEqual(skills, ["config-helper", "feature-pipeline", "forgeui", "pipeline-state"])
+        self.assertEqual(skills, ["config-helper", "design-analyst", "feature-pipeline", "forgeui", "pipeline-state"])
         self.assertTrue((ext / "skills" / "forgeui" / "SKILL.md").is_file())
         self.assertFalse((ext / "skills" / "feature-pipeline" / "SKILL.md").exists(),
                          "Java-конвейер во фронт-репо скиллом не светится")
         self.assertTrue((ext / "skills" / "feature-pipeline" / "scripts" / "skill_paths.py").is_file())
-        self.assertEqual(sorted(p.name for p in (ext / "commands").iterdir()), ["forge.md"])
+        self.assertEqual(sorted(p.name for p in (ext / "commands").iterdir()), ["forge-analysis.md", "forge.md"])
         self.assertIn("forgeui", (ext / "commands" / "forge.md").read_text(encoding="utf-8"))
         self.assertIn("profile ui", (ext / ".forge-profile").read_text(encoding="utf-8"))
         self._named_paths_exist(tgt, ext, "forge-ui")
@@ -159,6 +159,8 @@ class InstallKinds(unittest.TestCase):
         self.assertTrue((ext / "skills" / "feature-pipeline" / "SKILL.md").is_file())
         self.assertTrue((ext / "skills" / "forgetech" / "SKILL.md").is_file())
         self.assertFalse((ext / "skills" / "forgeui").exists(), "фронтовая ветка — во фронт-репо")
+        self.assertFalse((ext / "skills" / "design-analyst").exists(), "аналитик UI — только во фронт-поставке")
+        self.assertFalse((ext / "commands" / "forge-analysis.md").exists())
         self.assertFalse((ext / "skills" / "specgraph").exists(), "граф спеки — в репо спеки")
         self.assertTrue((ext / "commands" / "forge-fix.md").is_file())
         self.assertNotIn("forgeui", (ext / "commands" / "forge.md").read_text(encoding="utf-8"))

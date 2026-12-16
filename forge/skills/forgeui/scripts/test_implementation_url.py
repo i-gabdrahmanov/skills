@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import socket
 import sys
 import tempfile
@@ -131,8 +132,11 @@ class DevServerCases(unittest.TestCase):
             pid = srv.proc.pid
         self.assertFalse(DS.reachable(self.url), "после выхода из with адрес не отвечает")
         self.assertTrue(srv.stopped)
-        with self.assertRaises(ProcessLookupError):
-            os.killpg(pid, 0)                                           # группа убрана целиком
+        if os.name == "posix":
+            with self.assertRaises(ProcessLookupError):
+                os.killpg(pid, 0)                                       # группа убрана целиком
+        else:
+            self.assertIsNotNone(srv.proc.poll())
 
     def test_stop_is_idempotent_and_removes_the_log(self):
         srv = DS.start(self.cmd, self.dir, self.url, "autonomous", ready_timeout=30)
@@ -145,12 +149,22 @@ class DevServerCases(unittest.TestCase):
     def test_the_shell_gives_env_and_children_leave_with_the_leader(self):
         marker = self.dir / "child.pid"
         cmd = f'FORGE_PORT={self.port} sh -c \'echo $$ > "{marker}"; exec "{sys.executable}" -m http.server $FORGE_PORT --bind 127.0.0.1\''
+        if os.name == "nt":
+            cmd = (f'set "FORGE_PORT={self.port}"&& "{sys.executable}" -c "import os,http.server; '
+                   "from pathlib import Path; Path('child.pid').write_text(str(os.getpid())); "
+                   "http.server.test(port=int(os.environ['FORGE_PORT']),bind='127.0.0.1')\"")
         with DS.start(cmd, self.dir, self.url, "autonomous", ready_timeout=30):
             self.assertTrue(DS.reachable(self.url))
             child = int(marker.read_text(encoding="utf-8").strip())
         time.sleep(0.2)
-        with self.assertRaises(ProcessLookupError):
-            os.kill(child, 0)
+        if os.name == "posix":
+            with self.assertRaises(ProcessLookupError):
+                os.kill(child, 0)
+        else:
+            listing = subprocess.run(["tasklist", "/FI", f"PID eq {child}", "/FO", "CSV", "/NH"],
+                                     capture_output=True, text=True)
+            self.assertEqual(listing.returncode, 0)
+            self.assertNotIn(f'"{child}"', listing.stdout, "потомок сервера завершён вместе с группой")
 
     def test_an_already_running_server_is_neither_started_nor_killed(self):
         with DS.start(self.cmd, self.dir, self.url, "autonomous", ready_timeout=30) as first:
@@ -185,17 +199,19 @@ class DevServerCases(unittest.TestCase):
             self.assertEqual(b["url"], self.url)
 
     def test_a_server_that_dies_early_reports_its_output(self):
+        command = f'"{Path(sys.executable).as_posix()}" -c "import sys; print(\'EADDRINUSE\'); sys.exit(3)"'
         with self.assertRaises(DS.DevServerFailed) as cm:
-            DS.start('echo "порт занят: EADDRINUSE"; exit 3', self.dir, self.url, "autonomous", ready_timeout=20)
+            DS.start(command, self.dir, self.url, "autonomous", ready_timeout=20)
         b = cm.exception.blocked
         self.assertIn("кодом 3", b["reason"])
         self.assertIn("EADDRINUSE", b["serverOutput"])
-        self.assertEqual(b["devCommand"], 'echo "порт занят: EADDRINUSE"; exit 3')
+        self.assertEqual(b["devCommand"], command)
 
     def test_a_server_that_never_answers_is_stopped_after_the_timeout(self):
         t0 = time.monotonic()
         with self.assertRaises(DS.DevServerFailed) as cm:
-            DS.start("sleep 60", self.dir, self.url, "autonomous", ready_timeout=1.0, poll=0.1)
+            DS.start(f'"{Path(sys.executable).as_posix()}" -c "import time; time.sleep(60)"',
+                     self.dir, self.url, "autonomous", ready_timeout=1.0, poll=0.1)
         self.assertLess(time.monotonic() - t0, 15)
         self.assertIn("не поднялся", cm.exception.blocked["reason"])
 

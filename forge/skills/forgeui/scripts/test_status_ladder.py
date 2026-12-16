@@ -745,6 +745,17 @@ class TrackLevel(Env):
 
 
 class TopLevel(Env):
+    def test_legacy_project_is_detected_without_reusing_signatures(self):
+        init_repo(self.root)
+        self.track(frame())
+        legacy = self.root / ".daiver"
+        (self.root / ".forge-ui").rename(legacy)
+        st = status(self.root)
+        self.assertFalse(st["initialized"])
+        self.assertIn(".daiver", st["nextStep"])
+        self.assertIn(TRACK, " ".join(st["warnings"]))
+        self.assertFalse((self.root / ".forge-ui/config.yaml").exists())
+
     def test_skeleton_answer_shape_is_kept(self):
         st = status(self.root)
         self.assertEqual(list(st), ["engine", "initialized", "config", "designSystem", "problems", "warnings",
@@ -904,11 +915,12 @@ class Contract(Env):
 
         def snap():
             return {p.relative_to(self.root).as_posix(): (p.stat().st_size, p.stat().st_mtime_ns)
-                    for p in sorted(self.root.rglob("*"))}
+                    for p in sorted(self.root.rglob("*"))
+                    if p.is_file() and ".forge-ui/logs/" not in p.relative_to(self.root).as_posix()}
         before = snap()
         status(self.root)
         status(self.root)
-        self.assertEqual(snap(), before, "статус не создаёт, не правит и не удаляет ничего")
+        self.assertEqual(snap(), before, "статус не меняет данные проекта; диагностический журнал разрешён")
 
     def test_response_stays_short_for_a_weak_reader(self):
         """MCP печатает indent=1: вложенный объект раскрывается построчно — ответ держим плоским и коротким."""

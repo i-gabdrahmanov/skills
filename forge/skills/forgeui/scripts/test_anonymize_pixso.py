@@ -32,7 +32,7 @@ from forge_ui.pixso import dsl as D  # noqa: E402
 REPO = HERE.parents[2]
 TOOL = HERE / "tools" / "anonymize_pixso.py"
 FIXTURE = HERE.parent / "fixtures" / "pixso-modal" / "dsl.json"
-ORIGINAL = REPO / "docs" / "forge_ui" / "dsl.json"
+ORIGINAL = REPO / "docs" / "forge-ui" / "dsl.json"
 FIXTURE_FONT = {"SB Sans Text": "Fixture Sans"}
 
 KEY1 = "05a5ea85a698fd83b3d6cf60ad628231349b4eb4"

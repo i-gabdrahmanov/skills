@@ -118,13 +118,15 @@ class Build(unittest.TestCase):
         with mock.patch.object(FX.RHP, "find_python_cmd", return_value=python_cmd):
             FX.build(ext, self.root, "forge-ui")
         hooks = json.loads((ext / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
-        for groups in hooks.values():
+        for event, groups in hooks.items():
             for group in groups:
                 for hook in group["hooks"]:
                     argv = shlex.split(hook["command"])
                     self.assertEqual(argv[:3], ["C:/Program Files/Python313/python.exe", "-X", "utf8"])
                     self.assertEqual(argv[3], FX._cmd_path(ext / "hooks" / FX.RUNNER))
-                    self.assertTrue(Path(argv[4]).is_file(), argv)
+                    blocking = event == "PreToolUse" and hook["name"] != "grounding-evidence"
+                    self.assertEqual(argv[4:-1], ["--blocking"] if blocking else [])
+                    self.assertTrue(Path(argv[-1]).is_file(), argv)
         self.assertEqual(FX.check(ext, self.root), [])
 
     def test_mcp_server_answers_initialize(self):

@@ -463,7 +463,18 @@ def status(root: Path, story_spec: Optional[StoryResolver] = None) -> Dict[str, 
         tracks.append(view)
         warns += w
     open_tracks = [t for t in tracks if t["stage"] != "clean"]
-    if not cfg["initialized"]:
+    legacy = root / ".daiver"
+    old_tracks = sorted(p.parent.name for p in (legacy / "tracks").glob("*/track.yaml"))
+    has_legacy = bool(old_tracks or (legacy / "config.yaml").is_file())
+    if has_legacy:
+        detail = ", ".join(old_tracks) or "config.yaml"
+        warns.append(("legacy-project", f"Обнаружен проект .daiver ({detail}). Состояние и подписи "
+                      "не перенесены автоматически. См. «Переход с .daiver» в forgeui/references/run-initialization.md."))
+    if has_legacy and not cfg["exists"]:
+        next_step = ("Переход с .daiver: сохраните исходный каталог, проверьте пути проекта, "
+                     "перенесите исходники макетов и заново подпишите планы по инструкции "
+                     "forgeui/references/run-initialization.md.")
+    elif not cfg["initialized"]:
         next_step = NEXT_INIT
     elif not tracks:
         next_step = NEXT_SPEC

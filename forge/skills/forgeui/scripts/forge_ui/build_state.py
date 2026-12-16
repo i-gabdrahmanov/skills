@@ -64,6 +64,7 @@ local-компонента раньше потребителей, прогон �
 """
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -160,12 +161,12 @@ def normalize_output(root: Path, raw: Any) -> Tuple[Optional[str], Optional[str]
         return None, "пустой путь"
     if _CTRL.search(raw):
         return None, f"{shown}: управляющие знаки в пути"
-    if "\\" in raw:
+    if "\\" in raw and not (os.name == "nt" and Path(raw).is_absolute()):
         return None, f"{shown}: обратные слэши — пути пишутся с «/»"
     if raw.startswith("~"):
         return None, f"{shown}: «~» не раскрывается — путь от корня проекта (src/modules/x/Screen.tsx) или абсолютный"
     s = raw
-    if s.startswith("/") or _DRIVE.match(s):
+    if Path(s).is_absolute() or s.startswith("/") or _DRIVE.match(s):
         try:
             s = Path(s).resolve().relative_to(Path(root).resolve()).as_posix()
         except (ValueError, OSError, RuntimeError):

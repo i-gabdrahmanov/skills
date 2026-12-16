@@ -173,13 +173,22 @@ def collect(root: Any, track: str, frame: Optional[str], iteration_dir: Path) ->
     summary = _json(iteration_dir / "compare-summary.json") or {}
     facts = ST._derive(iteration_dir)
     defects = facts["defects"] + [d for d in facts.get("visionDefects", []) if d["id"] not in {x["id"] for x in facts["defects"]}]
+    decision_bases = {str(path.resolve()): DEC.file_version(path) for _, path in DEC.paths(root, manifest, f["name"])}
     try:
-        loaded = DEC.load(root, manifest, f["name"])
+        loaded = DEC.load(root, manifest, f["name"], for_export=True)
     except DEC.DecisionsError as e:
         raise ReportError(str(e))
     marks, rejected_marks = ST.reported_marks(f, paths, iteration_dir, loaded, {d["id"] for d in defects})
     defects = defects + marks
+    blocking_before = {d["id"] for d in defects if ST.is_blocking(d)}
     dres = DEC.apply(defects, loaded)
+    blocking_after = {d["id"] for d in defects if ST.is_blocking(d)}
+    if blocking_before != blocking_after and summary.get("status") in ("clean", "defects"):
+        summary = dict(summary)
+        summary["status"] = "defects" if blocking_after else "clean"
+        summary["fidelity"] = None  # The stored score predates the current review.
+        summary["counts"] = dict(summary.get("counts") or {}, blocking=len(blocking_after))
+        summary["nextStep"] = "Решения изменились: повторите сравнение для пересчёта fidelity."
     ground = "goal" if (f.get("raster") and paths["raster"].is_file()) else ("reference" if (iteration_dir / "reference.png").is_file() else None)
     design_path = paths["raster"] if ground == "goal" else (iteration_dir / "reference.png" if ground else None)
     snap = _json(iteration_dir / "snapshot.json") or {}
@@ -206,12 +215,15 @@ def collect(root: Any, track: str, frame: Optional[str], iteration_dir: Path) ->
     for gate, artifact in (("code", code_summary), ("e2e", e2e_summary)):
         if artifact.get("reason"):
             gate_reasons[gate] = artifact["reason"]
+    if any(DEC.file_version(Path(path)) != version for path, version in decision_bases.items()):
+        raise ReportError("Решения изменились при формировании отчёта: сформируйте его повторно")
     source_format = (canon_env.get("forge_ui") or {}).get("sourceFormat") if canon_env else None
     template = OL.node_url_template(f.get("frameUrl"), source_format)
     review = _json(iteration_dir / "visual-review.json")
     diff = _json(iteration_dir / "visual-diff.json")
     return {"track": track, "frame": f["name"], "iteration": iteration_dir.name, "summary": summary, "defects": defects, "decisions": loaded, "decisionResult": dres,
             "marks": marks, "rejectedMarks": rejected_marks, "boxes": _boxes(snap.get("root")), "targets": {label: path.relative_to(root).as_posix() for label, path in DEC.paths(root, manifest, f["name"])},
+            "decisionBases": decision_bases,
             "ground": ground, "design": _uri(design_path) if design_path else None, "actual": _uri(iteration_dir / "actual.png"),
             "diffImage": _uri(iteration_dir / "diff.png"), "diff": diff, "review": review, "clip": (float(clip.get("x", 0) or 0), float(clip.get("y", 0) or 0))
             if isinstance(clip, dict) else (0.0, 0.0), "rootSize": root_size, "recorded": recorded, "frames": _frames_bar(root, manifest, f["name"], iteration_dir),
@@ -250,7 +262,10 @@ body.marking .shot[data-side]{cursor:crosshair;user-select:none;touch-action:non
 JS = """(function(){var chips=document.querySelectorAll('[data-filter]'),cards=document.querySelectorAll('.defect'),active={};
 function apply(){var any=Object.keys(active).length;cards.forEach(function(c){c.hidden=any&&!active[c.dataset.code]});
 document.querySelectorAll('.pin').forEach(function(p){p.hidden=any&&!active[p.dataset.code]})}
-chips.forEach(function(ch){ch.addEventListener('click',function(){var k=ch.dataset.filter;if(active[k]){delete active[k];ch.classList.remove('on')}else{active[k]=1;ch.classList.add('on')}apply()})});
+chips.forEach(function(ch){
+  if(ch.classList.contains('on'))active[ch.dataset.filter]=1;
+  ch.addEventListener('click',function(){var k=ch.dataset.filter;if(active[k]){delete active[k];ch.classList.remove('on')}else{active[k]=1;ch.classList.add('on')}apply()})});
+apply();
 function hl(n,on){document.querySelectorAll('[data-n="'+n+'"]').forEach(function(e){e.classList.toggle('hl',on)})}
 document.querySelectorAll('.defect,.pin b').forEach(function(e){var n=(e.closest('[data-n]')||e).dataset.n;e.addEventListener('mouseenter',function(){hl(n,true)});e.addEventListener('mouseleave',function(){hl(n,false)})});
 document.querySelectorAll('.pin b').forEach(function(b){b.addEventListener('click',function(){var d=document.querySelector('.defect[data-n="'+b.parentNode.dataset.n+'"]');if(d)d.scrollIntoView({block:'center'})})})})();"""
@@ -354,7 +369,7 @@ def render(data: Dict[str, Any], date: Optional[str] = None) -> str:
             tags.append(f'<span class="tag">{_e(LIFECYCLE_RU.get(d["lifecycle"], d["lifecycle"]))}</span>')
         for flag, text in (("noise", "шум"), ("declined", "отклонён человеком")):
             if d.get(flag):
-                tags.append(f'<span class="tag">{text}</span>')
+                tags.append(f'<span class="tag decision-tag">{text}</span>')
         if d.get("zone") == "vision":
             tags.append('<span class="tag">не подтверждено (обзор)</span>')
         if d.get("coverage", 1) > 1:
@@ -385,7 +400,7 @@ def render(data: Dict[str, Any], date: Optional[str] = None) -> str:
             who = f" ({_e(dec['reviewer'])})" if dec.get("reviewer") else ""
             note = f": {_e(dec['note'])}" if dec.get("note") else ""
             status_ = " — переоткрыт: значения уехали из-под решения" if dec.get("status") == "reopened" else ""
-            body.append(f'<div class="note">решение человека: {_e(dec.get("verdict"))}{who}{note}{status_}</div>')
+            body.append(f'<div class="note decision-note">решение человека: {_e(dec.get("verdict"))}{who}{note}{status_}</div>')
         body.append("</div>")
         out.append("".join(body))
     rev = data["review"] or {}
@@ -410,6 +425,12 @@ def render(data: Dict[str, Any], date: Optional[str] = None) -> str:
     prefix, nxt = _next_mark_index(data["iteration"], list(data["decisions"]["marks"]))
     rs_ = data["rootSize"]
     report_data = {"track": data["track"], "frame": data["frame"], "iteration": data["iteration"], "defects": [d["id"] for d in d_list],
+                   "decisionBases": data.get("decisionBases", {}),
+                   "reopened": data["decisionResult"]["reopened"],
+                   "trackEntries": data["decisions"]["shared"],
+                   "inherited": data["decisions"]["inherited"], "frameCount": len(data["frames"]),
+                   "reviewRevision": data["decisions"].get("reviewRevisions", {}).get(data["frame"], 0) + 1,
+                   "reviewedFrames": data["decisions"].get("reviewedFrames", []), "reviewRevisions": data["decisions"].get("reviewRevisions", {}),
                    "snapshots": {d["id"]: DEC.snapshot_of(d) for d in d_list}, "decisionsFile": data["decisions"]["decisions"], "marksFile": data["decisions"]["marks"],
                    "foreign": data["decisions"]["foreign"], "markPrefix": prefix, "nextMark": nxt, "clip": list(data["clip"]), "boxes": data["boxes"],
                    "rootSize": {k: rs_.get(k) for k in ("x", "y", "w", "h")}, "images": {"impl": actual[1] if actual else None, "design": design[1] if design else None}}

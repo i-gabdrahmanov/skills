@@ -34,6 +34,16 @@ def input_example():
 
 
 class VisualEvidence(unittest.TestCase):
+    def test_occluded_parent_excludes_all_table_input_and_header_evidence(self):
+        hidden = {"id": "panel", "occluded": True, "children": [
+            {"id": "table", "name": "Table", "children": [
+                {"id": "header", "component": {"variants": {"Type": "Sort"}}},
+                {"id": "field", "component": {"figmaName": "Input", "content": []}}]}]}
+        self.assertEqual(AC.facts(hidden), {})
+        self.assertEqual(AC.tables(hidden), [])
+        visible = {"id": "outer", "name": "Table", "children": [hidden]}
+        self.assertEqual(AC.facts(visible)["tables"][0]["sortableHeaders"], [])
+
     def test_effective_width_row_placeholder_and_hidden_panel(self):
         env = TM.PX.normalize_doc(input_example())
         nodes = C.index_nodes(env["root"])

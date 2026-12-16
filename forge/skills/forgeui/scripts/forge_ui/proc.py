@@ -3,7 +3,7 @@
 Зачем группа. Chrome — десяток процессов (рендереры, GPU, утилиты), dev-сервер — `npm` → `node` → воркеры. Убитый лидер оставляет
 потомков, и они держат порты и временные профили. Поэтому процесс стартует в новой сессии/группе (POSIX: `start_new_session`,
 группа = pid лидера), а завершение шлёт сигнал ВСЕЙ группе: сначала SIGTERM, после короткой паузы SIGKILL. На Windows —
-`taskkill /F /T` (не проверено: машина разработки — macOS).
+`taskkill /F /T`.
 
 Предохранитель: группа вызывающего процесса не трогается никогда (сигнал себе вместе с потомками был бы хуже утечки).
 """
@@ -13,19 +13,19 @@ import os
 import signal
 import subprocess
 import time
-from typing import Any, Sequence
+from typing import Any, Sequence, Union
 
 POLL_STEP = 0.02
 DONE_ATTR = "_forge_group_done"                              # отметка на Popen: группа убрана, больше не трогать
 
 
-def popen_group(cmd: Sequence[str], **kwargs: Any) -> "subprocess.Popen[bytes]":
-    """`subprocess.Popen` в новой группе процессов (аргументы — как у Popen; оболочки нет, `cmd` — список)."""
+def popen_group(cmd: Union[str, Sequence[str]], **kwargs: Any) -> "subprocess.Popen[bytes]":
+    """Popen в новой группе. cmd — argv или готовая Windows-строка с явным cmd.exe и его кавычками."""
     if os.name == "posix":
         kwargs.setdefault("start_new_session", True)
     else:                                                        # pragma: no cover — на Windows не проверено
         kwargs.setdefault("creationflags", getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-    return subprocess.Popen(list(cmd), **kwargs)
+    return subprocess.Popen(cmd if isinstance(cmd, str) else list(cmd), **kwargs)
 
 
 def group_alive(proc: "subprocess.Popen[bytes]") -> bool:

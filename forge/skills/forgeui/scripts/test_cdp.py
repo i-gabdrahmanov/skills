@@ -953,11 +953,16 @@ class Messages(Net):
         gate = threading.Event()
         _, ws = self.pair(lambda c: gate.wait(10))
         self.addCleanup(gate.set)
+        sock = ws._sock
         started = time.monotonic()
-        with self.assertRaises(W.WsTimeout):
-            ws.send_text("x" * 40_000_000, timeout=0.3)          # сервер не читает: буфер сокета переполнится
+        # Loopback buffering differs across OSes; inject backpressure at the socket boundary.
+        with mock.patch.object(ws, "_sock", wraps=sock) as transport:
+            transport.sendall.side_effect = socket.timeout("send buffer full")
+            with self.assertRaises(W.WsTimeout):
+                ws.send_text("partial message", timeout=0.3)
         self.assertLess(time.monotonic() - started, 5)
         self.assertTrue(ws.closed, "частично ушедший кадр портит поток — соединение закрыто")
+        self.assertEqual(sock.fileno(), -1, "закрыт настоящий транспорт, а не только флаг клиента")
 
 # ══ протокол DevTools ═════════════════════════════════════════════════════════════════════════════════════════════════════════════
 
@@ -1295,22 +1300,23 @@ class CheckUrl(unittest.TestCase):
             (root / "sub" / "index.html").write_text("<p>x</p>", encoding="utf-8")
             outside = Path(tmp).resolve() / "secret.txt"
             outside.write_text("secret", encoding="utf-8")
-            ok = [f"file://{root}/sub/index.html", f"file://localhost{root}/sub/index.html", f"file://{root}", f"file://{root}/nope.html"]
+            uri = root.as_uri()
+            ok = [f"{uri}/sub/index.html", f"{uri.replace('file://', 'file://localhost')}/sub/index.html", uri, f"{uri}/nope.html"]
             for url in ok:
                 with self.subTest(url=url):
                     self.assertEqual(C.check_url(url, file_roots=[root]), url)
-            bad = [f"file://{outside}", f"file://{root}/../secret.txt", f"file://{root}/%2e%2e/secret.txt", f"file://{root}/sub/..%2f..%2fsecret.txt",
-                   f"file://otherhost{root}/sub/index.html", "file:///etc/passwd", "file:///"]
+            bad = [outside.as_uri(), f"{uri}/../secret.txt", f"{uri}/%2e%2e/secret.txt", f"{uri}/sub/..%2f..%2fsecret.txt",
+                   f"{uri.replace('file://', 'file://otherhost')}/sub/index.html", "file:///etc/passwd", "file:///"]
             for url in bad:
                 with self.subTest(url=url):
                     with self.assertRaises(C.UrlRefused):
                         C.check_url(url, file_roots=[root])
             with self.assertRaises(C.UrlRefused):
-                C.check_url(f"file://{root}/sub/index.html")                          # каталоги не названы — file: закрыт целиком
+                C.check_url(f"{uri}/sub/index.html")                          # каталоги не названы — file: закрыт целиком
             if POSIX:
                 (root / "link").symlink_to(outside)
                 with self.assertRaises(C.UrlRefused):
-                    C.check_url(f"file://{root}/link", file_roots=[root])               # ссылка внутри каталога на файл снаружи
+                    C.check_url(f"{uri}/link", file_roots=[root])               # ссылка внутри каталога на файл снаружи
 
 
 class PageApi(PageBase):
@@ -1371,7 +1377,7 @@ class PageApi(PageBase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             (root / "a.html").write_text("x", encoding="utf-8")
-            page = self.browser(file_roots=(root,)).new_page(f"file://{root}/a.html")
+            page = self.browser(file_roots=(root,)).new_page((root / "a.html").as_uri())
             sent = len(self.cdp.log)
             for url in ("javascript:1", "file:///etc/hosts"):
                 with self.assertRaises(C.UrlRefused):
@@ -1557,12 +1563,14 @@ class FindBase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.t = Path(self.tmp.name).resolve()
+        self.modes = {}
 
     def exe(self, *parts: str, text: str = "#!/bin/sh\n", mode: int = 0o755) -> Path:
         p = self.t.joinpath(*parts)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text, encoding="utf-8")
         p.chmod(mode)
+        self.modes[str(p)] = mode
         return p
 
     def find(self, config: Optional[Dict[str, Any]] = None, *, platform: str = "linux", env: Optional[Dict[str, str]] = None,
@@ -1570,7 +1578,17 @@ class FindBase(unittest.TestCase):
         kw.setdefault("app_dirs", [self.t / "Applications", self.t / "home" / "Applications"])
         kw.setdefault("home", self.t / "home")
         kw.setdefault("fs_root", self.t / "fs")
-        return BF.find_browser(config, platform=platform, env={"PATH": ""} if env is None else env, **kw)
+        def runnable(path, family):
+            return path.is_file() and (family == "win" or bool(self.modes.get(str(path), 0) & 0o111))
+        def which(name, path=""):
+            for directory in path.split(os.pathsep):
+                candidate = Path(directory) / name
+                if directory and runnable(candidate, BF._family(platform)):
+                    return str(candidate)
+            return None
+        kw.setdefault("which", which)
+        with mock.patch.object(BF, "_is_runnable", runnable):
+            return BF.find_browser(config, platform=platform, env={"PATH": ""} if env is None else env, **kw)
 
     def assertFound(self, res: Dict[str, Any], path: Path, source: str) -> None:
         self.assertTrue(res["found"], res)
@@ -2106,7 +2124,12 @@ def make_fake_browser(directory: Path, mode: str = "ok", note: Optional[Path] = 
 
 
 def process_lines() -> List[str]:
-    out = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+    command = (["ps", "-axo", "command="] if POSIX else
+               ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                "Get-CimInstance Win32_Process | Select-Object -ExpandProperty CommandLine"])
+    out = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+    if out.returncode:
+        raise AssertionError(f"не удалось проверить оставшиеся процессы: {out.stderr}")
     return out.stdout.splitlines()
 
 
@@ -2602,7 +2625,7 @@ class RealChrome(unittest.TestCase):
         page = self.new_page(f"http://127.0.0.1:{httpd.server_address[1]}/orders")
         self.assertEqual(page.evaluate("document.title"), "по http")
         (self.files / "index.html").write_text("<meta charset=utf-8><title>из файла</title>", encoding="utf-8")
-        self.assertEqual(self.new_page(f"file://{self.files}/index.html").evaluate("document.title"), "из файла")
+        self.assertEqual(self.new_page((self.files / "index.html").as_uri()).evaluate("document.title"), "из файла")
         with self.assertRaises(C.UrlRefused):
             page.navigate("file:///etc/hosts")
 

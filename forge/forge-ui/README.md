@@ -35,6 +35,7 @@
 | Путь | Что это |
 |---|---|
 | `commands/forge.md` | `/forge` фронт-репо: запускает ветку `forgeui` напрямую (router не нужен) |
+| `commands/forge-analysis.md` | `/forge-analysis <KEY>`: спецификация/SDD и пакет макетов через `design-analyst`, без разработки |
 | `../profiles/ui.profile` | состав поставки: какие скиллы, команды и MCP едут во фронт-репо |
 
 Установка — отдельным extension'ом, независимо от forge бэк-репо (одна поставка на репо):

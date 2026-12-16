@@ -198,6 +198,17 @@ class Init(unittest.TestCase):
                 self.assertFalse((root / ".forge-ui").exists())
             self.assertTrue(I.init(root, dict(ANSWERS, outputDir="src/new-screen"))["ok"])
 
+    def test_output_rejects_file_and_file_parent_before_writing_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "src/App.tsx").write_text("export default null", encoding="utf-8")
+            for value in ("src/App.tsx", "src/App.tsx/child"):
+                out = I.init(root, dict(ANSWERS, outputDir=value))
+                self.assertFalse(out["ok"], out)
+                self.assertFalse((root / ".forge-ui/config.yaml").exists())
+            self.assertTrue(I.init(root, dict(ANSWERS, outputDir="src/new-screen"))["ok"])
+
     def _repo(self, tmp: str) -> Path:
         root = Path(tmp)
         (root / "package.json").write_text(json.dumps({

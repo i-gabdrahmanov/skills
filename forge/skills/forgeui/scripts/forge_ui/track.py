@@ -28,6 +28,9 @@ import hashlib
 import os
 import re
 import shutil
+import tempfile
+from collections import Counter
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -54,11 +57,11 @@ REQUIREMENT_FILE = {"pixso": "visual-requirements.pixso.json", "figma-json-a": "
 RAW_FILE = "visual-requirements.pixso.raw.json"
 CANONICAL_FILE = "visual-requirements.canonical.json"
 
-FRAME_ORDER = ("name", "role", "dir", "frameUrl", "requirement", "raster", "frameBox", "url", "open",
+FRAME_ORDER = ("name", "role", "dir", "frameUrl", "requirement", "rawSource", "raster", "frameBox", "url", "open",
                "stateOf", "sources", "scope", "baselineSkip", "baseline", "versions", "notes")
 FRAME_SETTABLE = ("role", "url", "open", "stateOf", "frameBox", "sources", "scope", "baselineSkip", "notes")      # forge_ui_track_manifest
 TRACK_SETTABLE = ("implementation", "specs")
-PULL_OWNED = ("name", "dir", "frameUrl", "requirement", "raster", "baseline", "versions")   # пишут pull и rasterPath
+PULL_OWNED = ("name", "dir", "frameUrl", "requirement", "rawSource", "raster", "baseline", "versions")   # пишут pull и rasterPath
 BASELINE_KINDS = ("version", "page")    # ревизия кадра (6.3); база страницы, написанной не forge-ui (6.4)
 SKIP_MAX = 300
 VERSION_KEYS = ("n", "requirement", "retiredAt", "raster", "frameBox")
@@ -101,7 +104,12 @@ def rel_problem(p: Any, what: str) -> Optional[str]:
 
 # ── проверка манифеста ───────────────────────────────────────────────────────
 
-def validate(m: Any) -> List[str]:
+def _case_variants(names: set[str]) -> set[str]:
+    counts = Counter(name.casefold() for name in names)
+    return {name for name in names if counts[name.casefold()] > 1}
+
+
+def validate(m: Any, *, allow_case_variants: bool = False) -> List[str]:
     if not isinstance(m, dict):
         return ["track.yaml: ожидается словарь"]
     problems: List[str] = []
@@ -119,13 +127,16 @@ def validate(m: Any) -> List[str]:
     if not isinstance(frames, list):
         problems.append("frames: ожидается список кадров")
         frames = []
-    names: List[str] = []
+    names: set[str] = set()
     for i, f in enumerate(frames):
         problems += _validate_frame(f, i)
         if isinstance(f, dict) and isinstance(f.get("name"), str):
             if f["name"] in names:
                 problems.append(f"frames[{i}].name: кадр «{f['name']}» повторяется")
-            names.append(f["name"])
+            names.add(f["name"])
+    if not allow_case_variants:
+        for name in sorted(_case_variants(names)):
+            problems.append(f"кадр «{name}» повторяется без учёта регистра")
     by_name = {f["name"]: f for f in frames if isinstance(f, dict) and isinstance(f.get("name"), str)}
     for i, f in enumerate(frames):
         if not isinstance(f, dict):
@@ -192,6 +203,10 @@ def _validate_frame(f: Any, i: int) -> List[str]:
         problems.append(f"{where}.frameUrl: ссылка на кадр макета")
     if "requirement" in f:
         problems += _requirement_problems(f["requirement"], f"{where}.requirement")
+    if "rawSource" in f:
+        pr = rel_problem(f["rawSource"], f"{where}.rawSource")
+        if pr:
+            problems.append(pr)
     if "raster" in f:
         pr = rel_problem(f["raster"], f"{where}.raster")
         if pr:
@@ -341,7 +356,7 @@ def load(root: Path, track: str) -> Optional[dict]:
         m = Y.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, Y.YamlError) as e:
         raise TrackError(f"{path.name} повреждён: {e}" + recovery)
-    problems = validate(m)
+    problems = validate(m, allow_case_variants=True)
     if problems:
         raise TrackError(f"{path.name} повреждён или записан другим сервером: " + "; ".join(problems[:5]) + recovery)
     if m["track"] != track:
@@ -359,9 +374,19 @@ def load_safe(root: Path, track: str) -> Tuple[Optional[dict], List[str]]:
 
 def save(root: Path, manifest: dict) -> Path:
     """Проверяет и атомарно пишет манифест; шапка-комментарий существующего файла сохраняется."""
-    problems = validate(manifest)
+    problems = validate(manifest, allow_case_variants=True)
     if problems:
         raise TrackError("манифест не прошёл проверку: " + "; ".join(problems[:8]))
+    # Schema 1 used to allow detail and DETAIL. Only the names already on disk may collide.
+    variants = _case_variants({f["name"] for f in manifest["frames"]})
+    if variants:
+        previous = load(root, manifest["track"])
+        if variants - {f["name"] for f in (previous or {}).get("frames", [])}:
+            raise TrackError("имена новых кадров должны различаться без учёта регистра")
+    return _write_manifest(root, manifest)
+
+
+def _write_manifest(root: Path, manifest: dict) -> Path:
     path = manifest_path(root, manifest["track"])
     path.parent.mkdir(parents=True, exist_ok=True)
     header = HEADER
@@ -375,14 +400,29 @@ def save(root: Path, manifest: dict) -> Path:
     while header and not header[-1].strip():
         header = header[:-1]
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(Y.dumps(_ordered(manifest), header=list(header) + [""]), encoding="utf-8")
     # A foreign writer can replace track.yaml. Keep our latest validated state separately.
     backup = backup_path(root, manifest["track"])
     backup.parent.mkdir(parents=True, exist_ok=True)
     backup_tmp = backup.with_name(backup.name + ".tmp")
-    shutil.copyfile(tmp, backup_tmp)
-    os.replace(str(tmp), str(path))
-    os.replace(str(backup_tmp), str(backup))
+    # The primary manifest is the commit point: callers undo file moves on failure.
+    try:
+        previous = backup.read_bytes() if backup.exists() else None
+        tmp.write_text(Y.dumps(_ordered(manifest), header=list(header) + [""]), encoding="utf-8")
+        shutil.copyfile(tmp, backup_tmp)
+        os.replace(str(backup_tmp), str(backup))
+        try:
+            os.replace(str(tmp), str(path))
+        except OSError:
+            if previous is None:
+                backup.unlink()
+            else:
+                backup_tmp.write_bytes(previous)
+                os.replace(str(backup_tmp), str(backup))
+            raise
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        backup_tmp.unlink(missing_ok=True)
+        raise
     return path
 
 
@@ -393,10 +433,10 @@ def restore_backup(root: Path, track: str) -> dict:
         manifest = Y.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, Y.YamlError) as e:
         raise TrackError(f"не удалось прочитать последнюю валидную копию: {e}")
-    problems = validate(manifest)
+    problems = validate(manifest, allow_case_variants=True)
     if problems or manifest.get("track") != track:
         raise TrackError("резервная копия не прошла проверку схемы/имени трека")
-    save(root, manifest)
+    _write_manifest(root, manifest)
     return manifest
 
 
@@ -432,8 +472,12 @@ def upsert_frame(manifest: dict, name: str, **fields: Any) -> dict:
     единственный кадр — «.», при втором переезжают все (файлы переносит `layout.migrate`)."""
     check_frame_name(name)
     frames = manifest.setdefault("frames", [])
-    frame = next((f for f in frames if f.get("name") == name), None)
+    # Frame directories must stay distinct on case-insensitive filesystems.
+    frame = next((f for f in frames if f["name"] == name), None)
     if frame is None:
+        clash = next((f["name"] for f in frames if f["name"].casefold() == name.casefold()), None)
+        if clash is not None:
+            raise TrackError(f"имя кадра «{name}» отличается от «{clash}» только регистром. Выберите другое имя")
         frame = {"name": name, "role": "screen", "dir": "."}
         frames.append(frame)
     frame.update(fields)
@@ -447,6 +491,18 @@ def frame_dir(root: Path, manifest: dict, frame: Optional[str] = None) -> Path:
     f = get_frame(manifest, frame)
     base = track_dir(root, manifest["track"])
     return base if f["dir"] == "." else base / f["dir"]
+
+
+def check_frame_storage(root: Path, manifest: dict, name: str) -> None:
+    """A legacy pair may share one physical directory on a case-insensitive volume."""
+    for other in manifest["frames"]:
+        sibling = other["name"]
+        if sibling != name and sibling.casefold() == name.casefold():
+            a, b = frame_dir(root, manifest, name), frame_dir(root, manifest, sibling)
+            shared = a.samefile(b) if a.exists() and b.exists() else a == b
+            if shared:
+                raise TrackError(f"кадры «{name}» и «{sibling}» используют один каталог. "
+                                 "Для записи файлов откройте трек на диске, различающем регистр")
 
 
 def frame_paths(root: Path, manifest: dict, frame: Optional[str] = None) -> Dict[str, Path]:
@@ -570,11 +626,67 @@ def raster_info(root: Path, manifest: dict, frame: Optional[str] = None) -> Opti
     return {"path": f["raster"], "exists": p.is_file(), **(info or {})}
 
 
-def attach_raster(root: Path, manifest: dict, frame: Optional[str], src: Path) -> dict:
+class FrameEdit:
+    """Keep replaced files on the same filesystem until the manifest is saved."""
+
+    def __init__(self, root: Path, track: str):
+        self.base = track_dir(root, track)
+        self.undo = ExitStack()
+        self._tmp = None
+        self._count = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is not None:
+            self.undo.close()
+        # If rollback itself failed, leave the displaced files for recovery.
+        if self._tmp is not None:
+            shutil.rmtree(self._tmp, ignore_errors=True)
+
+    def temporary(self) -> Path:
+        if self._tmp is None:
+            # Keep staging outside the frame so rollback can remove a new, empty track.
+            self._tmp = Path(tempfile.mkdtemp(dir=self.base.parent, prefix=".frame-"))
+        self._count += 1
+        return self._tmp / str(self._count)
+
+    def remove(self, target: Path) -> None:
+        if target.is_file() or target.is_symlink():
+            old = self.temporary()
+            target.replace(old)
+            self.undo.callback(old.replace, target)
+        elif target.exists():
+            raise IsADirectoryError(str(target))
+
+    def replace(self, target: Path, staged: Path) -> None:
+        """Keep the original in place until the atomic replacement succeeds."""
+        if target.is_file() or target.is_symlink():
+            old = self.temporary()
+            try:
+                os.link(target, old, follow_symlinks=False)
+            except (OSError, NotImplementedError):
+                shutil.copy2(target, old, follow_symlinks=False)
+            staged.replace(target)
+            self.undo.callback(old.replace, target)
+        else:
+            staged.replace(target)
+            self.undo.callback(target.unlink, missing_ok=True)
+
+    def write(self, target: Path, data: bytes) -> None:
+        staged = self.temporary()
+        staged.write_bytes(data)
+        self.replace(target, staged)
+
+
+def attach_raster(root: Path, manifest: dict, frame: Optional[str], src: Path, *,
+                  edit: Optional[FrameEdit] = None, keep_frame_box: bool = False) -> dict:
     """Копия goal image в папку кадра под именем visual-requirements.<png|jpg> (по содержимому, а
     не по расширению источника). Манифест правит вызывающий; прежний растр другого формата
-    удаляется — два файла с разными изображениями кадра не бывает."""
+    удаляется. Рамка относится к конкретному изображению. При замене её можно задать заново в том же вызове."""
     f = get_frame(manifest, frame)
+    check_frame_storage(root, manifest, f["name"])
     src = Path(src)
     if not src.is_file():
         raise TrackError(f"файла {src} нет")
@@ -585,12 +697,22 @@ def attach_raster(root: Path, manifest: dict, frame: Optional[str], src: Path) -
     d = frame_dir(root, manifest, f["name"])
     d.mkdir(parents=True, exist_ok=True)
     name = "visual-requirements" + IMG.EXT[info["format"]]
-    for ext in IMG.EXT.values():
-        other = d / ("visual-requirements" + ext)
-        if ext != IMG.EXT[info["format"]] and other.is_file():
-            other.unlink()
-    if src.resolve() != (d / name).resolve():
-        shutil.copyfile(str(src), str(d / name))
+    target = d / name
+    check_box = "frameBox" in f and "raster" in f and not keep_frame_box
+    clear_box = check_box and f["raster"] != name
+    with (nullcontext(edit) if edit is not None else FrameEdit(root, manifest["track"])) as files:
+        if src.resolve() != target.resolve():
+            staged = files.temporary()
+            shutil.copyfile(src, staged)
+            if check_box and not clear_box:
+                clear_box = not target.is_file() or sha256_file(target) != sha256_file(staged)
+            files.replace(target, staged)
+        for ext in IMG.EXT.values():
+            other = d / ("visual-requirements" + ext)
+            if ext != IMG.EXT[info["format"]] and other.is_file():
+                files.remove(other)
+    if clear_box:
+        del f["frameBox"]
     f["raster"] = name
     return {"path": name, **info}
 
@@ -634,5 +756,5 @@ def apply_set(manifest: dict, frame_name: Optional[str], changes: Any) -> Tuple[
         if target.get("role") != "state":
             target["role"] = "state"           # stateOf без роли state — частая забывчивость; фиксируем явно
             changed.append("role")
-    problems = validate(new)
+    problems = validate(new, allow_case_variants=True)
     return (new if not problems else manifest), (changed if not problems else []), problems

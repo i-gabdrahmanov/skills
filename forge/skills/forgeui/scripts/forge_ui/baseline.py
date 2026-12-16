@@ -66,7 +66,7 @@ class Retirement:
     def __init__(self, n: int, base: Path, target: Path, record: Dict[str, Any]):
         self.n, self.base, self.target, self.record = n, base, target, record
         self.moved: List[str] = []
-        self.created_target = False
+        self.created_versions_dir = not target.parent.exists()
 
     def rollback(self) -> None:
         for name in reversed(self.moved):
@@ -74,12 +74,12 @@ class Retirement:
             if src.exists() and not (self.base / name).exists():
                 os.replace(str(src), str(self.base / name))
         self.moved = []
-        if self.created_target:
-            try:
-                self.target.rmdir()
+        try:
+            self.target.rmdir()
+            if self.created_versions_dir:
                 self.target.parent.rmdir()
-            except OSError:
-                pass
+        except OSError:
+            pass
 
     def message(self, frame: str) -> str:
         return (f"REVISION — кадр «{frame}» был собран: новый экспорт — ИЗМЕНЕНИЕ собранного экрана, а не перезапись. Прежняя версия целиком "
@@ -113,7 +113,6 @@ def retire(root: Path, manifest: dict, f: dict, now: str) -> Retirement:
             rec[k] = f[k]
     ret = Retirement(n, base, target, rec)
     names = [x for x in LAY.family_names(f, base) if x != "versions"]
-    ret.created_target = not paths["versions"].exists()
     try:
         target.mkdir(parents=True)
     except OSError as e:
@@ -127,10 +126,6 @@ def retire(root: Path, manifest: dict, f: dict, now: str) -> Retirement:
             ret.moved.append(name)
     except OSError as e:
         ret.rollback()
-        try:
-            target.rmdir()
-        except OSError:
-            pass
         raise BaselineError(f"увод собранной версии в versions/{n}/ не удался на «{failed}» ({e.strerror or e}); всё возвращено на место, "
                             f"новый экспорт не записан")
     return ret

@@ -8,11 +8,15 @@ Pixso MCP принадлежит пользователю (токен в его 
 Что делает вызов: проверяет, что это Pixso DSL (по структуре — сжатие тут не критерий: кадр,
 выгруженный с одним компонентом, и так без библиотеки); худеет (slim.py); пишет
 `visual-requirements.pixso.json` (slim) и `visual-requirements.pixso.raw.json` (минифицированный
-сырой — свидетельство на случай исправления slim; сбой его записи — предупреждение, не отказ);
-регистрирует кадр в track.yaml с хешем требования. Повторный pull того же экспорта ничего не меняет.
+сырой — источник для source_nodes). Отсутствие сырого экспорта допускается с предупреждением,
+но если его устаревшую копию заменить не удаётся, откатывается весь импорт. До сохранения track.yaml
+прежние файлы доступны для отката. При смене требования или URL растр нужно передать заново.
+Путь исходного экспорта хранится в rawSource относительно корня репо. Если исходник после правки
+совпадает со slim, определяем его по пути. Явный dslKind (export или slim) имеет приоритет.
 
 Второй кадр трека (`frame=<имя>`) заводится тем же вызовом и переносит семью первого в `frames/<имя>/` (`layout.migrate`, спека §4.2): в ответе `layout` и строка «LAYOUT — …»;
 два кадра трека на одном frameUrl — ошибка именования, до любых изменений на диске.
+Для обмена ссылками revisions задаёт новые данные нескольких кадров в одной транзакции.
 
 Ревизия (задача 6.3, INV-B15, G3). СОБРАННЫЙ кадр (все секции build-state `done` — `status.frame_built`, то же правило, что у лестницы) новый экспорт
 НЕ перезаписывает: семья кадра целиком уходит в `versions/<n>/` (`baseline.retire`), манифест получает запись версии и `baseline`, растр уходит с
@@ -30,6 +34,7 @@ import hashlib
 import json
 import re
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -57,7 +62,7 @@ def _rel(root: Path, p: Path) -> str:
     return p.resolve().relative_to(Path(root).resolve()).as_posix()
 
 
-def _read_source(path: Path) -> Any:
+def _check_source_file(path: Path) -> None:
     if not path.is_file():
         raise PullError(f"файла {path.name} нет: сохраните DSL кадра в репо (Pixso MCP или экспорт "
                         f"пользователя) и передайте путь в dslPath")
@@ -65,6 +70,10 @@ def _read_source(path: Path) -> Any:
     if size > MAX_SOURCE_BYTES:
         raise PullError(f"{path.name}: {size // (1 << 20)} МБ — больше {MAX_SOURCE_BYTES // (1 << 20)} МБ, "
                         f"это не экспорт одного кадра")
+
+
+def _read_source(path: Path) -> Any:
+    _check_source_file(path)
     try:
         return json.loads(path.read_bytes().decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
@@ -72,61 +81,158 @@ def _read_source(path: Path) -> Any:
 
 
 def _drop_new_frame(directory: Path) -> None:
-    """Сбой переезда: файлы только что записанного нового кадра убираются (манифест его не знает), пустой `frames/` — тоже."""
-    shutil.rmtree(str(directory), ignore_errors=True)
+    """Only remove empty directories after reverting the new frame's files."""
     try:
-        directory.parent.rmdir()
+        directory.rmdir()
+        if directory.parent.name == "frames":
+            directory.parent.rmdir()
     except OSError:
         pass
 
 
-def pull(root: Path, track: str, dsl_path: Path, frame_url: Any, frame: Optional[str] = None,
-         now: Optional[str] = None) -> Dict[str, Any]:
-    root = Path(root)
+def _save_raw(edit: TR.FrameEdit, path: Path, doc: Any, warnings: List[str]) -> tuple[bool, int]:
+    raw = S.dumps(doc).encode("utf-8")
+    had_raw = path.is_file()
     try:
-        TR.check_track_name(track)
-        frame_name = TR.check_frame_name(frame or "main")
-    except TR.TrackError as e:
-        raise PullError(str(e))
-    if not (isinstance(frame_url, str) and URL_RE.match(frame_url)):
-        raise PullError("frameUrl обязателен — ссылка на кадр в Pixso (https://…); от неё строятся ссылки "
-                        "на узлы в отчётах. URL не выдумывается: его даёт пользователь")
-    doc = _read_source(Path(dsl_path))
-    bytes_in = Path(dsl_path).stat().st_size
+        if not had_raw or TR.sha256_file(path) != hashlib.sha256(raw).hexdigest():
+            edit.write(path, raw)
+    except OSError as e:
+        if had_raw:
+            # Never publish a new requirement alongside a stale raw declaration.
+            raise
+        warnings.append(f"сырой экспорт рядом не сохранён ({e}) — pull продолжен; если понадобится "
+                        f"исправлять slim, экспорт придётся выгрузить заново")
+        return False, 0
+    return True, len(raw)
+
+
+@dataclass(frozen=True)
+class FrameInput:
+    frame: str
+    frame_url: str
+    dsl_path: Path
+    raster_path: Optional[Path] = None
+    dsl_kind: Optional[str] = None
+
+
+def pull(root: Path, track: str, dsl_path: Path, frame_url: Any, frame: Optional[str] = None,
+         now: Optional[str] = None, *, raster_path: Optional[Path] = None, dsl_kind: Optional[str] = None) -> Dict[str, Any]:
+    source = FrameInput(frame or "main", frame_url, Path(dsl_path), raster_path, dsl_kind)
+    return pull_frames(root, track, [source], now)[0]
+
+
+def _check_targets(manifest: dict, sources: List[FrameInput]) -> None:
+    """Check final ownership before writing. A single pull cannot take a neighbour's URL."""
+    if not sources:
+        raise PullError("список кадров пуст")
+    existing = {f["name"] for f in manifest["frames"]}
+    names = set()
+    for source in sources:
+        name = TR.check_frame_name(source.frame)
+        if name in names:
+            raise PullError(f"revisions: кадр «{name}» повторяется")
+        if len(sources) > 1 and name not in existing:
+            raise PullError(f"revisions: кадра «{name}» в треке нет. Добавьте его отдельным pull")
+        if not isinstance(source.frame_url, str) or not URL_RE.match(source.frame_url):
+            raise PullError("frameUrl обязателен — ссылка на кадр в Pixso (https://…); от неё строятся ссылки "
+                            "на узлы в отчётах. URL не выдумывается: его даёт пользователь")
+        if source.dsl_kind not in (None, "export", "slim"):
+            raise PullError("dslKind: ожидается export или slim")
+        names.add(name)
+    owners = {f["frameUrl"]: f["name"] for f in manifest["frames"] if f["name"] not in names and f.get("frameUrl")}
+    for source in sources:
+        owner = owners.get(source.frame_url)
+        if owner is not None:
+            raise PullError(f"кадры «{owner}» и «{source.frame}» этого трека смотрят на один frameUrl — ошибка именования. "
+                            "Для обмена ссылками передайте оба кадра в revisions одного pull. Ничего не изменено")
+        owners[source.frame_url] = source.frame
+
+
+def _snapshot_inputs(edit: TR.FrameEdit, sources: List[FrameInput]) -> Dict[Path, Path]:
+    """An earlier revision can replace or retire another revision's input file."""
+    if len(sources) == 1:
+        return {}
+    copies: Dict[Path, Path] = {}
+    base = edit.base.resolve()
+    for source in sources:
+        _check_source_file(source.dsl_path)
+        for path in (source.dsl_path, source.raster_path):
+            if path is not None and path not in copies and path.resolve().is_relative_to(base):
+                copies[path] = edit.temporary()
+                shutil.copyfile(path, copies[path])
+    return copies
+
+
+def pull_frames(root: Path, track: str, sources: List[FrameInput], now: Optional[str] = None) -> List[Dict[str, Any]]:
+    """One new or existing frame, or a set of existing frames committed together."""
+    root = Path(root)
+    migration = None
+    try:
+        manifest = TR.load(root, track)
+        created = manifest is None
+        if created:
+            manifest = TR.new_manifest(track, created=now)
+        _check_targets(manifest, sources)
+        first = TR.primary_frame(manifest)
+        migrate = first is not None and first["dir"] == "." and first["name"] != sources[0].frame
+        if migrate:
+            LAY.check_target(root, track, first)
+        results = []
+        dirty = False
+        with TR.FrameEdit(root, track) as edit:
+            inputs = _snapshot_inputs(edit, sources)
+            for source in sources:
+                result, changed = _pull_frame(root, manifest, source, edit, inputs, now, created)
+                results.append(result)
+                dirty |= changed
+            if migrate:
+                migration = LAY.migrate(root, track, first)
+                edit.undo.callback(migration.rollback)
+            if dirty:
+                TR.save(root, manifest)
+    except (BL.BaselineError, LAY.LayoutError, TR.TrackError, OSError) as e:
+        raise PullError(str(e)) from e
+
+    if migration is not None:
+        LAY.rewrite_paths(root, track, migration)
+        LAY.rebuild_report(root, manifest, migration)
+        out = results[0]
+        message = migration.message(track, out["frame"])
+        out["notes"].append(message)
+        out["warnings"].extend(migration.warnings)
+        out["layout"] = {"message": message, "movedFrame": migration.frame, "moved": migration.moved, "rewritten": migration.rewritten}
+    return results
+
+
+def _pull_frame(root: Path, manifest: dict, source: FrameInput, edit: TR.FrameEdit,
+                inputs: Dict[Path, Path], now: Optional[str], created: bool) -> tuple[Dict[str, Any], bool]:
+    track = manifest["track"]
+    frame_name, frame_url = source.frame, source.frame_url
+    dsl_path = inputs.get(source.dsl_path, source.dsl_path)
+    raster_path = source.raster_path
+    if raster_path is not None:
+        raster_path = inputs.get(raster_path, raster_path)
+    source_path = _rel(root, source.dsl_path)
+    doc = _read_source(dsl_path)
+    bytes_in = dsl_path.stat().st_size
     try:
         slim_doc, report = S.slim(doc)
     except D.DslError as e:
         raise PullError(f"{e}. Это не Pixso-экспорт (или не тот формат: плоский список узлов без "
                         f"pixTreeDslNodes пока не поддержан; Figma-экспорты — отдельная задача)")
 
-    try:
-        manifest = TR.load(root, track)
-    except TR.TrackError as e:
-        raise PullError(str(e))
-    created = manifest is None
-    if created:
-        manifest = TR.new_manifest(track, created=now)
+    if source.dsl_kind == "slim" and doc != slim_doc:
+        raise PullError(f"кадр «{frame_name}»: файл содержит данные полного экспорта. Проверьте dslKind")
     existing = next((f for f in manifest["frames"] if f["name"] == frame_name), None)
-    migrate_from = None
-    if existing is None and manifest["frames"]:
-        same = next((f["name"] for f in manifest["frames"] if f.get("frameUrl") == frame_url), None)
-        if same is not None:
-            raise PullError(f"кадр «{same}» этого трека уже смотрит на тот же frameUrl: два кадра одной фичи на одном URL — ошибка именования "
-                            f"(тот же кадр под другим именем, или у «{frame_name}» другая ссылка); ничего не изменено")
-        if len(manifest["frames"]) == 1 and manifest["frames"][0].get("dir") == ".":
-            migrate_from = manifest["frames"][0]
-            try:
-                LAY.check_target(root, track, migrate_from)
-            except LAY.LayoutError as e:
-                raise PullError(str(e))
-    slim_text = S.dumps(slim_doc)
-    sha = hashlib.sha256(slim_text.encode("utf-8")).hexdigest()
+    if existing is not None:
+        TR.check_frame_storage(root, manifest, frame_name)
+    slim_bytes = S.dumps(slim_doc).encode("utf-8")
+    sha = hashlib.sha256(slim_bytes).hexdigest()
     prev_req = (existing or {}).get("requirement") or {}
-    unchanged = (existing is not None and prev_req.get("sha256") == sha
-                 and existing.get("frameUrl") == frame_url
-                 and TR.frame_paths(root, manifest, frame_name)["requirement"].is_file())
+    same_source = existing is not None and prev_req.get("sha256") == sha and existing.get("frameUrl") == frame_url
+    unchanged = same_source and TR.requirement_status(root, manifest, frame_name) == "ok"
     revision = False
-    if existing is not None and not unchanged and not existing.get("stateOf"):
+    if existing is not None and not same_source and not existing.get("stateOf"):
         bs_path = TR.frame_paths(root, manifest, frame_name)["buildState"]
         built, why = ST.frame_built(bs_path)
         if why:
@@ -138,76 +244,70 @@ def pull(root: Path, track: str, dsl_path: Path, frame_url: Any, frame: Optional
     notes: List[str] = []
     invalidated: List[str] = []
     stale: List[str] = []
-    migration: Optional[LAY.Migration] = None
-    layout_text: Optional[str] = None
     retired: Optional[BL.Retirement] = None
+    raster_res = None
     if revision:
-        try:
-            retired = BL.retire(root, manifest, existing, now or TR.now_iso())
-        except BL.BaselineError as e:
-            raise PullError(str(e))
+        retired = BL.retire(root, manifest, existing, now or TR.now_iso())
+        edit.undo.callback(retired.rollback)
         BL.record(existing, retired)
         notes.append(retired.message(frame_name))
-    # путь кадра считается после регистрации в манифесте (раскладка dir — его дело)
-    scratch = TR.upsert_frame(manifest, frame_name, frameUrl=frame_url) if existing is None else existing
+        if raster_path is not None and raster_path.parent == retired.base and raster_path.name in retired.moved:
+            # The caller can explicitly supply the goal from the retired frame.
+            raster_path = retired.target / raster_path.name
+
+    # Register before computing paths: the second frame changes the track layout.
+    current = existing or TR.upsert_frame(manifest, frame_name, frameUrl=frame_url)
     paths = TR.frame_paths(root, manifest, frame_name)
     req_path, raw_path = paths["requirement"], paths["raw"]
-    req_path.parent.mkdir(parents=True, exist_ok=True)
-    if not unchanged:
-        try:
-            req_path.write_text(slim_text, encoding="utf-8")
-        except OSError as e:
-            if retired is not None:
-                retired.rollback()
-            raise PullError(f"требование не записано ({e.strerror or e}); прежняя версия возвращена на место")
-    raw_saved = raw_path.is_file() and unchanged
-    raw_bytes = raw_path.stat().st_size if raw_saved else 0
-    if not raw_saved:
-        try:
-            raw_text = S.dumps(doc)
-            raw_path.write_text(raw_text, encoding="utf-8")
-            raw_saved, raw_bytes = True, len(raw_text.encode("utf-8"))
-        except OSError as e:
-            warnings.append(f"сырой экспорт рядом не сохранён ({e}) — pull продолжен; если понадобится "
-                            f"исправлять slim, экспорт придётся выгрузить заново")
+    if not paths["dir"].exists():
+        paths["dir"].mkdir(parents=True)
+        edit.undo.callback(_drop_new_frame, paths["dir"])
 
     if not unchanged:
+        edit.write(req_path, slim_bytes)
         if prev_req and prev_req.get("sha256") != sha and retired is None:
             canon = paths["canonical"]
             if canon.is_file():
-                canon.unlink()
+                edit.remove(canon)
                 invalidated.append(canon.name)
             stale = [n for n in STALE_ARTIFACTS if (paths["dir"] / n).is_file()]
             if stale:
                 warnings.append("требование изменилось, а артефакты поверх него остались: " + ", ".join(stale)
                                 + " — они устарели (план придётся пересмотреть и подписать заново)")
-        TR.upsert_frame(manifest, frame_name, frameUrl=frame_url, requirement={
+        if existing is not None and not same_source and retired is None:
+            current.pop("frameBox", None)
+            previous_goal = current.pop("raster", None)
+            if previous_goal and raster_path is None:
+                if previous_goal in ("visual-requirements.png", "visual-requirements.jpg"):
+                    edit.remove(paths["raster"])
+                invalidated.append(previous_goal)
+                warnings.append("Макет изменился. Прежний растр отвязан, прикрепите новое изображение через rasterPath.")
+        current.update(frameUrl=frame_url, requirement={
             "kind": "pixso", "path": req_path.relative_to(paths["dir"]).as_posix(), "sha256": sha,
             "pulledAt": now or TR.now_iso()})
-        if migrate_from is not None:
-            try:
-                migration = LAY.migrate(root, track, migrate_from)
-            except LAY.LayoutError as e:
-                _drop_new_frame(paths["dir"])
-                raise PullError(str(e))
-        try:
-            TR.save(root, manifest)
-        except (TR.TrackError, OSError) as e:
-            if migration is not None:
-                migration.rollback()
-                _drop_new_frame(paths["dir"])
-            if retired is not None:
-                for p in (req_path, raw_path):
-                    if p.is_file():
-                        p.unlink()
-                retired.rollback()
-            raise PullError(str(e))
-        if migration is not None:
-            LAY.rewrite_paths(root, track, migration)
-            LAY.rebuild_report(root, manifest, migration)
-            layout_text = migration.message(track, frame_name)
-            notes.append(layout_text)
-            warnings.extend(migration.warnings)
+
+    # The original export can become identical to slim when its last editor field is removed.
+    # A different path may be a copy of our output. A verified new export can opt in explicitly.
+    original = current.get("rawSource")
+    is_slim = source.dsl_kind == "slim" or (source.dsl_kind is None and source_path != original and doc == slim_doc)
+    previous_raw = retired.target / TR.RAW_FILE if retired else raw_path
+    if is_slim and prev_req.get("sha256") == sha and previous_raw.is_file():
+        if retired:
+            staged = edit.temporary()
+            shutil.copyfile(previous_raw, staged)
+            edit.replace(raw_path, staged)
+        raw_saved, raw_bytes = True, raw_path.stat().st_size
+        if source.dsl_kind is None and source.dsl_path != req_path and raw_bytes != len(slim_bytes):
+            warnings.append("Файл совпадает со slim, сохранён прежний полный экспорт. "
+                            "Если это новый исходный DSL, повторите pull с dslKind: export.")
+    else:
+        raw_saved, raw_bytes = _save_raw(edit, raw_path, doc, warnings)
+        if raw_saved and source.dsl_kind != "slim":
+            current["rawSource"] = source_path
+        else:
+            current.pop("rawSource", None)
+    if raster_path is not None:
+        raster_res = TR.attach_raster(root, manifest, frame_name, raster_path, edit=edit)
 
     for other in TR.list_tracks(root):
         if other == track:
@@ -218,7 +318,7 @@ def pull(root: Path, track: str, dsl_path: Path, frame_url: Any, frame: Optional
                 warnings.append(f"этот кадр уже тянут в треке «{other}» (кадр «{f['name']}»): два трека на "
                                 f"один URL — ошибка наименования, одна фича должна жить в одном треке")
 
-    bytes_out = len(slim_text.encode("utf-8"))
+    bytes_out = len(slim_bytes)
     ratio = round(bytes_in / bytes_out, 2) if bytes_out else None
     if ratio is not None and ratio < ALREADY_SLIM_RATIO and not report["diagnostics"]:
         notes.append(f"сжатие ×{ratio}: экспорт уже без лишней библиотеки (кадр выгружен вместе с нужными "
@@ -232,13 +332,13 @@ def pull(root: Path, track: str, dsl_path: Path, frame_url: Any, frame: Optional
         "ratio": ratio, "stats": stats, "diagnostics": report["diagnostics"],
         "warnings": warnings, "notes": notes, "invalidated": invalidated, "stale": stale,
     }
-    if migration is not None:
-        out["layout"] = {"message": layout_text, "movedFrame": migration.frame, "moved": migration.moved, "rewritten": migration.rewritten}
+    if raster_res is not None:
+        out["rasterAttached"] = raster_res
     out["mode"] = "new" if existing is None else ("unchanged" if unchanged else ("revision" if retired is not None else "overwrite"))
     if retired is not None:
         out["version"] = retired.n
         out["revision"] = _revision_view(root, retired, slim_doc, sha, warnings)
-    return out
+    return out, not unchanged or raster_res is not None or current.get("rawSource") != original
 
 
 def _revision_view(root: Path, retired: BL.Retirement, slim_doc: Any, sha: str, warnings: List[str]) -> Dict[str, Any]:
