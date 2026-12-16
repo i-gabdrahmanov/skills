@@ -695,7 +695,7 @@ class TForgeUIWrite(unittest.TestCase):
 
     def test_absolute_case_and_spelling_tricks(self):
         for path in ("/home/dev/app/.forge-ui/config.yaml", "C:/work/app/.forge-ui/config.yaml",
-                     "C:\\work\\app\\.forge-ui\\config.yaml", ".FORGE_UI/Config.YAML", ".forge-ui//config.yaml",
+                     "C:\\work\\app\\.forge-ui\\config.yaml", ".FORGE-UI/Config.YAML", ".forge-ui//config.yaml",
                      ".forge-ui/./config.yaml", ".forge-ui/tracks/../config.yaml", "src/../.forge-ui/config.yaml",
                      "./.forge-ui/component-map.yaml", f"{D_TRACK}//plan.json", f"{D_TRACK}/frames/../plan.json",
                      ".forge-ui/config.yaml.tmp", f"{D_TRACK}/plan.json.12345.tmp", f"{D_TRACK}/PLAN.JSON"):

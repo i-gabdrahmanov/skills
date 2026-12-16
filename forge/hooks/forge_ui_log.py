@@ -45,14 +45,32 @@ def _role(component, role):
         "analysis": "analyst", "engine": "developer", "mcp": "system"}.get(component, "system")
 
 
+_SENSITIVE = re.compile(r"(?i)(?:password|passwd|token|secret|api[_-]?key|authorization|cookie)")
+
+
+def _clean_fields(value):
+    if isinstance(value, dict):
+        return {k: _clean_fields(v) for k, v in value.items() if not _SENSITIVE.search(str(k))}
+    if isinstance(value, list):
+        return [_clean_fields(v) for v in value]
+    return value
+
+
 def _message(value):
     """Bounded diagnostic excerpt, not a dump of tool results, code or source exports."""
-    text = str(value)
+    if isinstance(value, str) and value.lstrip().startswith(("{", "[")):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass
+    text = str(_clean_fields(value))
     if re.search(r"pixTreeDslNodes|pixComponentTreeDslNodes|converterVersion|dslVersion|<svg", text):
         return "[structured source content omitted]"
+    # Only structured fields have a reliable end. An unquoted secret may include
+    # whitespace, an authentication scheme, a URL or even a line break.
+    if _SENSITIVE.search(text) or re.search(r"(?i)\b(?:basic|bearer)\s", text):
+        return "[REDACTED]"
     text = re.sub(r"(?i)\b(?:https?|wss?)://\S+", "[URL]", text)
-    text = re.sub(r"(?i)(?:bearer\s+|(?:token|secret|password|api[_-]?key|authorization)\s*[:=]\s*)[^\s,;]+",
-                  "[REDACTED]", text)
     text = re.sub(r"[A-Za-z0-9_+/=-]{24,}", "[REDACTED]", text)
     text = re.sub(r"\{[^\n]{80,}\}", "[payload omitted]", text)
     return text[:1200]
@@ -180,6 +198,14 @@ def _result_info(result):
                         for field in ("code", "message", "reason"):
                             if isinstance(item.get(field), str):
                                 diagnostics.append(item[field])
+    frames = result.get("frames")
+    for frame in frames if isinstance(frames, list) else ():
+        if not isinstance(frame, dict) or not isinstance(frame.get("warnings"), list) or not frame["warnings"]:
+            continue
+        counts["warnings"] = counts.get("warnings", 0) + len(frame["warnings"])
+        outcomes.append("warning")
+        name = frame.get("frame") or frame.get("name") or "frame"
+        diagnostics.append(f"{name}: {frame['warnings'][0]}")
     for key in ("error", "reason"):
         if isinstance(result.get(key), str):
             diagnostics.append(result[key])

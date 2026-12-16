@@ -25,6 +25,14 @@ TRICKY = ["true", "False", "null", "~", "123", "1.5", "-3", "1e3", "2026-10-15",
 
 
 class Escapes(unittest.TestCase):
+    def test_flow_plain_apostrophes_and_quoted_commas(self):
+        for separator in (" ", "\n  "):
+            labels = "[John's page," + separator + "'About, us']"
+            self.assertEqual(Y.loads("labels: " + labels)["labels"], ["John's page", "About, us"])
+            mapping = "{John's key: team's page," + separator + "labels: " + labels + "}"
+            self.assertEqual(Y.loads("nav: " + mapping)["nav"],
+                             {"John's key": "team's page", "labels": ["John's page", "About, us"]})
+
     def test_double_quoted_escapes_single_pass(self):
         self.assertEqual(Y.loads('a: "x\\\\ny"')["a"], "x\\ny", "экранированный слэш + n — не перевод строки")
         self.assertEqual(Y.loads('a: "x\\ny"')["a"], "x\ny")

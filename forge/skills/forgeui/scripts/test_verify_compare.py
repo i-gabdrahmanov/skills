@@ -397,6 +397,35 @@ class World(unittest.TestCase):
         self.assertEqual((r["status"], r["counts"]["blocking"], r["counts"]["noise"]), ("clean", 0, 1))
         self.assertEqual(self.read("iter-2", "compare-summary.json")["declaredNoise"], [did])
 
+    def test_removing_false_positive_reopens_real_compare_in_next_iterations(self):
+        self.put("iter-1", snapshot(["Заголовок!", "Описание"]))
+        did = self.call("iter-1")["defects"][0]["id"]
+        choices = self.verify.parent / "verify-decisions.json"
+        choices.write_text(json.dumps({"schema": 1, "decisions": [{"id": did, "verdict": "false_positive"}],
+                                       "marks": [], "reviewedFrames": ["main"]}), encoding="utf-8")
+        self.assertEqual(self.call("iter-1")["status"], "clean")
+        choices.write_text(json.dumps({"schema": 1, "decisions": [], "marks": [], "reviewedFrames": ["main"]}), encoding="utf-8")
+        for name in ("iter-2", "iter-3"):
+            self.put(name, snapshot(["Заголовок!", "Описание"]))
+            compared = self.call(name)
+            self.assertEqual(compared["status"], "defects")
+            self.assertEqual(compared["counts"]["noise"], 0)
+            self.assertFalse(self.read(name, "defects.json")["defects"][0]["noise"])
+
+    def test_record_recalculates_review_flags_in_existing_real_compare_artifacts(self):
+        from test_verify_state import SKIPPED
+        self.put("iter-1", snapshot(["Заголовок!", "Описание"]))
+        did = self.call("iter-1")["defects"][0]["id"]
+        choices = self.verify.parent / "verify-decisions.json"
+        choices.write_text(json.dumps({"schema": 1, "decisions": [{"id": did, "verdict": "false_positive"}],
+                                       "marks": []}), encoding="utf-8")
+        self.assertEqual(self.call("iter-1")["status"], "clean")
+        choices.write_text(json.dumps({"schema": 1, "decisions": [], "marks": [], "reviewedFrames": ["main"]}), encoding="utf-8")
+        recorded = T.call("forge_ui_verify_state_record", self.root, {"track": self.TB.TRACK, "iteration": 1,
+                           "gates": dict({"compare": "pass", "code": "skipped"}, **SKIPPED)})
+        self.assertFalse(recorded["clean"])
+        self.assertIn(did, recorded["blockingIds"])
+
     def test_hard_gate_writes_empty_defects_and_keeps_findings(self):
         self.put("iter-1", snapshot(["Совсем", "Другое", "Дерево"]))
         r = self.call("iter-1")

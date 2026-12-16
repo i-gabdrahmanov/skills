@@ -13,6 +13,8 @@ autonomous — прогон начат директивой) > `workflow.mode` (
     есть в треке; ключи кадров, которых ещё нет (их заводит pull), — `pending` (повторное открытие той же строкой допишет их);
   • `track-conflict` (INV-D7): у кадра трека другая ссылка на макет или другая выгрузка, чем в строке — останов, не перезапись и не слияние
     (изменение собранного — `revision=`);
+  • указанный `file=` должен читаться как выгрузка Pixso. Перед исходом clean проверяем входы строки ещё раз,
+    чтобы история проверки старого макета не закрыла задачу с пропавшим файлом или незавершённым pull;
   • `startsAt`: track — строка несёт макет, которого в треке нет; resolve — требование без плана; build — план есть (или `from=plan`);
     verify — собрано; done — трек чист. `from=plan` (§15.5) и автономная сборка проверяют контракт плана ДО кода: не готов —
     `blocked: plan-incomplete (<id…>)`, не подписан — `blocked: plan-unsigned` (подпись — согласие человека, отклонение D9);
@@ -30,7 +32,6 @@ autonomous — прогон начат директивой) > `workflow.mode` (
 """
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -144,16 +145,20 @@ def supply_of(reason: str, track: str, ids: str = "") -> str:
 
 # ── открытие ──────────────────────────────────────────────────────────────────
 
-def _file_sha(root: Path, rel: str) -> Tuple[Optional[str], Optional[str]]:
+def _file_sha(root: Path, rel: str, manifest: dict, frame: Optional[dict]) -> Tuple[Optional[str], Optional[str]]:
     """sha256 требования, которое дала бы выгрузка `rel` (тот же slim, что у pull), или причина."""
     from .pixso import pull as PP
     from .pixso import slim as S
     try:
-        doc = PP._read_source(Path(root) / rel)
+        path = (root / rel).resolve()
+        if not path.is_relative_to(root.resolve()):
+            return None, f"file={rel}: путь выходит за корень репо"
+        doc = PP._read_source(path)
         slim_doc, _rep = S.slim(doc)
+        _, sha = PP.requirement_data(root, manifest, frame, slim_doc)
     except Exception as e:  # noqa: BLE001 — любая причина «не выгрузка» одна для прогона: требования из этого файла нет
         return None, f"file={rel}: не читается как выгрузка Pixso ({str(e)[:120]})"
-    return hashlib.sha256(S.dumps(slim_doc).encode("utf-8")).hexdigest(), None
+    return sha, None
 
 
 def _conflicts_and_pulls(root: Path, manifest: Optional[dict], frames: Dict[str, Dict[str, Any]]) -> Tuple[List[str], List[str], List[str]]:
@@ -165,27 +170,36 @@ def _conflicts_and_pulls(root: Path, manifest: Optional[dict], frames: Dict[str,
     for name, slot in sorted(frames.items()):
         f = have.get(name)
         url = slot.get("revision") or slot.get("frame")
-        if f is None or not f.get("requirement"):
-            if url is None and "file" in slot:
-                missing.append(f"кадр «{name}»: file= без ссылки на кадр (frame=) — pull без ссылки ссылок на узлы не строит")
-            elif url is not None or "file" in slot:
-                pulls.append(name)
+        if url is None and "file" not in slot:
             continue
-        if slot.get("frame") and f.get("frameUrl") != slot["frame"]:
+        if f and f.get("requirement") and slot.get("frame") and f.get("frameUrl") != slot["frame"]:
             conflicts.append(f"кадр «{name}» трека смотрит на {f.get('frameUrl')}, а строка — на {slot['frame']}")
             continue
-        if slot.get("revision") and f.get("frameUrl") != slot["revision"]:
-            pulls.append(name)                        # ревизия ещё не вытянута
-            continue
+        # Проверяем file= и при первом импорте, и при смене URL ревизии.
+        sha = None
         if "file" in slot:
-            sha, why = _file_sha(root, slot["file"])
+            sha, why = _file_sha(root, slot["file"], manifest or {}, f)
             if why:
                 missing.append(why)
-            elif sha != (f.get("requirement") or {}).get("sha256"):
-                if slot.get("revision"):
-                    pulls.append(name)
-                else:
-                    conflicts.append(f"кадр «{name}»: выгрузка {slot['file']} — другое требование, чем записано в треке")
+                continue
+        if f is None or not f.get("requirement"):
+            if url is None:
+                missing.append(f"кадр «{name}»: file= без ссылки на кадр (frame=) — для pull нужна ссылка на кадр")
+            else:
+                pulls.append(name)
+            continue
+        different_file = sha is not None and sha != f["requirement"]["sha256"]
+        if different_file and not slot.get("revision"):
+            conflicts.append(f"кадр «{name}»: выгрузка {slot['file']} — другое требование, чем записано в треке")
+        elif different_file or (slot.get("revision") and f.get("frameUrl") != url):
+            pulls.append(name)
+        else:
+            try:
+                status = TR.requirement_status(root, manifest, name)
+            except OSError:
+                status = "missing"
+            if status != "ok":
+                pulls.append(name)
     for name, f in sorted(have.items()):
         url = (frames.get(name) or {}).get("frame")
         if url is None:
@@ -363,7 +377,7 @@ def open_run(root: Any, track: Optional[str] = None, directive: Optional[str] = 
     applied: List[str] = []
     pending: List[str] = []
     conflicts, pulls, missing = _conflicts_and_pulls(root, manifest, frames_keys)
-    if not conflicts and manifest is not None and keys:
+    if not conflicts and not missing and manifest is not None and keys:
         changes, pending = _changes(keys, frames_keys, manifest)
         new, applied, problems = _apply(root, manifest, changes)
         if problems:
@@ -381,17 +395,18 @@ def open_run(root: Any, track: Optional[str] = None, directive: Optional[str] = 
         blocked = "track-conflict"
         rec["conflicts"] = conflicts
         starts = "track"
+    elif missing:
+        blocked, starts = "no-requirement", "track"
+        rec["why"] = missing
     elif pulls:
         starts = "track"
     elif not stages:
         blocked, starts = "no-requirement", "track"
-        if missing:
-            rec["why"] = missing
     else:
         low = min((LADDER.index(s) for s in stages.values()), default=0)
         if low == 0:
             blocked, starts = "no-requirement", "track"
-            rec["why"] = missing or [f"у кадров {', '.join(n for n, s in stages.items() if s == 'empty')} нет требования"]
+            rec["why"] = [f"у кадров {', '.join(n for n, s in stages.items() if s == 'empty')} нет требования"]
         else:
             starts = STAGE_START[LADDER[low]]
     signed = False
@@ -400,7 +415,8 @@ def open_run(root: Any, track: Optional[str] = None, directive: Optional[str] = 
     if not blocked and (rec["from"] == "plan" or starts in ("build", "verify", "done")):
         contract = _contract(root, track, resolver)
         signed = bool(contract.get("signed"))
-        if rec["from"] == "plan" or (auto and starts == "build"):
+        stale_plan = any(i["id"] == "plan" and i["state"] == "stale" for i in contract.get("open", []))
+        if rec["from"] == "plan" or (auto and starts == "build") or stale_plan:
             if not contract.get("ready"):
                 blocked = contract.get("blocked") or "plan-incomplete (" + ", ".join(contract.get("blocks") or []) + ")"
             elif not signed:
@@ -429,7 +445,8 @@ def _finish_open(root: Path, track: str, rec: Dict[str, Any], resumed: bool, clo
 
 def outcome_of(root: Path, track: str, rec: Dict[str, Any], blocked: Optional[str]) -> Dict[str, Any]:
     """Исход прогона из записанной истории verify кадров (никогда из памяти)."""
-    from .verify import verify_report as VRP
+    from .verify import verify_report as VRP, evidence as EV
+    blocked = blocked or rec.get("blocked")  # закрытие новой строкой тоже сохраняет причину останова
     if blocked:
         return {"outcome": f"blocked:{blocked}", "supply": supply_of(blocked, track)}
     try:
@@ -440,6 +457,10 @@ def outcome_of(root: Path, track: str, rec: Dict[str, Any], blocked: Optional[st
     hist = {f["name"]: VRP._state(TR.frame_paths(root, manifest, f["name"])["verifyState"]) for f in frames} if frames else {}
     hist = {k: (v or {}).get("history") or [] for k, v in hist.items()}
     iterations = sum(len(h) for h in hist.values())
+    for name, history in hist.items():
+        why = EV.problem(root, manifest, name, TR.frame_paths(root, manifest, name), history)
+        if why:
+            return {"outcome": "never-run", "why": f"кадр «{name}»: {why}", "iterations": iterations}
     report = TR.track_dir(root, track) / "verify-report.md"
     rep = report.relative_to(root).as_posix() if report.is_file() else None
     if rec.get("until") in ("resolve", "build"):
@@ -449,6 +470,14 @@ def outcome_of(root: Path, track: str, rec: Dict[str, Any], blocked: Optional[st
         unchecked = [k for k, h in hist.items() if not h] or ["кадров нет"]
         return {"outcome": "never-run", "why": f"не проверен: {', '.join(unchecked)}", "iterations": iterations, "report": rep}
     if all(s == "clean" for s in states):
+        # Между открытием и закрытием прогона выгрузка или локальное требование могли измениться.
+        if rec.get("keys"):
+            slots = DR.frames_of(rec["keys"], manifest)
+            conflicts, pulls, missing = _conflicts_and_pulls(root, manifest, slots)
+            if conflicts or missing or pulls:
+                reason = "track-conflict" if conflicts else "no-requirement"
+                return {"outcome": f"blocked:{reason}", "supply": supply_of(reason, track),
+                        "why": conflicts or missing or [f"требуется pull для кадров {', '.join(pulls)}"]}
         return {"outcome": "clean", "iterations": iterations, "report": rep}
     remaining = sum(len(h[-1].get("blocking") or []) for h in hist.values() if h and not h[-1]["clean"])
     return {"outcome": "defects-remaining", "remaining": remaining, "iterations": iterations, "report": rep}
@@ -482,11 +511,7 @@ def finish_run(root: Any, track: str, blocked: Optional[str] = None) -> Dict[str
     if not rec.get("open"):
         return {"track": track, "alreadyClosed": True, "outcome": rec.get("outcome"), "note": rec.get("note"),
                 "nextStep": "прогон уже закрыт — исход записан, повторно не считается"}
-    reason = None
-    if blocked is not None:
-        reason = blocked_reason(blocked)[1]
-    elif rec.get("blocked"):
-        reason = rec["blocked"]
+    reason = blocked_reason(blocked)[1] if blocked is not None else None
     done = _close(root, track, rec, reason, "finish")
     out = {k: done.get(k) for k in ("track", "n", "outcome", "remaining", "iterations", "report", "supply", "why", "note") if done.get(k) is not None}
     out["checked"] = done["outcome"] == "clean"

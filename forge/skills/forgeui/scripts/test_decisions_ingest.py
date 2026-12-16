@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -179,6 +180,71 @@ class Marks(World):
         self.assertEqual(len(rep["decisions"]["rejectedMarks"]), 1)
         self.assertIn("user-7-2", rep["decisions"]["rejectedMarks"][0])
         self.assertTrue(any("user-1-3" in p for p in rep["decisionProblems"]), rep.get("decisionProblems"))
+
+
+class MultiFrameSnapshots(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.manifest = TR.new_manifest("TEST-1")
+        for name in ("A", "B", "C"):
+            TR.upsert_frame(self.manifest, name, dir=f"frames/{name}")
+        TR.save(self.root, self.manifest)
+        self.track_file = TR.track_dir(self.root, "TEST-1") / DEC.FILE
+        self.frame_file = TR.frame_dir(self.root, self.manifest, "A") / DEC.FILE
+        self.frame_file.parent.mkdir(parents=True, exist_ok=True)
+
+    def put(self, path, decisions=(), marks=(), **extra):
+        path.write_text(json.dumps(dict(schema=1, decisions=list(decisions), marks=list(marks), **extra)), encoding="utf-8")
+
+    def test_cleared_false_positive_is_not_inherited_again_and_critical_is_blocking(self):
+        from forge_ui.verify.state import is_blocking
+        self.put(self.track_file, [{"id": "same", "frame": "A", "verdict": "false_positive"},
+                                   {"id": "other", "frame": "B", "verdict": "skip"}])
+        self.put(self.frame_file, reviewedFrames=["A"])
+        loaded = DEC.load(self.root, self.manifest, "A")
+        self.assertNotIn("same", loaded["decisions"])
+        item = defect("same", "critical")
+        DEC.apply([item], loaded)
+        self.assertTrue(is_blocking(item))
+        self.assertEqual(loaded["foreign"]["decisions"][0]["id"], "other")
+        self.assertEqual(DEC.load(self.root, self.manifest, "B")["decisions"]["other"]["verdict"], "skip")
+
+    def test_legacy_frame_decision_stays_scoped_when_exported_to_track(self):
+        self.put(self.frame_file, [{"id": "same", "verdict": "false_positive"}])
+        loaded = DEC.load(self.root, self.manifest, "A")
+        self.put(self.track_file, loaded["decisions"].values())
+        self.assertEqual(loaded["decisions"]["same"]["frame"], "A")
+        other = DEC.load(self.root, self.manifest, "B")
+        item = defect("same", "critical")
+        DEC.apply([item], other)
+        from forge_ui.verify.state import is_blocking
+        self.assertTrue(is_blocking(item))
+
+    def test_foreign_decisions_and_marks_are_unique_per_frame_and_id(self):
+        self.put(self.track_file, [{"id": "same", "frame": "B", "verdict": "skip", "decidedAt": "2026-12-01"},
+                                   {"id": "same", "frame": "C", "verdict": "fix"}],
+                 [mark(1, frame="B", note="old", decidedAt="2026-12-01")])
+        self.put(self.frame_file, [{"id": "same", "frame": "B", "verdict": "fix", "decidedAt": "2026-12-02"}],
+                 [mark(1, frame="B", note="new", decidedAt="2026-12-02")])
+        loaded = DEC.load(self.root, self.manifest, "A")
+        self.assertEqual([(d["frame"], d["id"]) for d in loaded["foreign"]["decisions"]], [("B", "same"), ("C", "same")])
+        self.assertEqual(loaded["foreign"]["decisions"][0]["verdict"], "fix")
+        self.assertEqual([m["note"] for m in loaded["foreign"]["marks"]], ["new"])
+
+    def test_frame_snapshot_removes_inherited_marks_and_overrides_track_timestamp(self):
+        self.put(self.track_file, [{"id": "same", "frame": "A", "verdict": "false_positive", "decidedAt": "2099-01-01"}],
+                 [mark(1, frame="A")])
+        self.put(self.frame_file, [{"id": "same", "frame": "A", "verdict": "fix"}], reviewedFrames=["A"])
+        loaded = DEC.load(self.root, self.manifest, "A")
+        self.assertEqual(loaded["decisions"]["same"]["verdict"], "fix")
+        self.assertEqual(loaded["marks"], {})
+
+    def test_old_foreign_copy_cannot_restore_a_cleared_newer_snapshot(self):
+        self.put(self.track_file, reviewedFrames=['B'], reviewRevisions={'B': 2})
+        self.put(self.frame_file, [{'id': 'stale', 'frame': 'B', 'verdict': 'false_positive'}])
+        self.assertEqual(DEC.load(self.root, self.manifest, 'A')['foreign']['decisions'], [])
 
 
 if __name__ == "__main__":

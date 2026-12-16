@@ -74,8 +74,8 @@ def handle(root, data):
         detail = response["error"].get("message")
         if isinstance(detail, str):
             diagnostics.append(detail)
-    if isinstance(response.get("stderr"), str) and response["stderr"]:
-        diagnostics.append(response["stderr"][:1200])
+    if not diagnostics and isinstance(response.get("stderr"), str) and response["stderr"].strip():
+        diagnostics.append(response["stderr"].strip().split("\n", 1)[0][:400])
     task, role = _scope(root, args, data.get("cwd"))
     attempt = json.dumps([tool, args], sort_keys=True, default=lambda _: "[non-json]")
     LOG.record(root, "agent-tool", "finished", operation=tool, task=task, role=role,

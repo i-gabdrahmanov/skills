@@ -183,7 +183,7 @@ class RedSignature(unittest.TestCase):
             _seed_full(root, [{"id": step, "status": "in_progress"}])
             _seed_taskplan(root, [{"id": "T1", "artifacts": [target]}])
             (root / test).parent.mkdir(parents=True)
-            (root / test).write_text("class ResolverTest {}")
+            (root / test).write_text("class ResolverTest {}", encoding="utf-8")
             signature = ("package x; public class Resolver { public int value() "
                          "{ throw new java.lang.UnsupportedOperationException(); } }")
 
@@ -204,7 +204,7 @@ class RedSignature(unittest.TestCase):
                 self.assertEqual(send(hook, implementation).returncode, 2)
                 self.assertEqual(send(hook, signature, tool="Edit").returncode, 2)
             (root / target).parent.mkdir(parents=True)
-            (root / target).write_text(signature)
+            (root / target).write_text(signature, encoding="utf-8")
             self.assertEqual(send("tdd-guard.py", signature).returncode, 2)
 
 

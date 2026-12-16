@@ -52,7 +52,11 @@ class CheckpointDiagnostics(unittest.TestCase):
                  {'id': 'new', 'status': 'completed', 'checkpoint_status': 'unavailable'}]
         with mock.patch.object(checkpoint, 'checkpoint_for', return_value='a' * 40):
             step, ref = rollback._restore_ref_for(Path('.'), 'TEST-1', steps, set())
-        self.assertEqual(step, 'old')
+            self.assertIsNone(ref)
+            for unscoped in (False, True):
+                plan = rollback.build_code_plan(Path('.'), 'feature-pipeline', 'TEST-1', steps, set(), unscoped)
+                self.assertEqual((plan['ref'], plan['restore'], plan['delete']), (None, [], []))
+                self.assertIn('new', plan['warnings'][0])
 
 UPDATE = HERE / "update.py"
 INIT = HERE / "init.py"

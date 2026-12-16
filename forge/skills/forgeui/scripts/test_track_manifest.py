@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -84,6 +85,8 @@ class Validation(unittest.TestCase):
         m = manifest(("main", "dlg"))
         m["frames"][1]["name"] = "main"
         self.assertIn("повторяется", "\n".join(TR.validate(m)))
+        m["frames"][1].update(name="MAIN", dir="frames/MAIN")
+        self.assertIn("повторяется", "\n".join(TR.validate(m)))
         m = manifest(("main", "dlg"))
         m["frames"][0]["dir"] = "."
         self.assertIn("frames/<имя>", "\n".join(TR.validate(m)), "со вторым кадром все уезжают в frames/")
@@ -137,6 +140,69 @@ class Files(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_legacy_case_variants_survive_load_edit_and_explicit_restore(self):
+        track = "STOR-100"
+        m = manifest(("detail", "second"))
+        m["frames"][1].update(name="DETAIL", dir="frames/DETAIL", role="state", stateOf="detail")
+        with self.assertRaises(TR.TrackError):
+            TR.save(self.root, m)
+        path = TR.manifest_path(self.root, track)
+        backup = TR.backup_path(self.root, track)
+        for p in (path, backup):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(TR.Y.dumps(m), encoding="utf-8")
+        self.assertEqual(TR.load(self.root, track), m)
+        path.write_text("schema: 999\n", encoding="utf-8")
+        result = T.call("forge_ui_track_manifest", self.root, {"track": track, "restoreBackup": True})
+        self.assertTrue(result["restored"])
+        self.assertEqual([f["name"] for f in result["frames"]], ["detail", "DETAIL"])
+        self.assertEqual(TR.load(self.root, track), m)
+        T.call("forge_ui_track_manifest", self.root, {"track": track, "frame": "DETAIL", "set": {"notes": "state"}})
+        saved = TR.load(self.root, track)
+        self.assertNotIn("notes", TR.get_frame(saved, "detail"))
+        self.assertEqual(TR.get_frame(saved, "DETAIL")["notes"], "state")
+        self.assertIs(TR.upsert_frame(saved, "DETAIL"), saved["frames"][1])
+        with self.assertRaisesRegex(TR.TrackError, "регистр"):
+            TR.upsert_frame(saved, "Detail")
+
+    def test_exact_duplicate_names_are_still_refused_on_load_and_restore(self):
+        m = manifest(("main", "other"))
+        m["frames"][1].update(name="main", dir="frames/main")
+        for path in (TR.manifest_path(self.root, "STOR-100"), TR.backup_path(self.root, "STOR-100")):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(TR.Y.dumps(m), encoding="utf-8")
+        for action in (TR.load, TR.restore_backup):
+            with self.assertRaises(TR.TrackError):
+                action(self.root, "STOR-100")
+
+    def test_legacy_pair_only_allows_file_updates_in_distinct_directories(self):
+        m = manifest(("detail", "second"))
+        m["frames"][1].update(name="DETAIL", dir="frames/DETAIL")
+        for name in ("detail", "DETAIL"):
+            TR.frame_dir(self.root, m, name).mkdir(parents=True, exist_ok=True)
+        with mock.patch.object(Path, "samefile", return_value=True):
+            with self.assertRaisesRegex(TR.TrackError, "один каталог"):
+                TR.check_frame_storage(self.root, m, "DETAIL")
+        with mock.patch.object(Path, "samefile", return_value=False):
+            TR.check_frame_storage(self.root, m, "DETAIL")
+
+    def test_normalize_cannot_replace_the_shared_canon_of_legacy_case_variants(self):
+        m = manifest(("detail", "second"))
+        m["frames"][1].update(name="DETAIL", dir="frames/DETAIL")
+        for frame in m["frames"]:
+            paths = TR.frame_paths(self.root, m, frame["name"])
+            paths["dir"].mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(FIXTURE, paths["requirement"])
+            frame["requirement"]["sha256"] = TR.sha256_file(paths["requirement"])
+            paths["canonical"].write_bytes(b"original")
+        TR.manifest_path(self.root, m["track"]).write_text(TR.Y.dumps(m), encoding="utf-8")
+        with mock.patch.object(Path, "samefile", return_value=True):
+            for args in ({}, {"frame": "detail"}, {"frame": "DETAIL"}):
+                with self.subTest(args=args), self.assertRaisesRegex(T.ToolError, "один каталог"):
+                    T.call("forge_ui_normalize", self.root, {"track": m["track"], **args})
+        for name in ("detail", "DETAIL"):
+            self.assertEqual(TR.frame_paths(self.root, m, name)["canonical"].read_bytes(), b"original")
 
     def test_foreign_overwrite_is_restored_only_explicitly_from_valid_backup(self):
         m = manifest(('kobot-modal',))
@@ -350,7 +416,7 @@ class Rasters(unittest.TestCase):
             self.assertIsNone(IMG.sniff_bytes(junk), junk)
 
     def test_real_sample_raster_when_present(self):
-        sample = HERE.parents[2] / "docs" / "forge_ui" / "IMG_20261014_185514_465.jpg"
+        sample = HERE.parents[2] / "docs" / "forge-ui" / "IMG_20261014_185514_465.jpg"
         if not sample.is_file():
             self.skipTest("образец растра docs/forge-ui/*.jpg не лежит локально (он не в git)")
         self.assertEqual(IMG.sniff(sample), {"format": "jpeg", "width": 648, "height": 293})
@@ -504,6 +570,23 @@ class Tool(unittest.TestCase):
                                      ("STOR-100", "kobot-modal", "../outside.png")):
             with self.assertRaises(T.ToolError):
                 T.call("forge_ui_pixso_pull", self.root, {"track": track, "frame": frame, "rasterPath": source})
+
+    def test_crop_belongs_to_image_content_unless_explicitly_set_with_the_new_image(self):
+        self.seed()
+        raster = self.goal_file()
+        box = {"x": 2, "y": 2, "w": 40, "h": 20}
+        args = {"track": "STOR-100", "frame": "main", "rasterPath": raster}
+        self.call(**args, set={"frameBox": box})
+        same = self.call(**args)
+        self.assertEqual(same["frames"][0]["frameBox"], box)
+        (self.root / raster).write_bytes(K.png_bytes(48, 24, lambda x, y: (0, 0, 0, 255)))
+        changed = T.call("forge_ui_pixso_pull", self.root, args)
+        self.assertIsNone(changed["frames"][0]["frameBox"])
+        self.assertIn("frameBox", changed["changed"])
+        self.call(track="STOR-100", frame="main", set={"frameBox": box})
+        (self.root / raster).write_bytes(K.png_bytes(60, 30))
+        explicit = self.call(**args, set={"frameBox": box})
+        self.assertEqual(explicit["frames"][0]["frameBox"], box)
 
     def test_frame_box_and_missing_frame_warning(self):
         self.seed()

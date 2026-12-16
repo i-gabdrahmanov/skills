@@ -157,13 +157,13 @@ _CODE_SUFFIXES = (".tsx", ".jsx", ".vue", ".svelte", ".ts", ".js", ".mjs", ".cjs
 # `node probe.cjs` need not mention the hardcoded DSL path in the shell command.
 _PROBE_SUFFIXES = (".js", ".cjs", ".mjs", ".ts", ".py", ".sh", ".ps1")
 _DSL_CODE = re.compile(r"pixTreeDslNodes|pixComponentTreeDslNodes|pixso[-_]probe|"
-                       r"visual-requirements\.(?:pixso|canonical)|\.forge-ui[/\\]+inbox", re.I)
+                       r"visual-requirements\.(?:pixso|canonical)|\.forge-ui[/\\]+inbox|\.dsl\.json\b", re.I)
 _PROBE_LIMIT = 512 * 1024
 _SCRIPT_RUNNER = re.compile(r"^(?:node|nodejs|python(?:\d+(?:\.\d+)*)?|py|bash|sh|pwsh|powershell)(?:\.exe)?$", re.I)
 
 
-def _stock_approval_segment(root: Path, cwd: str, tokens: List[str]) -> bool:
-    """The trusted consent writer may hash a DSL via --bind-file before consent exists."""
+def _stock_dsl_segment(root: Path, cwd: str, tokens: List[str]) -> bool:
+    """Stock tools may hash or package a DSL without permission for custom analysis."""
     if not tokens or not re.fullmatch(r"(?:python(?:\d+(?:\.\d+)*)?|py)(?:\.exe)?",
                                       posixpath.basename(tokens[0]), re.I):
         return False
@@ -172,12 +172,17 @@ def _stock_approval_segment(root: Path, cwd: str, tokens: List[str]) -> bool:
         index += 1
     if tokens[index:index + 2] == ["-X", "utf8"]:
         index += 2
-    expected = Path(__file__).resolve().parents[1] / "skills/pipeline-state/scripts/record_approval.py"
-    return index < len(tokens) and _real(_abs(cwd, root, tokens[index])) == expected.resolve()
+    if index >= len(tokens):
+        return False
+    skills = Path(__file__).resolve().parents[1] / "skills"
+    script = _real(_abs(cwd, root, tokens[index]))
+    return (script == (skills / "pipeline-state/scripts/record_approval.py").resolve()
+            or (script == (skills / "design-analyst/scripts/design_package.py").resolve()
+                and tokens[index + 1:index + 2] in (["build"], ["check"], ["stage"])))
 
 
-def _dsl_approved(root: Path, feature: Optional[str]) -> bool:
-    if not feature:
+def _dsl_approved(root: Path, feature: Optional[str], inputs: List[Path]) -> bool:
+    if not feature or not inputs:
         return False
     record = FE.approval(root, "ui-dsl-scripts-" + feature)
     if not record or record.get("approved_by") != "user":
@@ -188,8 +193,28 @@ def _dsl_approved(root: Path, feature: Optional[str]) -> bool:
     try:
         bound = (root / record["bound_file"]).resolve()
         bound.relative_to(root.resolve())
-        return FE.file_sha256(bound) == record["bound_sha256"]
-    except (KeyError, ValueError, OSError):
+        if not bound.is_file():
+            return False
+        data = bound.read_bytes()
+        if hashlib.sha256(data).hexdigest() != record["bound_sha256"]:
+            return False
+        if bound.name != "manifest.json":
+            return all(path.resolve() == bound for path in inputs)
+        manifest = json.loads(data)
+        if manifest["task"] != feature or manifest["schemaVersion"] != 1:
+            return False
+        revision = (bound.parent / "revisions" / f"{int(manifest['revision']):04d}").resolve()
+        revision.relative_to(bound.parent)
+        sources = {}
+        for frame in manifest["frames"]:
+            source = frame["source"]
+            if source:
+                path = (bound.parent / source["path"]).resolve()
+                path.relative_to(revision)
+                sources[path] = source["sha256"]
+        return all(p in sources and p.is_file() and FE.file_sha256(p) == sources[p]
+                   for p in (path.resolve() for path in inputs))
+    except (KeyError, ValueError, TypeError, OSError, RuntimeError):
         return False
 
 
@@ -215,16 +240,17 @@ def _probe_text(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
+def _segment_scripts(root: Path, cwd: str, tokens: List[str]) -> List[Path]:
+    return [_abs(cwd, root, token) for token in tokens
+            if len(token) < 400 and "\n" not in token and token.lower().endswith(_PROBE_SUFFIXES)]
+
+
 def _script_candidates(root: Path, cwd: str, tool_name: str, tool_input: Dict[str, Any]) -> List[Path]:
     if tool_name not in _BASH_TOOLS:
         raw = _tool_path(tool_input)
         return [_abs(cwd, root, raw)] if raw else []
-    out = []
-    for tokens in ST._segments(str(tool_input.get("command") or "")):
-        for token in tokens:
-            if len(token) < 400 and "\n" not in token and token.lower().endswith(_PROBE_SUFFIXES):
-                out.append(_abs(cwd, root, token))
-    return out
+    return [p for tokens in ST._segments(str(tool_input.get("command") or ""))
+            for p in _segment_scripts(root, cwd, tokens)]
 
 
 def _analysis_script_feature(root: Path, candidates: List[Path]) -> Optional[str]:
@@ -241,22 +267,47 @@ def _analysis_script_feature(root: Path, candidates: List[Path]) -> Optional[str
     return next(iter(features)) if len(features) == 1 else None
 
 
+def _inbox_mkdir(tokens: List[str]) -> bool:
+    return (posixpath.basename(tokens[0]) == "mkdir" and tokens[1:-1] in ([], ["-p"], ["--parents"])
+            and tokens[-1].replace("\\", "/").rstrip("/") in (".forge-ui/inbox", "./.forge-ui/inbox"))
+
+
+def _script_inputs(root: Path, cwd: str, tokens: List[str], code: str) -> List[Path]:
+    paths = []
+    for raw in _shell_candidates(tokens) + _QUOTED.findall(code):
+        value = raw.lstrip("<>").strip()
+        if not value or value.startswith("-") or _QUOTED.search(value):
+            continue
+        if "\n" in value or "\0" in value or len(value) > 400 or "$" in value or _GLOB_MAGIC.search(value):
+            return []
+        path = _abs(cwd, root, value)
+        if (path.suffix.lower() in (".json", ".dsl") or _is_protected_file(path)
+                or (".forge-ui/inbox" in value.replace("\\", "/") and path.suffix.lower() not in _PROBE_SUFFIXES)):
+            paths.append(path)
+    return paths
+
+
 def _judge_custom_dsl(root: Path, cwd: str, feature: Optional[str], tool_name: str,
                       tool_input: Dict[str, Any]) -> Optional[str]:
     if tool_name not in _WRITE_TOOLS + _BASH_TOOLS:
         return None
-    if tool_name in _BASH_TOOLS:
-        segments = list(ST._segments(str(tool_input.get("command") or "")))
-        if segments and all(_stock_approval_segment(root, cwd, tokens) or (
-                posixpath.basename(tokens[0]) in _META_CMDS and not (_FIND_EXEC & set(tokens)))
-                for tokens in segments):
+    if tool_name in _WRITE_TOOLS:
+        candidates = _script_candidates(root, cwd, tool_name, tool_input)
+        if not any(p.suffix.lower() in _PROBE_SUFFIXES for p in candidates):
             return None
-    candidates = _script_candidates(root, cwd, tool_name, tool_input)
-    text = str(tool_input.get("command") or "") if tool_name in _BASH_TOOLS else _written_text(tool_input)
-    if tool_name in _BASH_TOOLS or any(p.suffix.lower() in _PROBE_SUFFIXES for p in candidates):
-        detected = bool(_DSL_CODE.search(text)) or any(
-            _DSL_CODE.search(p.name) or _DSL_CODE.search(_probe_text(p)) for p in candidates)
-        if detected and not _dsl_approved(root, feature):
+        code = _written_text(tool_input) + "\n" + "\n".join(_probe_text(p) for p in candidates)
+        if (_DSL_CODE.search(code) or any(_DSL_CODE.search(p.name) for p in candidates)) and not _dsl_approved(
+                root, feature, _script_inputs(root, cwd, [], code)):
+            return _dsl_denial(feature)
+        return None
+    # A named input in one command cannot authorize another command in the chain.
+    for tokens in ST._segments(str(tool_input.get("command") or "")):
+        if _inbox_mkdir(tokens) or _stock_dsl_segment(root, cwd, tokens) or (
+                posixpath.basename(tokens[0]) in _META_CMDS and not (_FIND_EXEC & set(tokens))):
+            continue
+        code = "\n".join(_probe_text(p) for p in _segment_scripts(root, cwd, tokens))
+        if (_DSL_CODE.search(" ".join(tokens)) or _DSL_CODE.search(code)) and not _dsl_approved(
+                root, feature, _script_inputs(root, cwd, tokens, code)):
             return _dsl_denial(feature)
     return None
 
@@ -582,20 +633,21 @@ def _segment_touches_protected(root: Path, cwd: str, toks: List[str]) -> bool:
     return False
 
 
-def _judge_shell_reads(root: Path, cwd: str, command: str, allow_scripts: bool = False) -> Optional[str]:
+def _judge_shell_reads(root: Path, cwd: str, command: str, feature: Optional[str] = None) -> Optional[str]:
     """Сегмент команды, называющий канон/сырой экспорт (по имени, шаблону или голове файла), — отказ,
     если команда не из «перечисляют и мерят». Обёртки сняты, `sh -c` раскрыт — общим разбором хуков."""
     if not command.strip():
         return None
     for toks in ST._segments(command):
         name = posixpath.basename(toks[0])
-        if _stock_approval_segment(root, cwd, toks):
+        if _stock_dsl_segment(root, cwd, toks) or _inbox_mkdir(toks):
             continue
         if name in _META_CMDS and not (name == "find" and _FIND_EXEC & set(toks)):
             continue
-        if allow_scripts and (_SCRIPT_RUNNER.fullmatch(name) or name.lower().endswith(_PROBE_SUFFIXES)):
-            continue
         if _segment_touches_protected(root, cwd, toks):
+            if (_SCRIPT_RUNNER.fullmatch(name) or name.lower().endswith(_PROBE_SUFFIXES)) and _dsl_approved(
+                    root, feature, _script_inputs(root, cwd, toks, "")):
+                continue
             return READ_DENY_SHELL
     return None
 
@@ -927,8 +979,7 @@ def _judge(root: Path, cwd: str, feature: Optional[str], run_dir: Optional[Path]
     if tool_name in _MANY_TOOLS:
         return _judge_many(root, cwd, tool_input)
     if tool_name in _BASH_TOOLS:
-        reason = _judge_shell_reads(root, cwd, str(tool_input.get("command") or ""),
-                                   allow_scripts=_dsl_approved(root, feature))
+        reason = _judge_shell_reads(root, cwd, str(tool_input.get("command") or ""), feature)
         if reason:
             return reason + " " + _dsl_denial(feature)
         return _judge_write(root, cwd, feature, run_dir, tool_name, tool_input) if run_dir else None

@@ -10,9 +10,7 @@ from . import canon as C
 
 def tables(node):
     result = []
-    for current in C.iter_nodes(node):
-        if current.get("occluded"):
-            continue
+    for current in C.iter_nodes(node, visible_only=True):
         name = str(current.get("name", "")).strip().lower()
         component = str((current.get("component") or {}).get("figmaName", "")).strip().lower()
         if any(value in ("table", "datatable", "data grid", "datagrid", "таблица") or value.startswith("таблица ")
@@ -24,9 +22,7 @@ def tables(node):
 def facts(node):
     """The builder sees explicit visual constraints, not only component names."""
     inputs, rows = [], []
-    for current in C.iter_nodes(node):
-        if current.get("occluded"):
-            continue
+    for current in C.iter_nodes(node, visible_only=True):
         component = current.get("component") or {}
         slots = component.get("content")
         if isinstance(slots, list) and any(re.search(r"field|input|поле", str(value), re.I)
@@ -34,18 +30,19 @@ def facts(node):
             inputs.append({"id": current["id"], "size": current.get("size", {}),
                            "visibleTextSlots": [{k: slot[k] for k in ("id", "name", "text") if k in slot} for slot in slots],
                            "rule": "No extra visible label or helper text; use the actual component API to disable defaults."})
-        children = current.get("children") or []
+        children = [child for child in current.get("children") or [] if not child.get("occluded")]
         if (current.get("layout") or {}).get("direction") == "row" and len(children) > 1:
             if any(re.search(r"field|input|поле", str((child.get("component") or {}).get("figmaName", "")), re.I)
                    for child in children):
                 rows.append({"id": current["id"], "layout": current["layout"],
                              "children": [{"id": child["id"], "size": child.get("size", {})} for child in children]})
-    if not inputs and not rows and not tables(node):
+    visible_tables = tables(node)
+    if not inputs and not rows and not visible_tables:
         return {}
     table_checks = []
-    for table in tables(node):
+    for table in visible_tables:
         headers = []
-        for child in C.iter_nodes(table):
+        for child in C.iter_nodes(table, visible_only=True):
             component = child.get("component") or {}
             if str((component.get("variants") or {}).get("Type", "")).lower() == "sort":
                 headers.append({"id": child["id"], "texts": [slot["text"] for slot in component.get("content", [])

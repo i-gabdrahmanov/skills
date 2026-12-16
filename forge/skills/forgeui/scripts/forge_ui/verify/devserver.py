@@ -23,7 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from .. import proc as P
 
@@ -102,8 +102,12 @@ class DevServer:
         self.stop()
 
 
-def _shell(command: str) -> List[str]:
-    return ["/bin/sh", "-c", command] if os.name == "posix" else ["cmd", "/c", command]          # pragma: no cover — Windows не проверено
+def _shell(command: str) -> Union[str, List[str]]:
+    if os.name == "posix":
+        return ["/bin/sh", "-c", command]
+    # cmd uses its own quoting, not the C argv quoting used by list2cmdline.
+    shell = subprocess.list2cmdline([os.environ.get("COMSPEC", "cmd.exe")])
+    return f'{shell} /d /s /c "{command}"'
 
 
 def start(command: Optional[str], cwd: Any, url: str, mode: str, ready_timeout: float = READY_TIMEOUT, poll: float = POLL_STEP) -> DevServer:

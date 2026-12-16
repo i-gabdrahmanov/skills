@@ -44,6 +44,16 @@ class RuntimeLog(unittest.TestCase):
         self.assertEqual(output.getvalue(), "")
         self.assertEqual(result["status"], "needs_input")
 
+    def test_batch_warnings_name_each_frame_in_failure_history(self):
+        result = {"frames": [{"frame": "main", "warnings": ["removed", "updated"]},
+                             {"frame": "other", "warnings": ["detached"]}]}
+        LOG.invoke(self.root, "engine", "forge_ui_pixso_pull", {"track": "TESTUI-1"}, lambda: result)
+        event = self.rows("TESTUI-1", failures=True)[-1]
+        self.assertEqual(event["outcome"], "warning")
+        self.assertTrue(event["unsuccessful"])
+        self.assertEqual(event["counts"], {"frames": 2, "warnings": 3})
+        self.assertEqual(event["diagnostics"], ["main: removed", "other: detached"])
+
     def test_exception_is_recorded_and_propagates(self):
         def fail():
             raise ValueError("token=PRIVATE_ERROR_CONTENT")
@@ -110,8 +120,8 @@ class RuntimeLog(unittest.TestCase):
         self.assertEqual(row["event"], "interrupted")
 
     def test_error_excerpts_mask_tokens_urls_and_dsl(self):
-        text = LOG._message("token=super-secret https://example.org/?key=private timed out")
-        self.assertNotIn("super-secret", text)
+        self.assertEqual(LOG._message("token=super-secret https://example.org/?key=private timed out"), "[REDACTED]")
+        text = LOG._message("https://example.org/?key=private timed out")
         self.assertNotIn("example.org", text)
         self.assertIn("timed out", text)
         self.assertEqual(LOG._message('{"pixTreeDslNodes":["private"]}'), "[structured source content omitted]")
@@ -148,6 +158,25 @@ class RuntimeLog(unittest.TestCase):
         self.assertEqual(len(self.rows("TESTUI-9", failures=True)), 1)
         self.assertEqual(hook._scope(self.root, {"command": "build --feature TASK-1 && build --feature TASK-2"}),
                          (None, "system"))
+
+    def test_secrets_are_absent_from_both_logs(self):
+        spec = importlib.util.spec_from_file_location("attempt", HOOKS / "forge-ui-attempt-log.py")
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        (self.root / ".gigacode/extensions/forge-ui").mkdir(parents=True)
+        for text in ('{"nested":[{"password":"a7pq","token":"b8rs"}]}',
+                     'Authorization: Bearer c9tu', 'failed: {"api_key": "d0vw"}',
+                     'token=Bearer e1xy', 'Authorization: Basic f2ab',
+                     'token=Basic DemoFake123', 'password=firstWord secondWord lastWord',
+                     'error: API_KEY = keyPart1 keyPart2', 'auth Basic shortKey'):
+            hook.handle(self.root, {"tool_name": "Bash", "tool_input": {"track": "TESTUI-9"},
+                                    "tool_response": {"exit_code": 1, "stderr": text}})
+        for failures in (False, True):
+            rows = self.rows("TESTUI-9", failures=failures)
+            self.assertEqual(len(rows), 9)
+            self.assertNotRegex(json.dumps(rows), 'a7pq|b8rs|c9tu|d0vw|e1xy|f2ab|DemoFake123|firstWord|secondWord|lastWord|keyPart|shortKey')
+        self.assertNotIn("g3cd", LOG._message('failure: {"password":\n "g3cd"}'))
+        self.assertIn("timeout", LOG._message({"info": "timeout", "request": {"token": "a7pq"}}))
 
     def test_analyst_document_failure_is_not_developer(self):
         spec = importlib.util.spec_from_file_location("ui_attempt_analyst_test", HOOKS / "forge-ui-attempt-log.py")

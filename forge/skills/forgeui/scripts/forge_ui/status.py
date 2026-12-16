@@ -40,7 +40,7 @@ clean ⇔ все кадры clean. `outcome` трека — агрегат: clea
 Предупреждения вслух (§15.7), каждое — код + строка: requirement-stale-built (громче всего: у СОБРАННОГО кадра — все секции
 done, `frame_built` — требование изменено мимо pull; ревизию заводит только pull, 6.3), requirement-stale, requirement-missing, frame-no-requirement, frame-url-missing,
 goal-image-missing, art-svg-missing, implementation-url-missing, specs-missing, ds-requirements-missing;
-служебные — artifact-unreadable, canonical-stale, manifest-unreadable. Данные берутся из готовых модулей:
+служебные — artifact-unreadable, canonical-stale, manifest-unreadable, verification-stale. Данные берутся из готовых модулей:
 хеш требования — `track.requirement_status`, арты — `svg_assets.load_arts`/`missing_slugs`, goal image —
 `track.raster_info`, адрес страницы — `track.implementation_url`; логика здесь не дублируется.
 
@@ -79,7 +79,7 @@ NEXT_SPEC = "ui-spec: фронт-спека стори (ui-spec.md)"
 WARNING_CODES = ("requirement-stale-built", "requirement-stale", "requirement-missing", "frame-no-requirement",
                  "frame-url-missing", "goal-image-missing", "art-svg-missing", "implementation-url-missing",
                  "specs-missing", "ds-requirements-missing", "artifact-unreadable", "canonical-stale",
-                 "manifest-unreadable")
+                 "manifest-unreadable", "verification-stale")
 LOUD = ("requirement-stale-built",)          # идут в списке первыми
 
 DS_DOCS = ("design-system-requirements.json", "design-system-requirements.details.json")
@@ -222,11 +222,26 @@ def _gather(root: Path, manifest: dict, f: dict) -> Tuple[Dict[str, Any], Dict[s
     data, why = _read_json(paths["buildState"])
     if why is None and data is not _ABSENT:
         facts["build"], why = _build_fact(data)
+        if facts["build"]:
+            done, total = facts["build"]
+            for section in data["sections"]:
+                outputs = section.get("outputs") or []
+                if section["status"] == "done" and (not isinstance(outputs, list) or any(
+                        not isinstance(p, str) or not (root / p).is_file() for p in outputs)):
+                    done -= 1
+                    facts["missingOutputs"] = True
+            facts["build"] = done, total
     if why:
         extra["unreadable"].append((paths["buildState"].name, why))
     data, why = _read_json(paths["verifyState"])
     if why is None and data is not _ABSENT:
         facts["verify"], why = _verify_fact(data)
+        if not why and data["history"] and facts["requirement"] == "ok":
+            from .verify import evidence as EV
+            stale = EV.problem(root, manifest, name, paths, data["history"])
+            if stale:
+                facts["verify"] = None
+                facts["verifyStale"] = stale
     if why:
         extra["unreadable"].append((paths["verifyState"].name, why))
     return facts, extra
@@ -242,6 +257,8 @@ def frame_status(root: Path, manifest: dict, f: dict) -> Tuple[Dict[str, Any], L
     warns: List[Warn] = []
 
     # требование: устарело (громче всего у собранного кадра без versions/), нет файла, нет записи
+    if facts.get("verifyStale"):
+        warns.append(("verification-stale", f"{who}: {facts['verifyStale']}"))
     reqfile = paths["requirement"].name
     if req == "none":
         warns.append(("frame-no-requirement", f"{who}: требования нет — кадр не может быть clean; "
@@ -331,8 +348,11 @@ def _frame_next(track: str, view: Dict[str, Any], facts: Dict[str, Any]) -> str:
         done, total = facts["build"]
         text = (f"{who} — секций готово {done} из {total}: продолжить с первой секции не done "
                 f"(forge_ui_build_state → next)")
+        if facts.get("missingOutputs"):
+            text = f"{who} — восстанови отсутствующие файлы outputs и повтори проверку сборки"
     elif stage == "built":
-        text = f"{who} — собран, проверок не было: начать первую итерацию проверки"
+        text = (f"{who} — {facts['verifyStale']}. Продолжи через forge_ui_verify_state" if facts.get("verifyStale")
+                else f"{who} — собран, проверок не было: начать первую итерацию проверки")
     else:
         v = facts["verify"]
         blocking = f", блокирующих дефектов {v['blocking']}" if v["blocking"] else ""
@@ -463,7 +483,18 @@ def status(root: Path, story_spec: Optional[StoryResolver] = None) -> Dict[str, 
         tracks.append(view)
         warns += w
     open_tracks = [t for t in tracks if t["stage"] != "clean"]
-    if not cfg["initialized"]:
+    legacy = root / ".daiver"
+    old_tracks = sorted(p.parent.name for p in (legacy / "tracks").glob("*/track.yaml"))
+    has_legacy = bool(old_tracks or (legacy / "config.yaml").is_file())
+    if has_legacy:
+        detail = ", ".join(old_tracks) or "config.yaml"
+        warns.append(("legacy-project", f"Обнаружен проект .daiver ({detail}). Состояние и подписи "
+                      "не перенесены автоматически. См. «Переход с .daiver» в forgeui/references/run-initialization.md."))
+    if has_legacy and not cfg["exists"]:
+        next_step = ("Переход с .daiver: сохраните исходный каталог, проверьте пути проекта, "
+                     "перенесите исходники макетов и заново подпишите планы по инструкции "
+                     "forgeui/references/run-initialization.md.")
+    elif not cfg["initialized"]:
         next_step = NEXT_INIT
     elif not tracks:
         next_step = NEXT_SPEC

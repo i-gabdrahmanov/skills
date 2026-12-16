@@ -202,8 +202,10 @@ def _collect_flow(raw_lines: List[str], pos: int, body: str, line: int):
     stack: List[str] = []
     quote = None
     escaped = False
+    value_start = True
     chunks = []
-    current = body
+    prefix = "- " if body.startswith("- ") else ""
+    current = body[len(prefix):]
     while True:
         chunk = []
         j = 0
@@ -222,18 +224,20 @@ def _collect_flow(raw_lines: List[str], pos: int, body: str, line: int):
                     quote = None
             elif ch == "#" and (j == 0 or current[j - 1].isspace()):
                 break
-            elif ch in "'\"":
+            elif ch in "'\"" and value_start:
                 quote = ch
             elif ch in "[{":
                 stack.append(ch)
             elif ch in "]}":
                 if not stack or stack.pop() != {']': '[', '}': '{'}[ch]:
                     raise YamlError("несогласованные скобки flow-коллекции", line)
+            if not quote and not ch.isspace():
+                value_start = ch in "[{,:"
             chunk.append(ch)
             j += 1
         chunks.append("".join(chunk).strip())
         if not stack and quote is None:
-            return " ".join(c for c in chunks if c), pos
+            return prefix + " ".join(c for c in chunks if c), pos
         if pos >= len(raw_lines):
             raise YamlError("незакрытая flow-коллекция или кавычка", line)
         current = raw_lines[pos].strip()

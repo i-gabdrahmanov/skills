@@ -411,7 +411,7 @@ class Cli(Gate):
     def test_the_runner_records_a_red_and_a_green_gate_as_it_happened(self):
         runner = HERE.parents[2] / "skills" / "pipeline-state" / "scripts" / "record_gate.py"
         self.built(self.cmd("fail"))
-        cmd = f"{sys.executable} -X utf8 {GATE} build --project {self.root} --feature {TRACK}"          # как в брифе: без кавычек
+        cmd = f'"{Path(sys.executable).as_posix()}" -X utf8 "{GATE.as_posix()}" build --project "{self.root.as_posix()}" --feature {TRACK}'
         args = [sys.executable, "-X", "utf8", str(runner), "--project", str(self.root), "--skill", "forgeui", "--feature", TRACK,
                 "--step-id", "ui-build", "--cmd", cmd]
         red = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", timeout=120)

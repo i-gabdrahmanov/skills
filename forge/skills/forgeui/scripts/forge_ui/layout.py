@@ -21,6 +21,7 @@ verify-state, `verify/`, `versions/`, `baseline/`) плюс имена из са
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -31,7 +32,7 @@ from . import track as TR
 FAMILY = ("visual-requirements.pixso.json", "visual-requirements.pixso.raw.json", "visual-requirements.json", "visual-requirements.html", "visual-requirements.png",
           "visual-requirements.jpg", "visual-requirements.jpeg", "visual-requirements.canonical.json", "assets", "plan.json", "plan.md", "resolutions.json",
           "build-state.json", "verify-state.json", "verify", "versions", "baseline")
-NO_REWRITE = ("plan.json", "plan.md", "resolutions.json")          # хеши этих файлов связаны с подписью плана
+STATE_FILES = ("build-state.json", "verify-state.json")
 TRACK_OWN = ("track.yaml", "run.json", "ui-plan.md", "plan.lock.json", "resolution-report.md", "verify-report.md", "verify-decisions.json", "tele.json", "tele.export.json", "frames")
 REWRITE_SUFFIXES = (".json", ".md")
 MAX_REWRITE_BYTES = 64 * 1024 * 1024
@@ -128,20 +129,46 @@ def _pattern(track: str) -> "re.Pattern[str]":
     return re.compile(r"(\.forge-ui/tracks/" + re.escape(track) + r"/)(" + names + r")(?=[/\"'\s)\]\},:;`]|$)")
 
 
+def _rewrite_metadata(text: str, pattern: "re.Pattern[str]", replacement: str) -> str:
+    """Пути артефактов и ссылки заметок. Текст макета и сообщения дефектов остаются исходными."""
+    data = json.loads(text)
+    changed = False
+
+    def visit(value, field=""):
+        nonlocal changed
+        if isinstance(value, dict):
+            for key, item in value.items():
+                value[key] = visit(item, "path" if field == "files" else key)
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                value[index] = visit(item, field)
+        elif isinstance(value, str) and (field in ("dir", "path", "file", "files", "outputs", "prose")
+                                        or field.endswith(("Path", "Dir", "File"))):
+            updated = pattern.sub(replacement, value)
+            changed |= updated != value
+            return updated
+        return value
+
+    visit(data)
+    return json.dumps(data, ensure_ascii=False, indent=1) + "\n" if changed else text
+
+
 def rewrite_paths(root: Path, track: str, mig: Migration) -> None:
-    """Старые пути семьи → новое место внутри JSON/Markdown переехавших записей (кроме файлов под подписью). Сбой файла — предупреждение."""
+    """Меняем пути в состоянии и отчётах проверок. Исходники, канон и подписанные файлы остаются побайтно прежними."""
     pat = _pattern(track)
     repl = r"\1frames/" + mig.frame + r"/\2"
     needle = f".forge-ui/tracks/{track}/"
     files: List[Path] = []
     for n in mig.moved:
         p = mig.target / n
-        if p.is_file() and n not in NO_REWRITE:
+        if p.is_file() and n in STATE_FILES:
             files.append(p)
-        elif p.is_dir():
-            files += [q for q in sorted(p.rglob("*")) if q.is_file()]
+        elif p.is_dir() and n in ("verify", "versions"):
+            files += [q for q in sorted(p.rglob("*")) if q.is_file() and
+                      (q.name in STATE_FILES or "verify" in q.relative_to(mig.target).parts[:-1])]
     for p in files:
-        if p.suffix not in REWRITE_SUFFIXES:
+        if (p.suffix not in REWRITE_SUFFIXES or p.name.startswith("visual-requirements.")
+                or p.name in ("snapshot.json", "code-model.json")):
             continue
         try:
             if p.stat().st_size > MAX_REWRITE_BYTES:
@@ -150,13 +177,13 @@ def rewrite_paths(root: Path, track: str, mig: Migration) -> None:
             text = p.read_text(encoding="utf-8")
             if needle not in text:
                 continue
-            new = pat.sub(repl, text)
+            new = _rewrite_metadata(text, pat, repl) if p.suffix == ".json" else pat.sub(repl, text)
             if new != text:
                 tmp = p.with_name(p.name + ".tmp")
                 tmp.write_text(new, encoding="utf-8")
                 os.replace(str(tmp), str(p))
                 mig.rewritten.append(p.relative_to(mig.base).as_posix())
-        except (OSError, UnicodeDecodeError) as e:
+        except (OSError, ValueError, RecursionError) as e:
             mig.warnings.append(f"{p.relative_to(mig.base).as_posix()}: пути не переписаны ({e})")
 
 

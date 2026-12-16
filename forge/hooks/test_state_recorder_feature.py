@@ -135,7 +135,7 @@ class ResolveRunByStep(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIsNotNone(origin(self.root, "feature-pipeline", "FORGE-1", step_id))
         manifest = self.root / "ground/statements/feature-pipeline/FORGE-1/manifest.json"
-        self.assertEqual(json.loads(manifest.read_text())["steps"][0]["status"], "completed",
+        self.assertEqual(json.loads(manifest.read_text(encoding="utf-8"))["steps"][0]["status"], "completed",
                          result.stderr)
 
     def test_empty_project_gets_no_phantom_namespace(self):

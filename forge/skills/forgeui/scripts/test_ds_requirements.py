@@ -934,7 +934,8 @@ def call(root, args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
 
 
 def tree(root: Path) -> Dict[str, bytes]:
-    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(Path(root).rglob("*")) if p.is_file()}
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(Path(root).rglob("*"))
+            if p.is_file() and p.relative_to(root).parts[:2] != (".forge-ui", "logs")}
 
 
 class ToolTests(Tmp):
@@ -1009,7 +1010,12 @@ class ToolTests(Tmp):
         with tempfile.TemporaryDirectory() as outside:
             write(Path(outside) / "Evil.stories.tsx", "export default { title: 'E/Evil', component: Evil };\nexport const A = {};\n")
             root = fixture_repo(self.root)
-            os.symlink(outside, root / "lib" / "src" / "linked")
+            try:
+                os.symlink(outside, root / "lib" / "src" / "linked", target_is_directory=True)
+            except OSError as e:
+                if getattr(e, "winerror", None) == 1314:
+                    self.skipTest("Windows не разрешает создание символических ссылок")
+                raise
             res = call(root)
         self.assertNotIn("Evil", docs(root)[0]["components"])
         self.assertEqual([s for s in res["skipped"] if s["reason"] == "outside-repo"],

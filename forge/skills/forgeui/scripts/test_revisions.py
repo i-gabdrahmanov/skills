@@ -226,6 +226,38 @@ class World(unittest.TestCase):
 
 
 class Retire(World):
+    def test_failed_save_restores_built_frame_with_its_goal(self):
+        from unittest import mock
+        self.built_v1()
+        (self.root / "old.png").write_bytes(K.png_bytes(10, 10))
+        self.call("forge_ui_track_manifest", frame="main", rasterPath="old.png")
+        (self.root / "new.png").write_bytes(K.png_bytes(20, 20))
+        (self.root / "new.json").write_text(json.dumps(synth(1)), encoding="utf-8")
+        before, family = self.manifest, self.family()
+        with mock.patch.object(TR, "save", side_effect=PermissionError("locked")):
+            with self.assertRaisesRegex(T.ToolError, "locked"):
+                self.call("forge_ui_pixso_pull", frame="main", dslPath="new.json", frameUrl=URL, rasterPath="new.png")
+        self.assertEqual(self.manifest, before)
+        self.assertEqual(self.family(), family)
+        self.assertFalse(self.paths()["versions"].exists())
+
+    def test_failed_second_revision_leaves_version_number_available_for_retry(self):
+        from unittest import mock
+        self.built_v1()
+        self.revise()
+        self.resolve()
+        self.plan()
+        self.build()
+        before, family = self.manifest, self.family()
+        versions = self.paths()["versions"]
+        with mock.patch.object(TR, "save", side_effect=PermissionError("locked")):
+            with self.assertRaisesRegex(T.ToolError, "locked"):
+                self.pull()
+        self.assertEqual(self.manifest, before)
+        self.assertEqual(self.family(), family)
+        self.assertEqual([p.name for p in versions.iterdir()], ["1"])
+        self.assertEqual(self.pull()["version"], 2)
+
     def family(self):
         d = self.paths()["dir"]
         return {p.relative_to(d).as_posix(): p.read_bytes() for p in sorted(d.rglob("*")) if p.is_file()
@@ -317,7 +349,12 @@ class Retire(World):
                   plan={"state": {"variable": "orderState", "screenValue": "idle", "value": "error", "toggle": {"named": "ошибка отправки"}}})
         self.build("err")
         self.assertTrue(ST.frame_built(self.paths("err")["buildState"])[0])
+        state = self.paths("err")["verifyState"]
+        state.write_text('{"schema":1,"history":[{"iteration":1,"clean":true}]}', encoding="utf-8")
         out = self.pull("err")
+        from forge_ui.verify import verify_gate
+        self.assertNotEqual(verify_gate.check(self.root, TRACK)["frames"]["err"], "clean")
+        self.assertTrue(json.loads(state.read_bytes())["history"][0]["clean"])
         self.assertEqual(out["mode"], "overwrite")
         f = TR.get_frame(self.manifest, "err")
         self.assertNotIn("baseline", f)

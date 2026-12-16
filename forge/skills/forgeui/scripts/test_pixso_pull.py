@@ -17,6 +17,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -95,7 +96,7 @@ class OnFixture(Env):
     def test_invalid_raster_does_not_start_full_pull(self):
         with self.assertRaises(T.ToolError):
             self.pull(rasterPath="missing.png")
-        self.assertFalse((self.root / ".forge-ui").exists())
+        self.assertEqual(TR.list_tracks(self.root), [])
 
     def test_pull_registers_frame_with_hash_and_writes_both_files(self):
         out = self.pull()
@@ -207,6 +208,494 @@ class SlimBehaviour(Env):
 
 
 class Registration(Env):
+    def track_files(self):
+        base = self.root / ".forge-ui"
+        return {p.relative_to(base): p.read_bytes() for folder in ("tracks", "backups")
+                for p in (base / folder).rglob("*") if p.is_file()}
+
+    def test_failed_initial_save_does_not_leave_a_phantom_track(self):
+        with mock.patch.object(TR, "save", side_effect=PermissionError("locked")):
+            with self.assertRaisesRegex(T.ToolError, "locked"):
+                self.pull(synth(1))
+        self.assertEqual(self.track_files(), {})
+        self.assertEqual(TR.list_tracks(self.root), [])
+
+    def test_failed_update_restores_requirement_raw_canon_raster_and_both_manifests(self):
+        import _testkit as K
+        track = "STOR-100"
+        goal = self.root / "goal.png"
+        goal.write_bytes(K.png_bytes(100, 50))
+        self.pull(synth(1), rasterPath=goal.name)
+        T.call("forge_ui_normalize", self.root, {"track": track})
+        T.call("forge_ui_track_manifest", self.root, {"track": track, "frame": "main",
+               "set": {"frameBox": {"x": 0, "y": 0, "w": 100, "h": 50}}})
+        original = self.track_files()
+        changed = synth(1)
+        changed["dsl"]["pixTreeDslNodes"][0]["width"] = 500
+        goal.write_bytes(K.png_bytes(500, 50))
+        (self.root / "new.jpg").write_bytes(K.jpeg_header_bytes(500, 50))
+        replace = TR.os.replace
+        for blocked in (TR.backup_path(self.root, track), TR.manifest_path(self.root, track)):
+            def fail(src, dst):
+                if Path(dst) == blocked:
+                    raise PermissionError("locked")
+                return replace(src, dst)
+
+            for action in (lambda: self.pull(changed),
+                           lambda: self.pull(changed, rasterPath=goal.name),
+                           lambda: self.pull(synth(1), rasterPath=goal.name),
+                           lambda: T.call("forge_ui_pixso_pull", self.root, {"track": track, "rasterPath": goal.name}),
+                           lambda: T.call("forge_ui_track_manifest", self.root, {"track": track, "rasterPath": "new.jpg"})):
+                with self.subTest(blocked=blocked, action=action), mock.patch.object(TR.os, "replace", fail):
+                    with self.assertRaisesRegex(T.ToolError, "locked"):
+                        action()
+                    self.assertEqual(self.track_files(), original)
+                    self.assertEqual(TR.requirement_status(self.root, TR.load(self.root, track)), "ok")
+        with mock.patch.object(TR, "save", wraps=TR.save) as save:
+            updated = self.pull(changed, rasterPath=goal.name)
+            save.assert_called_once()
+        self.assertEqual(updated["rasterAttached"]["width"], 500)
+        self.assertNotIn("frameBox", TR.get_frame(TR.load(self.root, track)))
+
+    def test_same_input_repairs_stale_slim_instead_of_claiming_unchanged(self):
+        self.pull(synth(1))
+        before = self.req().read_bytes()
+        self.req().write_bytes(b'{"dsl":"incomplete"}')
+        self.assertFalse(self.pull(synth(1))["unchanged"])
+        self.assertEqual(self.req().read_bytes(), before)
+        self.assertTrue(self.pull(synth(1))["unchanged"])
+
+    def test_locked_raw_file_preserves_the_entire_previous_frame(self):
+        self.pull(synth(1))
+        T.call("forge_ui_normalize", self.root, {"track": "STOR-100"})
+        before = self.track_files()
+        replace = Path.replace
+
+        def fail(src, dst):
+            if Path(dst).name == TR.RAW_FILE:
+                raise PermissionError("raw locked")
+            return replace(src, dst)
+
+        doc = synth(1)
+        doc["dsl"]["pixTreeDslNodes"][0]["width"] = 500
+        with mock.patch.object(Path, "replace", fail), self.assertRaisesRegex(T.ToolError, "raw locked"):
+            self.pull(doc)
+        self.assertEqual(self.track_files(), before)
+
+    def test_reimporting_slim_preserves_raw_declarations_and_reports_actual_bytes(self):
+        first = self.pull(synth(1))
+        before = self.track_files()
+        args = {"track": "STOR-100", "frameUrl": URL}
+        for source in (first["requirement"]["path"], self.put(json.loads(self.req().read_bytes()), "copy.json")):
+            with self.subTest(source=source):
+                result = T.call("forge_ui_pixso_pull", self.root, dict(args, dslPath=source))
+                self.assertEqual(result["mode"], "unchanged")
+                self.assertEqual(result["raw"], first["raw"])
+                self.assertEqual(result["stats"]["bytesRaw"], first["raw"]["bytes"])
+                self.assertEqual(self.track_files(), before)
+        probe = T.call("forge_ui_source_nodes", self.root, {"track": "STOR-100", "nodeIds": ["2:11"]})
+        self.assertEqual(probe["found"]["2:11"]["overlayPositionType"], "CENTER")
+
+    def test_sorted_slim_keeps_the_original_bytes_hash_canon_and_raw(self):
+        import _testkit as K
+        (self.root / "goal.png").write_bytes(K.png_bytes(100, 50))
+        first = self.legacy_pull(synth(1), rasterPath="goal.png")
+        T.call("forge_ui_normalize", self.root, {"track": "STOR-100"})
+        (self.req().parent / "build-state.json").write_text('{"sections":[{"status":"done"}]}', encoding="utf-8")
+        before = self.track_files()
+        sorted_copy = self.put(json.dumps(json.loads(self.req().read_bytes()), sort_keys=True), "sorted.json")
+        for options in ({"dslKind": "slim"}, {}):
+            with self.subTest(options=options):
+                out = T.call("forge_ui_pixso_pull", self.root, {"track": "STOR-100", "frameUrl": URL,
+                             "dslPath": sorted_copy, **options})
+                self.assertEqual(out["mode"], "unchanged")
+                self.assertEqual(out["requirement"], first["requirement"])
+                self.assertEqual(out["raw"], first["raw"])
+                self.assertEqual(self.track_files(), before)
+
+    def legacy_pull(self, doc, **extra):
+        """Recreate the source-order requirement and hash written before sorted serialization."""
+        first = self.pull(doc, **extra)
+        original = S.dumps(S.slim(doc)[0]).encode("utf-8")
+        self.req().write_bytes(original)
+        manifest = TR.load(self.root, "STOR-100")
+        sha = hashlib.sha256(original).hexdigest()
+        TR.get_frame(manifest)["requirement"]["sha256"] = sha
+        TR.save(self.root, manifest)
+        first["requirement"]["sha256"] = sha
+        return first
+
+    def test_sorting_slim_in_place_repairs_it_from_the_verified_original(self):
+        first = self.legacy_pull(synth(1))
+        T.call("forge_ui_normalize", self.root, {"track": "STOR-100"})
+        before = self.track_files()
+        self.req().write_text(json.dumps(json.loads(self.req().read_bytes()), sort_keys=True), encoding="utf-8")
+        out = T.call("forge_ui_pixso_pull", self.root, {"track": "STOR-100", "frameUrl": URL,
+                     "dslPath": first["requirement"]["path"], "dslKind": "slim"})
+        self.assertEqual(out["requirement"], first["requirement"])
+        self.assertEqual(out["raw"], first["raw"])
+        self.assertEqual(out["invalidated"], [])
+        self.assertEqual(self.req().read_bytes(), before[self.req().relative_to(self.root / ".forge-ui")])
+        self.assertTrue((self.req().parent / TR.CANONICAL_FILE).is_file())
+
+    def test_legacy_hash_is_recovered_from_an_intact_requirement_or_the_export_alone(self):
+        doc = synth(1)
+        first = self.legacy_pull(doc)
+        pinned = self.req().read_bytes()
+        (self.root / first["raw"]["path"]).unlink()
+        sorted_slim = json.dumps(json.loads(pinned), sort_keys=True)
+        out = self.pull(sorted_slim, dslKind="slim")
+        self.assertEqual(out["mode"], "unchanged")
+        self.assertEqual(out["requirement"], first["requirement"])
+        self.req().unlink()
+        (self.root / first["raw"]["path"]).unlink()
+        restored = self.pull(doc)
+        self.assertEqual(restored["requirement"], first["requirement"])
+        self.assertEqual(self.req().read_bytes(), pinned)
+
+    def test_unverifiable_legacy_order_never_overwrites_full_export_with_slim(self):
+        doc = synth(1)
+        first = self.legacy_pull(doc)
+        T.call("forge_ui_normalize", self.root, {"track": "STOR-100"})
+        for path in (self.req(), self.root / first["raw"]["path"]):
+            path.write_text(json.dumps(json.loads(path.read_bytes()), sort_keys=True), encoding="utf-8")
+        before = self.track_files()
+        with self.assertRaisesRegex(T.ToolError, "полный экспорт Pixso"):
+            T.call("forge_ui_pixso_pull", self.root, {"track": "STOR-100", "frameUrl": URL,
+                   "dslPath": first["requirement"]["path"], "dslKind": "slim"})
+        self.assertEqual(self.track_files(), before)
+        self.assertEqual(self.pull(doc)["requirement"], first["requirement"])
+
+    def test_reordered_export_then_reordered_or_missing_slim_preserves_raw_and_canon(self):
+        doc = synth(1)
+        first = self.pull(doc)
+        T.call("forge_ui_normalize", self.root, {"track": "STOR-100"})
+        req = self.req()
+        canon = req.parent / TR.CANONICAL_FILE
+        raw = req.parent / TR.RAW_FILE
+        pinned, canonical = req.read_bytes(), canon.read_bytes()
+        # Refresh editor data while changing the key order used by the full export.
+        doc["dsl"]["pixTreeDslNodes"][0]["childNode"][0]["overlayPositionType"] = "MANUAL"
+        refresh = self.pull(json.dumps(doc, sort_keys=True))
+        self.assertEqual(refresh["mode"], "unchanged")
+        full = raw.read_bytes()
+        self.assertEqual(json.loads(full), doc)
+        for missing in (False, True):
+            with self.subTest(missing=missing):
+                if missing:
+                    req.unlink()
+                    reversed_slim = json.loads(pinned, object_pairs_hook=lambda pairs: dict(reversed(pairs)))
+                    path = self.put(reversed_slim, "copy.json")
+                else:
+                    req.write_text(json.dumps(json.loads(pinned), sort_keys=True), encoding="utf-8")
+                    path = first["requirement"]["path"]
+                out = T.call("forge_ui_pixso_pull", self.root, {"track": "STOR-100", "frameUrl": URL,
+                             "dslPath": path, "dslKind": "slim"})
+                self.assertEqual(raw.read_bytes(), full)
+                self.assertEqual(out["invalidated"], [])
+                self.assertEqual(out["requirement"], first["requirement"])
+                self.assertEqual(req.read_bytes(), pinned)
+                self.assertEqual(canon.read_bytes(), canonical)
+
+    def test_a_real_slim_change_still_invalidates_the_canon(self):
+        doc = synth(1, roots=2)
+        doc["dsl"]["pixTreeDslNodes"][0]["visible"] = True
+        self.pull(doc)
+        for change in ("type", "order"):
+            with self.subTest(change=change):
+                T.call("forge_ui_normalize", self.root, {"track": "STOR-100"})
+                slim = json.loads(self.req().read_bytes())
+                roots = slim["dsl"]["pixTreeDslNodes"]
+                if change == "type":
+                    roots[0]["visible"] = 1
+                else:
+                    roots.reverse()
+                out = self.pull(json.dumps(slim, sort_keys=True), dslKind="slim")
+                self.assertIn(TR.CANONICAL_FILE, out["invalidated"])
+                self.assertEqual(json.loads(self.req().read_bytes()), slim)
+
+    def test_raw_declarations_refresh_without_invalidating_the_slim_or_canon(self):
+        args = {"track": "STOR-100"}
+        doc = synth(1)
+        first = self.pull(doc)
+        T.call("forge_ui_normalize", self.root, args)
+        before = self.track_files()
+        doc["dsl"]["pixTreeDslNodes"][0]["childNode"][0]["overlayPositionType"] = "MANUAL"
+        second = self.pull(doc)
+        self.assertEqual(second["requirement"], first["requirement"])
+        after = self.track_files()
+        self.assertEqual([p.name for p in before if before[p] != after[p]], [TR.RAW_FILE])
+        probe = T.call("forge_ui_source_nodes", self.root, dict(args, nodeIds=["2:11"]))
+        self.assertEqual(probe["found"]["2:11"]["overlayPositionType"], "MANUAL")
+
+    def test_removing_the_last_editor_field_from_the_export_refreshes_raw(self):
+        doc, _ = S.slim(synth(0))
+        node = doc["dsl"]["pixTreeDslNodes"][0]["childNode"][0]
+        node["overlayPositionType"] = "CENTER"
+        first = self.pull(doc)
+        T.call("forge_ui_normalize", self.root, {"track": "STOR-100"})
+        before = self.track_files()
+        del node["overlayPositionType"]
+        out = self.pull(doc)
+        self.assertEqual(out["requirement"], first["requirement"])
+        self.assertEqual(json.loads((self.root / out["raw"]["path"]).read_bytes()), doc)
+        after = self.track_files()
+        self.assertEqual([p.name for p in before if before[p] != after[p]], [TR.RAW_FILE])
+        probe = T.call("forge_ui_source_nodes", self.root, {"track": "STOR-100", "nodeIds": ["2:11"]})
+        self.assertNotIn("overlayPositionType", probe["found"]["2:11"])
+
+    def test_url_change_from_slim_keeps_full_export_even_after_retirement(self):
+        first = self.pull(synth(1))
+        raw = self.root / first["raw"]["path"]
+        original = raw.read_bytes()
+        copy_path = self.put(json.loads(self.req().read_bytes()), "copy.json")
+        for i, source in enumerate((first["requirement"]["path"], copy_path)):
+            if i:
+                (raw.parent / "build-state.json").write_text('{"sections":[{"status":"done"}]}', encoding="utf-8")
+            out = T.call("forge_ui_pixso_pull", self.root, {"track": "STOR-100", "dslPath": source,
+                         "frameUrl": URL + str(i)})
+            self.assertEqual(out["mode"], "revision" if i else "overwrite")
+            self.assertEqual(raw.read_bytes(), original)
+            self.assertEqual(out["raw"], first["raw"])
+            self.assertEqual(out["stats"]["bytesRaw"], len(original))
+        self.assertEqual((raw.parent / "versions/1" / TR.RAW_FILE).read_bytes(), original)
+        self.assertEqual(TR.get_frame(TR.load(self.root, "STOR-100"))["frameUrl"], URL + "1")
+
+    def test_explicit_export_from_a_new_location_can_clear_the_last_declaration(self):
+        self.pull(synth(1))
+        slim = json.loads(self.req().read_bytes())
+        out = T.call("forge_ui_pixso_pull", self.root, {"track": "STOR-100", "frameUrl": URL,
+                     "dslPath": self.put(slim, "new-export.json"), "dslKind": "export"})
+        self.assertEqual(json.loads((self.root / out["raw"]["path"]).read_bytes()), slim)
+
+    def test_slim_can_be_identified_even_when_it_replaces_the_input_file(self):
+        first = self.pull(synth(1))
+        raw = self.root / first["raw"]["path"]
+        original = raw.read_bytes()
+        self.pull(json.loads(self.req().read_bytes()), url=URL + "1", dslKind="slim")
+        self.assertEqual(raw.read_bytes(), original)
+
+    def test_new_requirement_or_url_without_goal_detaches_the_previous_image(self):
+        import _testkit as K
+        track = "STOR-100"
+        (self.root / "goal.png").write_bytes(K.png_bytes(100, 50))
+        for width, url in ((100, URL + "2"), (500, URL), (500, URL + "3")):
+            with self.subTest(width=width, url=url):
+                self.pull(synth(1), rasterPath="goal.png")
+                T.call("forge_ui_track_manifest", self.root, {"track": track, "frame": "main",
+                       "set": {"frameBox": {"x": 0, "y": 0, "w": 100, "h": 50}}})
+                self.assertTrue(self.pull(synth(1))["unchanged"])
+                self.assertTrue(TR.raster_info(self.root, TR.load(self.root, track))["exists"])
+                changed = synth(1)
+                changed["dsl"]["pixTreeDslNodes"][0]["width"] = width
+                result = self.pull(changed, url=url)
+                manifest = TR.load(self.root, track)
+                self.assertIn("visual-requirements.png", result["invalidated"])
+                self.assertIsNone(TR.raster_info(self.root, manifest))
+                self.assertNotIn("frameBox", TR.get_frame(manifest))
+                self.assertFalse(TR.frame_paths(self.root, manifest)["raster"].exists())
+
+    def test_second_frame_keeps_first_raster_and_uses_actual_frame(self):
+        import _testkit as K
+        goal = self.root / "goal.png"
+        first = K.png_bytes(10, 12)
+        goal.write_bytes(first)
+        self.pull(synth(), frame="detail", rasterPath=goal.name)
+        goal.write_bytes(K.png_bytes(24, 26))
+        out = self.pull(synth(), url=URL + "1", rasterPath=goal.name)
+        self.assertEqual(out["frame"], "main")
+        manifest = TR.load(self.root, "STOR-100")
+        for name, expected in (("detail", first), ("main", goal.read_bytes())):
+            self.assertEqual(TR.frame_paths(self.root, manifest, name)["raster"].read_bytes(), expected)
+
+    def test_overwrite_cannot_take_another_frames_url_or_remove_the_goal(self):
+        import _testkit as K
+        (self.root / "goal.png").write_bytes(K.png_bytes(100, 50))
+        self.pull(synth(1), rasterPath="goal.png")
+        self.pull(synth(1), frame="other", url=URL + "1")
+        before = self.track_files()
+        with self.assertRaisesRegex(T.ToolError, "other.*frameUrl"):
+            self.pull(synth(1), url=URL + "1")
+        self.assertEqual(self.track_files(), before)
+
+    def swap_inputs(self):
+        import _testkit as K
+        (self.root / "old.png").write_bytes(K.png_bytes(100, 50))
+        (self.root / "new.png").write_bytes(K.png_bytes(200, 50))
+        self.pull(synth(1), frame="main", rasterPath="old.png")
+        self.pull(synth(1), frame="other", url=URL + "1", rasterPath="old.png")
+        changed = synth(1)
+        changed["dsl"]["pixTreeDslNodes"][0]["width"] = 200
+        return [{"frame": "main", "frameUrl": URL + "1", "dslPath": self.put(changed, "updated.json"),
+                 "rasterPath": "new.png"},
+                {"frame": "other", "frameUrl": URL, "dslPath": "dsl.json"}]
+
+    def test_raster_only_requires_the_url_of_the_selected_frame(self):
+        self.swap_inputs()
+        before = self.track_files()
+        args = {"track": "STOR-100", "rasterPath": "new.png", "frameUrl": URL + "1"}
+        for extra in ({}, {"frame": "main"}):
+            with self.assertRaisesRegex(T.ToolError, "frameUrl"):
+                T.call("forge_ui_pixso_pull", self.root, dict(args, **extra))
+            self.assertEqual(self.track_files(), before)
+        T.call("forge_ui_pixso_pull", self.root, dict(args, frame="other"))
+        m = TR.load(self.root, "STOR-100")
+        self.assertEqual([TR.raster_info(self.root, m, name)["width"] for name in ("main", "other")], [100, 200])
+
+    def test_single_revision_copies_its_goal_before_moving_the_family(self):
+        import _testkit as K
+        goal = K.png_bytes(100, 50)
+        (self.root / "goal.png").write_bytes(goal)
+        self.pull(synth(1), rasterPath="goal.png")
+        base = self.req().parent
+        (base / "build-state.json").write_text('{"sections":[{"status":"done"}]}', encoding="utf-8")
+        alias = base.with_name("stor-100") / "visual-requirements.png"
+        if not alias.is_file():
+            alias = base / "assets" / "old-goal.png"
+            alias.parent.mkdir(exist_ok=True)
+            alias.write_bytes(goal)
+        out = self.pull(synth(1), url=URL + "1", rasterPath=alias.relative_to(self.root).as_posix())
+        self.assertEqual(out["mode"], "revision")
+        self.assertEqual((base / "visual-requirements.png").read_bytes(), goal)
+
+    def test_layout_preserves_literal_track_paths_in_design_data(self):
+        doc = synth(1)
+        doc["dsl"]["pixTreeDslNodes"][0]["name"] = ".forge-ui/tracks/STOR-100/assets/logo.svg"
+        self.pull(doc)
+        T.call("forge_ui_normalize", self.root, {"track": "STOR-100"})
+        names = (self.req().name, TR.RAW_FILE, TR.CANONICAL_FILE)
+        base = self.req().parent
+        before = [(base / name).read_bytes() for name in names]
+        self.pull(synth(1), frame="other", url=URL + "1")
+        self.assertEqual([(base / "frames/main" / name).read_bytes() for name in names], before)
+        self.assertEqual(TR.requirement_status(self.root, TR.load(self.root, "STOR-100")), "ok")
+
+    def test_swapping_frame_urls_is_atomic_in_either_order(self):
+        frames = self.swap_inputs()
+        for requests in (frames, frames[::-1]):
+            with self.subTest(first=requests[0]["frame"]):
+                with mock.patch.object(TR, "save", wraps=TR.save) as save:
+                    result = T.call("forge_ui_pixso_pull", self.root, {"track": "STOR-100", "revisions": requests})
+                    save.assert_called_once()
+                self.assertEqual([r["frame"] for r in result["frames"]], [r["frame"] for r in requests])
+                m = TR.load(self.root, "STOR-100")
+                self.assertEqual([f["frameUrl"] for f in m["frames"]], [r["frameUrl"] for r in frames])
+                self.assertEqual(TR.raster_info(self.root, m, "main")["width"], 200)
+                self.assertIsNone(TR.raster_info(self.root, m, "other"))
+                for f in m["frames"]:
+                    self.assertEqual(TR.requirement_status(self.root, m, f["name"]), "ok")
+                frames[0]["frameUrl"], frames[1]["frameUrl"] = frames[1]["frameUrl"], frames[0]["frameUrl"]
+
+    def test_failed_swap_restores_both_frames_including_retired_version(self):
+        frames = self.swap_inputs()
+        m = TR.load(self.root, "STOR-100")
+        state = TR.frame_paths(self.root, m, "main")["buildState"]
+        state.write_text('{"sections":[{"status":"done"}]}', encoding="utf-8")
+        before = self.track_files()
+        args = {"track": "STOR-100", "revisions": frames}
+        with mock.patch.object(TR, "save", side_effect=PermissionError("locked")):
+            with self.assertRaisesRegex(T.ToolError, "locked"):
+                T.call("forge_ui_pixso_pull", self.root, args)
+        self.assertEqual(self.track_files(), before)
+        self.assertFalse((state.parent / "versions").exists())
+        frames[1]["dslPath"] = self.put("{}", "bad.json")
+        with self.assertRaisesRegex(T.ToolError, "не Pixso"):
+            T.call("forge_ui_pixso_pull", self.root, args)
+        self.assertEqual(self.track_files(), before)
+
+    def test_swap_reads_both_originals_before_replacing_either_input(self):
+        self.pull(synth(1))
+        self.pull(synth(2), frame="other", url=URL + "1")
+        m = TR.load(self.root, "STOR-100")
+        a, b = (TR.frame_paths(self.root, m, name)["raw"] for name in ("main", "other"))
+        before = a.read_bytes(), b.read_bytes()
+        self.assertNotEqual(*before)
+        T.call("forge_ui_pixso_pull", self.root, {"track": "STOR-100", "revisions": [
+            {"frame": "main", "frameUrl": URL + "1", "dslPath": str(b)},
+            {"frame": "other", "frameUrl": URL, "dslPath": str(a)}]})
+        self.assertEqual((b.read_bytes(), a.read_bytes()), before)
+
+    def test_swap_snapshots_dsl_and_png_even_if_the_track_path_has_different_case(self):
+        import _testkit as K
+        track = "STOR-100"
+        for name, width in (("a", 100), ("b", 200)):
+            doc = synth(1)
+            doc["dsl"]["pixTreeDslNodes"][0]["width"] = width
+            (self.root / "goal.png").write_bytes(K.png_bytes(width, 50))
+            self.pull(doc, frame=name, url=URL + name, rasterPath="goal.png")
+        m = TR.load(self.root, track)
+        paths = {name: TR.frame_paths(self.root, m, name) for name in ("a", "b")}
+        before = {name: [p[k].read_bytes() for k in ("raw", "requirement", "raster")] for name, p in paths.items()}
+
+        def alias(path):
+            rel = path.relative_to(self.root).as_posix()
+            alternate = rel.replace(track, track.lower())
+            return alternate if (self.root / alternate).is_file() else rel
+
+        revisions = [{"frame": dst, "frameUrl": URL + src, "dslPath": alias(paths[src]["raw"]),
+                      "rasterPath": alias(paths[src]["raster"])} for dst, src in (("a", "b"), ("b", "a"))]
+        # On case-insensitive APFS, PosixPath can reject containment even when the files are the same.
+        base = TR.track_dir(self.root, track).resolve()
+        is_relative_to = Path.is_relative_to
+
+        def case_sensitive_prefix(path, parent):
+            return False if parent == base else is_relative_to(path, parent)
+
+        with mock.patch.object(Path, "is_relative_to", case_sensitive_prefix):
+            T.call("forge_ui_pixso_pull", self.root, {"track": track, "revisions": revisions})
+        for dst, src in (("a", "b"), ("b", "a")):
+            self.assertEqual([paths[dst][key].read_bytes() for key in ("raw", "requirement", "raster")], before[src])
+
+    def test_batch_rejects_duplicates_and_conflicts_outside_the_batch(self):
+        frames = self.swap_inputs()
+        self.pull(synth(1), frame="third", url=URL + "2")
+        before = self.track_files()
+        for bad in ({"frameUrl": URL + "1"}, {"frameUrl": URL + "2"}, {"frame": "main"},
+                    {"frame": "unknown"}, {"dslPath": "../outside.json"}, {"unexpected": "extra"}):
+            with self.subTest(bad=bad), self.assertRaises(T.ToolError):
+                T.call("forge_ui_pixso_pull", self.root, {"track": "STOR-100",
+                       "revisions": [frames[0], dict(frames[1], **bad)]})
+            self.assertEqual(self.track_files(), before)
+
+    def test_frame_names_differing_only_in_case_are_rejected_before_writing(self):
+        self.pull(synth(1), frame="detail")
+        for layout in ("flat", "frames"):
+            with self.subTest(layout=layout):
+                if layout == "frames":
+                    self.pull(synth(1), url=URL + "1")
+                before = self.track_files()
+                with self.assertRaisesRegex(T.ToolError, "регистр"):
+                    self.pull(synth(2), frame="DETAIL", url=URL + "2")
+                self.assertEqual(self.track_files(), before)
+
+    def test_replacing_goal_on_unchanged_dsl_clears_the_old_crop(self):
+        import _testkit as K
+        goal = self.root / "goal.png"
+        goal.write_bytes(K.png_bytes(100, 50))
+        self.pull(synth(1), rasterPath=goal.name)
+        T.call("forge_ui_track_manifest", self.root, {"track": "STOR-100", "frame": "main",
+               "set": {"frameBox": {"x": 0, "y": 0, "w": 100, "h": 50}}})
+        goal.write_bytes(K.png_bytes(20, 10))
+        self.assertTrue(self.pull(synth(1), rasterPath=goal.name)["unchanged"])
+        self.assertNotIn("frameBox", TR.get_frame(TR.load(self.root, "STOR-100")))
+
+    def test_failed_manifest_or_backup_replace_preserves_flat_layout(self):
+        self.pull(synth())
+        primary = TR.manifest_path(self.root, "STOR-100")
+        backup = TR.backup_path(self.root, "STOR-100")
+        previous = {p: p.read_bytes() for p in (primary, backup, self.req())}
+        replace = TR.os.replace
+        for blocked in (backup, primary):
+            def fail(src, dst):
+                if Path(dst) == blocked:
+                    raise PermissionError("locked")
+                return replace(src, dst)
+            with self.subTest(blocked=blocked), mock.patch.object(TR.os, "replace", fail):
+                with self.assertRaisesRegex(T.ToolError, "locked"):
+                    self.pull(synth(), frame="other", url=URL + "1")
+                for path, data in previous.items():
+                    self.assertEqual(path.read_bytes(), data)
+
     def test_changed_repull_drops_canonical_and_names_stale_artifacts(self):
         self.pull(synth(2))
         d = self.root / ".forge-ui/tracks/STOR-100"
@@ -240,11 +729,13 @@ class Registration(Env):
 
     def test_second_frame_on_the_same_url_is_a_naming_error_and_changes_nothing(self):
         self.pull()
-        before = {p.relative_to(self.root).as_posix(): p.read_bytes() for p in sorted((self.root / ".forge-ui").rglob("*")) if p.is_file()}
+        before = {p.relative_to(self.root).as_posix(): p.read_bytes() for p in sorted((self.root / ".forge-ui").rglob("*"))
+                  if p.is_file() and p.relative_to(self.root).parts[:2] != (".forge-ui", "logs")}
         with self.assertRaises(T.ToolError) as cm:
             self.pull(synth(1), frame="dialog")
         self.assertIn("ошибка именования", str(cm.exception))
-        after = {p.relative_to(self.root).as_posix(): p.read_bytes() for p in sorted((self.root / ".forge-ui").rglob("*")) if p.is_file()}
+        after = {p.relative_to(self.root).as_posix(): p.read_bytes() for p in sorted((self.root / ".forge-ui").rglob("*"))
+                 if p.is_file() and p.relative_to(self.root).parts[:2] != (".forge-ui", "logs")}
         self.assertEqual(before, after, "отказ — до любых изменений на диске, семья main не переезжала")
 
     def test_raw_write_failure_is_a_warning_not_a_refusal(self):
@@ -294,7 +785,7 @@ class Refusals(Env):
                 self.call(track="STOR-100", dslPath=outside, frameUrl=URL)
         with self.assertRaises(T.ToolError):
             self.call(track="../evil", dslPath="other.json", frameUrl=URL)
-        self.assertFalse((self.root / ".forge-ui").exists(), "отказы ничего не создают")
+        self.assertEqual(TR.list_tracks(self.root), [], "отказы не создают треки; диагностический журнал разрешён")
 
     def test_absolute_path_inside_repo_is_accepted(self):
         self.put(FIXTURE.read_text(encoding="utf-8"))

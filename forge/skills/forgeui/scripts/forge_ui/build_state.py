@@ -64,6 +64,7 @@ local-компонента раньше потребителей, прогон �
 """
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -160,12 +161,12 @@ def normalize_output(root: Path, raw: Any) -> Tuple[Optional[str], Optional[str]
         return None, "пустой путь"
     if _CTRL.search(raw):
         return None, f"{shown}: управляющие знаки в пути"
-    if "\\" in raw:
+    if "\\" in raw and not (os.name == "nt" and Path(raw).is_absolute()):
         return None, f"{shown}: обратные слэши — пути пишутся с «/»"
     if raw.startswith("~"):
         return None, f"{shown}: «~» не раскрывается — путь от корня проекта (src/modules/x/Screen.tsx) или абсолютный"
     s = raw
-    if s.startswith("/") or _DRIVE.match(s):
+    if Path(s).is_absolute() or s.startswith("/") or _DRIVE.match(s):
         try:
             s = Path(s).resolve().relative_to(Path(root).resolve()).as_posix()
         except (ValueError, OSError, RuntimeError):
@@ -321,6 +322,16 @@ def read_seeds(root: Path, paths: Dict[str, Path]) -> Tuple[List[Dict[str, Any]]
         raise BuildStateError(f"{rel} не читается ({why}) — по неразбираемому плану не строят; {fix}")
     if data is None:
         raise BuildStateError("плана кадра нет — сборка идёт по plan.json: сначала шаг ui-design (forge_ui_plan_write, подпись плана)")
+    if data.get("projectReuse"):
+        from . import assembly_contract as AC
+        from . import canon as C
+        try:
+            node = C.read_canonical(paths["canonical"])["root"]
+        except (OSError, ValueError, KeyError) as e:
+            raise BuildStateError(f"projectReuse: не читается канон ({e})") from e
+        reuse, problems = AC.reuse(root, node, AC.input_from_plan(data))
+        if problems or reuse != data["projectReuse"]:
+            raise BuildStateError(f"{rel}: projectReuse устарел — проверь исходники компонентов и заново подпиши план")
     try:
         budget = OL.check_budget(data.get("weightBudget"))
     except OL.OutlineError:

@@ -9,10 +9,14 @@ unverified, `treeRecognized: false`, дедуп по id, редакторски�
 from __future__ import annotations
 
 import json
+from urllib.parse import quote
 import sys
+import time
 import tempfile
 import unittest
 from pathlib import Path
+
+ROOT_URI = quote(Path("/").resolve().as_posix().rstrip("/"), safe="/")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -200,7 +204,7 @@ class Compare(unittest.TestCase):
         [df] = r["defects"]
         self.assertEqual((df["code"], df["severity"], df["design"]), ("TEXT", "critical", "d:p"))
         self.assertEqual((df["location"]["file"], df["location"]["line"]), ("a.tsx", 2))
-        self.assertTrue(df["editor"].startswith("vscode://file//repo/a.tsx:2:"))
+        self.assertTrue(df["editor"].startswith(f"vscode://file/{ROOT_URI}/repo/a.tsx:2:"))
         self.assertEqual(df["id"], CC.defect_id("TEXT", "d:p", df["impl"], "text"))
 
     def test_no_numeric_or_style_codes_ever(self):
@@ -305,7 +309,7 @@ class Compare(unittest.TestCase):
     def test_design_locations_give_dom_defects_the_same_link(self):
         r = CC.compare(self.d(), model_of(PAGE), {"pairs": []}, root=Path("/repo"))
         self.assertEqual(r["designLocations"]["d:h"]["file"], "a.tsx")
-        self.assertTrue(r["designLocations"]["d:h"]["editor"].startswith("vscode://file//repo/a.tsx:1:"))
+        self.assertTrue(r["designLocations"]["d:h"]["editor"].startswith(f"vscode://file/{ROOT_URI}/repo/a.tsx:1:"))
 
     def test_deterministic(self):
         files = {"a.tsx": 'export default function P() {\n  return <div><h2>Заголовок</h2><p>Другое</p></div>;\n}\n'}
@@ -317,8 +321,8 @@ class Compare(unittest.TestCase):
 class Links(unittest.TestCase):
     def test_editor_link_encodes_segments_and_uses_one_based_numbers(self):
         link = CC.editor_link("vscode://file/{path}:{line}:{column}", Path("/my repo"), "src/мой модуль/A b.tsx", 12, 3)
-        self.assertEqual(link, "vscode://file//my%20repo/src/%D0%BC%D0%BE%D0%B9%20%D0%BC%D0%BE%D0%B4%D1%83%D0%BB%D1%8C/A%20b.tsx:12:3")
-        self.assertEqual(CC.editor_link("idea://open?file={path}&line={line}", Path("/r"), "a.tsx", 1, 1), "idea://open?file=/r/a.tsx&line=1")
+        self.assertEqual(link, f"vscode://file/{ROOT_URI}/my%20repo/src/%D0%BC%D0%BE%D0%B9%20%D0%BC%D0%BE%D0%B4%D1%83%D0%BB%D1%8C/A%20b.tsx:12:3")
+        self.assertEqual(CC.editor_link("idea://open?file={path}&line={line}", Path("/r"), "a.tsx", 1, 1), f"idea://open?file={ROOT_URI}/r/a.tsx&line=1")
 
     def test_defect_id_ignores_impl_for_missing_only(self):
         self.assertEqual(CC.defect_id("MISSING", "d", "dom:1", None), CC.defect_id("MISSING", "d", "code:1", None))
@@ -348,7 +352,15 @@ class World(unittest.TestCase):
         (self.root / "src" / "modules" / "p3.tsx").write_text(self.FOOTER, encoding="utf-8")
 
     def tearDown(self):
-        self.tmp.cleanup()
+        # Windows can delay directory deletion after the last file handle closes.
+        for attempt in range(5):
+            try:
+                self.tmp.cleanup()
+                return
+            except OSError as e:
+                if getattr(e, "winerror", None) not in (32, 145) or attempt == 4:
+                    raise
+                time.sleep(0.1)
 
     FOOTER = "export default function P3() { return <footer>Футер</footer>; }\n"
 

@@ -43,6 +43,44 @@ class DesignPackage(unittest.TestCase):
         self.story.rename(moved)
         self.assertEqual(package.check(moved)["frames"], 2)
 
+    def test_duplicate_pixso_urls_block_staging_before_the_first_pull(self):
+        self.spec["frames"].append(dict(self.spec["frames"][0], id="UI-02"))
+        checked = self.build()
+        self.assertTrue(checked["filesComplete"])
+        self.assertIn("UI-02", checked["pixsoImportProblems"][0])
+        with self.assertRaisesRegex(ValueError, "URL"):
+            package.stage(self.story, self.root, checked["manifestSha256"])
+        self.assertFalse((self.root / ".forge-ui/inbox").exists())
+        self.spec["frames"][1]["format"] = "figma-export"
+        self.assertFalse(self.build()["pixsoImportProblems"])
+
+    def test_frame_ids_and_asset_paths_are_portable(self):
+        frame = self.spec["frames"][0]
+        for key, value in (("id", "UI-１２"), ("id", "UI-" + "1" * 62), ("assets", [None]), ("assets", ["../icon.svg"])):
+            with self.subTest(value=value):
+                original = frame[key]
+                frame[key] = value
+                with self.assertRaises(ValueError):
+                    self.build()
+                frame[key] = original
+        self.assertFalse((self.story / "design/manifest.json").exists())
+
+    def test_stage_verified_revision_in_sibling_front(self):
+        front = self.root / "front"
+        front.mkdir()
+        first = self.build()
+        second = self.build()
+        with self.assertRaises(ValueError):
+            package.stage(self.story, front, first["manifestSha256"])
+        staged = package.stage(self.story, front, second["manifestSha256"])
+        design = front / staged["designPath"]
+        self.assertFalse((design / "revisions/0001").exists())
+        self.assertEqual(package.check(design.parent), second)
+        source = package.read_json(design / "manifest.json")["frames"][0]["source"]
+        (design / source["path"]).write_text('{"changed":true}', encoding="utf-8")
+        with self.assertRaises(ValueError):
+            package.stage(self.story, front, second["manifestSha256"])
+
     def test_revisions_keep_original(self):
         self.build()
         previous = (self.story / "design/revisions/0001/manifest.json").read_bytes()
@@ -91,7 +129,10 @@ class DesignPackage(unittest.TestCase):
         self.assertIn("skill design-analyst", (forge / "profiles/ui.profile").read_text(encoding="utf-8"))
         self.assertIn("exclude-skill design-analyst", (forge / "profiles/back.profile").read_text(encoding="utf-8"))
         self.assertNotIn("skill design-analyst", (forge / "profiles/graph.profile").read_text(encoding="utf-8"))
-        self.assertFalse((forge / "forge-ui/commands/forge-analysis.md").exists())
+        command = (forge / "forge-ui/commands/forge-analysis.md").read_text(encoding="utf-8")
+        self.assertIn("{{args}}", command)
+        self.assertIn("`design-analyst`", command)
+        self.assertIn("Остановись", command)
 
 
 if __name__ == "__main__":

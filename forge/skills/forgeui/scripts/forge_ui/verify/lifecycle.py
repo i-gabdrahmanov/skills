@@ -8,9 +8,9 @@
   regressed   id встречался раньше, пропал в предыдущей итерации (был исправлен) и вернулся;
   fixed       id был в предыдущей, а в текущей нет — не дефект, а запись в `fixed[]`.
 
-declaredNoise: каждый `noise: true` любой прошлой итерации и каждый `false_positive` из файла решений человека (`decisions.apply` ставит
-`noise` на дефект до жизненного цикла) помечаются в текущем compare — остаются в дефектах, не блокируют, уходят из `counts.blocking` и из
-знаменателя fidelity.
+declaredNoise: исторические объявления шума наследуются только для ID без решений ревью.
+false_positive вычисляется заново по текущим решениям (decisions.apply), поэтому после снятия
+он не наследуется из artifacts прошлой итерации. Активный шум исключается из counts.blocking и fidelity.
 """
 from __future__ import annotations
 
@@ -46,8 +46,9 @@ def load_history(verify_dir: Path, current: str) -> List[Dict[str, Any]]:
 
 
 def declared_noise(history: List[Dict[str, Any]]) -> Set[str]:
-    """id, помеченные `noise: true` в любой прошлой итерации."""
-    return {x["id"] for it in history for x in it["defects"] if x.get("noise") is True}
+    """Исторический шум без решений ревью. Флаги ревью вычисляются по текущему файлу решений."""
+    reviewed = {x["id"] for it in history for x in it["defects"] if x.get("decision")}
+    return {x["id"] for it in history for x in it["defects"] if x.get("noise") is True} - reviewed
 
 
 def apply(defects: List[Dict[str, Any]], history: List[Dict[str, Any]], noise: Set[str]) -> Dict[str, Any]:

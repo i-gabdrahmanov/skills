@@ -230,6 +230,8 @@ def build_report(design: Any, impl: Any, plan: Any, tolerances: Optional[Dict[st
     defects.sort(key=lambda x: (SEVERITY_RANK.get(x["severity"], 1), LC_ORDER.get(x["layer"], 9), x.get("design") or "", x["id"]))
     emitted = defects if gate_ok else []
     dres = DEC.apply(emitted, decisions) if decisions else {"unknown": [], "reopened": [], "declined": [], "noise": [], "fix": []}
+    if decisions:
+        noise = set() if decisions.get("reviewed") else noise - set(decisions.get("decisions", {}))
     life = LC.apply(emitted, history, noise)
     page_v: Optional[Dict[str, Any]] = None
     if page is not None:

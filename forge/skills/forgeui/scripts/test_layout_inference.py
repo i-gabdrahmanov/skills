@@ -964,6 +964,18 @@ class Wiring(unittest.TestCase):
         path = self.root / out["canonical"]
         return out, path.read_bytes(), json.loads(path.read_text(encoding="utf-8"))
 
+    def test_source_nodes_match_normalized_layout_and_child_box(self):
+        self.pull(dsl(n("r", name="Screen", w=240, h=140, kids=[
+            n(str(i), "RECTANGLE", w=200, h=20, left=20, top=20 + 40 * i) for i in range(3)])))
+        for mode in ("on", "off"):
+            self.config("layout:\n  infer: " + mode + "\n")
+            nodes = C.index_nodes(self.normalize()[2]["root"])
+            result = T.call("forge_ui_source_nodes", self.root, {"track": "STOR-100", "nodeIds": ["r", "0"]})
+            self.assertEqual(result["found"]["r"]["effective"].get("layout"), nodes["r"].get("layout"))
+            self.assertEqual(result["found"]["0"]["effective"].get("box"), nodes["0"].get("box"))
+            if mode == "on":
+                self.assertEqual(nodes["r"]["layout"]["gap"], 20)
+
     def test_modal_is_byte_identical_with_the_inference_on_and_off(self):
         self.pull()
         out_on, on, env_on = self.normalize()                            # по умолчанию layout.infer — on

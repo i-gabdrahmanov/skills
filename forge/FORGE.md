@@ -190,6 +190,7 @@ resolve_phases; копий кортежей `fix-*`/`tech-*` по коду не�
 | `pii-boundary.py` | PreToolUse | блок записи PII/секретов вне scope (мок-данные макета в `mocks.ts` модуля — только дословно из канона трека) |
 | `grounding-evidence.py` | PreToolUse (read) | evidence `kind:"grounding"` при чтении excerpt |
 | `prompt-guard.py` | UserPromptSubmit + PostToolUse | детект prompt-injection → additionalContext |
+| `forge-ui-attempt-log.py` | PostToolUse | локальная диагностика неудачных вызовов инструментов в установленном forge-ui |
 | `file-journal.py` | PostToolUse | журнал изменённых файлов активной фичи |
 | `state-recorder.py` | SubagentStop | авто-запись шага по `step_id` |
 | `context-injector.py` | SubagentStart | инъекция grounding-excerpt/conventions |

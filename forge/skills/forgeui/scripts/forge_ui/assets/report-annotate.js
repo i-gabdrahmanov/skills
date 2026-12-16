@@ -6,29 +6,73 @@ function $(id){return document.getElementById(id)}
 function el(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
 function who(){return $('reviewer').value.trim()}
 function stamp(o){var w=who();if(w)o.reviewer=w;o.decidedAt=new Date().toISOString();return o}
+function exportEntries(kind,local){
+  var shared=D.trackEntries[kind],inherited=D.inherited[kind];
+  // Keep a default unscoped only when it still wins on every frame.
+  function globalEntry(id){return local[id]&&local[id].frame==null&&inherited[id].length===D.frameCount-1}
+  var entries=Object.values(local).map(function(e){
+    return e.frame!=null||globalEntry(e.id)?e:Object.assign({},e,{frame:D.frame})
+  }).concat(D.foreign[kind]);
+  Object.keys(shared).forEach(function(id){
+    if(globalEntry(id))return;
+    inherited[id].forEach(function(frame){
+      entries.push(Object.assign({},shared[id],{frame:frame}))
+    })
+  });
+  return entries}
 function exportObj(){
-  var ds=Object.keys(dec).map(function(k){return dec[k]}).concat(D.foreign.decisions);
-  var ms=Object.keys(marks).map(function(k){return marks[k]}).concat(D.foreign.marks);
-  return {schema:1,decisions:ds,marks:ms}}
+  var ds=exportEntries('decisions',dec),ms=exportEntries('marks',marks);
+  var revisions=Object.assign({},D.reviewRevisions||{});revisions[D.frame]=D.reviewRevision||1;
+  var reviewed=(D.reviewedFrames||[]).filter(function(f){return f!==D.frame}).concat([D.frame]);
+  return {schema:1,decisions:ds,marks:ms,reviewedFrames:reviewed,reviewRevisions:revisions}}
 window.__forge_uiExport=exportObj;
 function refresh(){var o=exportObj();$('export-json').value=JSON.stringify(o,null,2)+'\n';
   $('export-count').textContent='решений: '+Object.keys(dec).length+' · меток: '+Object.keys(marks).length}
+function syncDecision(card){
+  var id=card.dataset.id,d=dec[id],summary=card.querySelector('.decision-note');
+  if(!d&&!summary)return; // Keep noise from the comparison itself.
+  var tag=card.querySelector('.decision-tag'),reopened=D.reopened.includes(id);
+  if(tag)tag.remove();
+  if(!d){summary.remove();return}
+  var label=d.verdict==='false_positive'?'шум':d.verdict==='skip'?'отклонён человеком':'';
+  if(label&&!reopened)(card.querySelector('.head')||card).appendChild(el('span','tag decision-tag',label));
+  if(!summary){summary=el('div','note decision-note');card.insertBefore(summary,card.querySelector('.decide'))}
+  summary.textContent='решение человека: '+d.verdict+(d.reviewer?' ('+d.reviewer+')':'')+(d.note?': '+d.note:'')+
+    (reopened?' — переоткрыт: значения уехали из-под решения':'')}
 function sync(card){var id=card.dataset.id,d=dec[id];
+  syncDecision(card);
   card.querySelectorAll('[data-verdict]').forEach(function(b){b.classList.toggle('on',!!d&&d.verdict===b.dataset.verdict)});
-  card.querySelector('.dnote').value=d&&d.note?d.note:''}
-function decide(card,verdict){var id=card.dataset.id,note=card.querySelector('.dnote').value.trim(),o={id:id,verdict:verdict,frame:D.frame,snapshot:D.snapshots[id]||{rows:[]}};
-  if(note)o.note=note;dec[id]=stamp(o);sync(card);refresh()}
+  card.querySelector('.dnote').value=d?(d.note||''):((D.noteDrafts||{})[id]||'')}
+function decide(card,verdict){
+  if(card.classList.contains('removed'))return;
+  var id=card.dataset.id;
+  if(D.noteDrafts)delete D.noteDrafts[id];
+  D.reopened=D.reopened.filter(function(key){return key!==id});
+  if(verdict){
+    var note=card.querySelector('.dnote').value.trim(),o={id:id,verdict:verdict,frame:D.frame,snapshot:D.snapshots[id]||{rows:[]}};
+    if(note)o.note=note;dec[id]=stamp(o)
+  }else delete dec[id];
+  sync(card);refresh()}
 document.querySelectorAll('.defect').forEach(function(card){
   var box=el('div','decide');
   [['fix','чинить'],['skip','пропустить'],['false_positive','ложное срабатывание']].forEach(function(v){
     var b=el('button','vb',v[1]);b.type='button';b.dataset.verdict=v[0];b.addEventListener('click',function(){decide(card,v[0])});box.appendChild(b)});
-  var n=el('input','dnote');n.type='text';n.placeholder='заметка';n.addEventListener('input',function(){var d=dec[card.dataset.id];if(d){if(n.value.trim())d.note=n.value.trim();else delete d.note;stamp(d);refresh()}});box.appendChild(n);
-  var r=el('button','vb','снять');r.type='button';r.addEventListener('click',function(){delete dec[card.dataset.id];sync(card);refresh()});box.appendChild(r);
+  var n=el('input','dnote');n.type='text';n.placeholder='заметка';n.addEventListener('input',function(){var d=dec[card.dataset.id];if(d){d.frame=D.frame;if(n.value.trim())d.note=n.value.trim();else delete d.note;stamp(d);syncDecision(card);refresh()}});box.appendChild(n);
+  var r=el('button','vb','снять');r.type='button';r.addEventListener('click',function(){decide(card,null)});box.appendChild(r);
   if(marks[card.dataset.id]){var x=el('button','vb','удалить метку');x.type='button';x.addEventListener('click',function(){removeMark(card.dataset.id,card)});box.appendChild(x)}
   card.appendChild(box);sync(card)});
 function removeMark(id,card){delete marks[id];delete dec[id];
-  document.querySelectorAll('[data-mid="'+id+'"],.pin[data-n="'+(card?card.dataset.n:'-')+'"]').forEach(function(e){e.hidden=true});
-  if(card){card.classList.add('removed');var t=card.querySelector('.removed-note');if(!t){t=el('div','note removed-note','метка будет удалена из файла при экспорте');card.appendChild(t)}sync(card)}refresh()}
+  if(D.noteDrafts)delete D.noteDrafts[id];
+  document.querySelectorAll('.pin').forEach(function(pin){
+    if(pin.dataset.mid===id||(card&&card.dataset.n&&pin.dataset.n===card.dataset.n))pin.remove()
+  });
+  if(card){
+    card.classList.add('removed');
+    card.querySelectorAll('.decide button,.decide input').forEach(function(control){control.disabled=true});
+    card.appendChild(el('div','note removed-note','метка будет удалена из файла при экспорте'));
+    sync(card)
+  }
+  refresh()}
 // ── «Пометить проблему»
 function pane(side){return document.querySelector('.shot[data-side="'+side+'"]')}
 function size(side){return D.images[side]}
@@ -54,7 +98,12 @@ $('mark-cancel').addEventListener('click',function(){clearDraft();status('')});
 $('mark-toggle').addEventListener('click',function(){mode=!mode;document.body.classList.toggle('marking',mode);this.classList.toggle('on',mode);
   status(mode?'Кликни по элементу на реализации (повторный клик по тому же месту — шаг наружу) или протяни рамку на любой картинке.':'')});
 function candidates(f){var s=size('impl'),px=f.x*s.w+D.clip[0],py=f.y*s.h+D.clip[1],out=[];
-  D.boxes.forEach(function(b,i){if(px>=b[1]&&px<=b[1]+b[3]&&py>=b[2]&&py<=b[2]+b[4])out.push({i:i,id:b[0],box:{x:b[1],y:b[2],w:b[3],h:b[4]},area:b[3]*b[4]})});
+  D.boxes.forEach(function(b,i){
+    var x=Math.max(0,D.clip[0],b[1]),y=Math.max(0,D.clip[1],b[2]);
+    var right=Math.min(D.clip[0]+s.w,b[1]+b[3]),bottom=Math.min(D.clip[1]+s.h,b[2]+b[4]);
+    if(right>x&&bottom>y&&px>=x&&px<=right&&py>=y&&py<=bottom)
+      out.push({i:i,id:b[0],box:{x:x,y:y,w:right-x,h:bottom-y},area:b[3]*b[4]})
+  });
   out.sort(function(a,b){return a.area-b.area||b.i-a.i});return out}
 function clickHit(side,f){
   if(side!=='impl'){status('На макете элементов для выбора нет: протяни рамку.');return}
@@ -85,6 +134,11 @@ function safeJSON(value){return JSON.stringify(value).replace(/</g,'\\u003c').re
 function savedHTML(){
   var copy=document.documentElement.cloneNode(true),data=JSON.parse(JSON.stringify(D));
   data.decisionsFile=dec;data.marksFile=marks;
+  data.noteDrafts=Object.create(null);
+  document.querySelectorAll('.defect:not(.removed) .dnote').forEach(function(input){
+    var id=input.closest('.defect').dataset.id;
+    if(!dec[id]&&input.value.trim())data.noteDrafts[id]=input.value
+  });
   copy.querySelector('#report-data').textContent=safeJSON(data);
   var state=copy.querySelector('#review-state');
   if(!state){state=document.createElement('script');state.type='application/json';state.id='review-state';copy.querySelector('body').appendChild(state)}
