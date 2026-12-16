@@ -240,12 +240,18 @@ def t_track_manifest(root: Path, args: Dict[str, Any]) -> Dict[str, Any]:
             if problems:
                 raise ToolError("; ".join(problems))
         raster_res = None
-        if raster is not None:
-            raster_res = TR.attach_raster(root, manifest, frame, _rel_inside(root, raster))
-            changed.append("raster")
         if writing:
-            TR.save(root, manifest)
-    except TR.TrackError as e:
+            with TR.FrameEdit(root, track) as edit:
+                if raster is not None:
+                    target = TR.get_frame(manifest, frame)
+                    had_box = "frameBox" in target
+                    raster_res = TR.attach_raster(root, manifest, frame, _rel_inside(root, raster), edit=edit,
+                                                  keep_frame_box="frameBox" in (changes or {}))
+                    changed.append("raster")
+                    if had_box and "frameBox" not in target:
+                        changed.append("frameBox")
+                TR.save(root, manifest)
+    except (TR.TrackError, OSError) as e:
         raise ToolError(str(e))
     out = {"exists": True, "created": created, "changed": changed, **_track_summary(root, manifest)}
     if raster is not None:
@@ -255,33 +261,57 @@ def t_track_manifest(root: Path, args: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+_PULL_FIELDS = {
+    "dslPath": {"type": "string", "description": "файл с DSL-экспортом кадра, путь внутри репо"},
+    "dslKind": {"type": "string", "enum": ["export", "slim"],
+                "description": "export для исходной выгрузки по новому пути, slim для копии сокращённого требования. "
+                               "По умолчанию исходник узнаётся по пути, копия slim по содержимому."},
+    "frameUrl": {"type": "string", "description": "ссылка на кадр в Pixso (https://…)"},
+    "frame": {"type": "string", "description": "имя кадра, в одиночном pull по умолчанию main"},
+    "rasterPath": {"type": "string", "description": "PNG/JPEG внутри проекта, без dslPath — докрепление к существующему кадру"},
+    "rasterSource": {"type": "string", "enum": ["manual"], "description": "отметка ручного экспорта вместе с rasterPath"},
+}
+_REVISION_SCHEMA = {"type": "object", "properties": _PULL_FIELDS,
+                    "required": ["frame", "dslPath", "frameUrl"], "additionalProperties": False}
+
+
+def _pull_raster(root: Path, args: Dict[str, Any]) -> Optional[Path]:
+    raster = args.get("rasterPath")
+    raster_path = None
+    if "rasterSource" in args and (raster is None or args["rasterSource"] != "manual"):
+        raise ToolError("rasterSource: поддерживается manual вместе с rasterPath")
+    if raster is not None:
+        from . import image as IMG
+        raster_path = _rel_inside(root, raster)
+        if not raster_path.is_file() or not IMG.sniff(raster_path):
+            raise ToolError("rasterPath: нужен существующий PNG/JPEG внутри проекта")
+    return raster_path
+
+
 def t_pixso_pull(root: Path, args: Dict[str, Any]) -> Dict[str, Any]:
     if "dslJson" in args:
         raise ToolError("dslJson не принимается: сырой экспорт (сотни КБ — МБ) не должен проходить через "
                         "контекст модели. Сохраните DSL кадра в файл внутри репо (Pixso MCP или экспорт "
                         "пользователя) и передайте dslPath")
-    raster = args.get("rasterPath")
-    if "rasterSource" in args and (raster is None or args["rasterSource"] != "manual"):
-        raise ToolError("rasterSource: поддерживается manual вместе с rasterPath")
-    if raster is not None:
-        from . import image as IMG
-        path = _rel_inside(root, raster)
-        if not path.is_file() or not IMG.sniff(path):
-            raise ToolError("rasterPath: нужен существующий PNG/JPEG внутри проекта")
+    try:
+        if "revisions" in args:
+            if set(args) != {"track", "revisions"} or len(args["revisions"]) < 2:
+                raise ToolError("передайте только track и revisions со списком из двух или более существующих кадров")
+            sources = []
+            for item in args["revisions"]:
+                _check_args(item, _REVISION_SCHEMA)
+                sources.append(PP.FrameInput(item["frame"], item["frameUrl"], _path_inside(root, item["dslPath"]),
+                                             _pull_raster(root, item), item.get("dslKind")))
+            return {"track": args["track"], "frames": PP.pull_frames(root, args["track"], sources)}
+        raster_path = _pull_raster(root, args)
         if "dslPath" not in args:
-            # Only attach to an existing frame: do not re-pull or replace requirements.
+            if raster_path is None or "dslKind" in args:
+                raise ToolError("нужен dslPath — путь к файлу с DSL-экспортом кадра (внутри репо)")
             out = t_track_manifest(root, {k: args[k] for k in ("track", "frame", "rasterPath") if k in args})
             out["mode"] = "raster-only"
             return out
-    if "dslPath" not in args:
-        raise ToolError("нужен dslPath — путь к файлу с DSL-экспортом кадра (внутри репо)")
-    try:
-        out = PP.pull(root, args["track"], _path_inside(root, args["dslPath"]), args.get("frameUrl"),
-                      args.get("frame"))
-        if raster is not None:
-            attached = t_track_manifest(root, {k: args[k] for k in ("track", "frame", "rasterPath") if k in args})
-            out["rasterAttached"] = attached["rasterAttached"]
-        return out
+        return PP.pull(root, args["track"], _path_inside(root, args["dslPath"]), args.get("frameUrl"),
+                       args.get("frame"), raster_path=raster_path, dsl_kind=args.get("dslKind"))
     except PP.PullError as e:
         raise ToolError(str(e))
 
@@ -364,8 +394,12 @@ def t_source_nodes(root: Path, args: Dict[str, Any]) -> Dict[str, Any]:
         manifest = TR.load(root, track)
         if manifest is None:
             raise ToolError(f"трека «{track}» нет")
-        raw = TR.frame_paths(root, manifest, args.get("frame"))["raw"]
-        return SN.probe(raw, args["nodeIds"])
+        from . import config as CFG
+        frame = args.get("frame")
+        paths = TR.frame_paths(root, manifest, frame)
+        requirement = paths["requirement"] if TR.requirement_status(root, manifest, frame) == "ok" else None
+        return SN.probe(paths["raw"], args["nodeIds"], requirement=requirement,
+                        infer_layout=bool(CFG.load(root)["config"]["layout"]["infer"]))
     except (TR.TrackError, SN.ProbeError) as e:
         raise ToolError(str(e))
 
@@ -761,7 +795,10 @@ TOOLS: Dict[str, Dict[str, Any]] = {
                         "предложи доработку или новый экран и ручной путь внутри src. С answers — пишет "
                         ".forge-ui/config.yaml (+ component-map.yaml, если его нет) по ОТВЕТАМ "
                         "ПОЛЬЗОВАТЕЛЯ; существующий конфиг не перезаписывает. Значения не угадывай: "
-                        "источник библиотеки, outputDir и buildCommand называет человек."),
+                        "источник библиотеки, outputDir и buildCommand называет человек. "
+                        "codeStyleAnalysis — обязательный анализ стиля агентом на этапе init: прочитай файлы, "
+                        "передай answers.codeStyle {rules: [правила], references: [изученные пути]}. "
+                        "Для существующего конфига answers только с codeStyle сохраняет профиль стиля без сброса конфига."),
         "schema": {"type": "object", "properties": {
             "context": {"type": "object", "description": "Контекст поиска размещения до выбора outputDir. "
                         "Повторяй без answers после чтения аналитики/задачи и поиска через MCP.",
@@ -773,7 +810,7 @@ TOOLS: Dict[str, Dict[str, Any]] = {
             "answers": {"type": "object", "description": (
                 "framework, language, styling, outputDir, buildCommand, librarySource, "
                 "storybookMcp | scanPaths, libraryImport, iconsImport, conventions[], colorsFile, "
-                "svgRender, vision (on|off)")}},
+                "svgRender, vision (on|off), codeStyle {rules: string[], references: string[]}")}},
             "additionalProperties": False},
     },
     "forge_ui_spec": {
@@ -799,7 +836,8 @@ TOOLS: Dict[str, Dict[str, Any]] = {
                         "sources; baselineSkip — причина одной строкой, если работающей страницы нет вовсе и базу не снять: "
                         "пропуск записан открыто) при указанном frame либо поля трека (implementation{url,devCommand} — целиком, "
                         "specs[]) без него; null снимает поле. rasterPath — прикрепить goal image кадра (PNG/JPEG, путь от корня "
-                        "репо). frame — СТРОКА имени, rasterPath — ОТДЕЛЬНЫЙ аргумент верхнего уровня: "
+                        "репо). Замена изображения сбрасывает прежнюю рамку. Новую можно передать в set.frameBox вместе с rasterPath. "
+                        "frame — СТРОКА имени, rasterPath — ОТДЕЛЬНЫЙ аргумент верхнего уровня: "
                         "{track: 'test-task', frame: 'kobot-modal', rasterPath: 'docs/feature-pipeline/test-task/Modal (1).png'}. "
                         "Не вкладывай rasterPath в frame; DSL повторно не нужен. "
                         "Кадры и требования заводит forge_ui_pixso_pull, не этот инструмент."),
@@ -818,19 +856,19 @@ TOOLS: Dict[str, Dict[str, Any]] = {
                         "и записать кадр в трек с хешем. Сырой DSL читать нельзя — только этот инструмент. "
                         "frameUrl обязателен (ссылка на кадр; не выдумывай — спроси). Заводит трек и кадр. "
                         "rasterPath без dslPath — только прикрепить PNG/JPEG к существующему кадру, без повторного DSL и frameUrl. "
-                        "С dslPath можно передать rasterPath вместе с экспортом; frameUrl тогда обязателен. "
+                        "С dslPath можно передать rasterPath вместе с экспортом, frameUrl тогда обязателен. "
+                        "При изменении требования или frameUrl прежний растр и frameBox отвязываются. "
                         "Повторный pull того же экспорта ничего не меняет. Поверх СОБРАННОГО кадра (все секции done) — ревизия: прежняя семья уходит в versions/<n>/ "
                         "целиком, ответ mode: revision + version + схожесть и число регионов, строка «REVISION — …» — перескажи человеку; план и подпись заново, "
                         "строится только изменённое. Недостроенный кадр перезаписывается (mode: overwrite). Второй кадр трека — тот же вызов с другим frame: "
                         "семья первого переезжает в frames/<имя>/, пути переписываются, в ответе layout («LAYOUT — …») — перескажи человеку; два кадра "
-                        "одного трека на одном frameUrl — ошибка именования (отказ)."),
+                        "одного трека на одном frameUrl — ошибка именования (отказ). Имена новых кадров должны различаться без учёта регистра. "
+                        "Для обмена ссылками передай только track и revisions со всеми затронутыми кадрами. Изменения сохраняются вместе."),
         "schema": {"type": "object", "properties": {
             "track": {"type": "string", "description": "ключ стори (имя трека), напр. STOR-100"},
-            "dslPath": {"type": "string", "description": "файл с DSL-экспортом кадра, путь внутри репо"},
-            "frameUrl": {"type": "string", "description": "ссылка на кадр в Pixso (https://…)"},
-            "frame": {"type": "string", "description": "имя кадра; по умолчанию main"},
-            "rasterPath": {"type": "string", "description": "PNG/JPEG внутри проекта; без dslPath — докрепление к существующему кадру"},
-            "rasterSource": {"type": "string", "enum": ["manual"], "description": "необязательная отметка ручного экспорта; только вместе с rasterPath"},
+            **_PULL_FIELDS,
+            "revisions": {"type": "array", "minItems": 2, "items": _REVISION_SCHEMA,
+                          "description": "Обновить несколько существующих кадров за один вызов. Результаты в frames в том же порядке."},
             "dslJson": {"type": "string", "description": "НЕ ИСПОЛЬЗОВАТЬ: сырой DSL через контекст запрещён, нужен dslPath"}},
             "required": ["track"], "additionalProperties": False},
     },

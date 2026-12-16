@@ -74,7 +74,8 @@ def put(root: Path, rel: str, text: str) -> None:
 
 
 def snapshot(root: Path) -> Dict[str, Any]:
-    return {p.relative_to(root).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns) for p in sorted(root.rglob("*")) if p.is_file()}
+    return {p.relative_to(root).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns) for p in sorted(root.rglob("*"))
+            if p.is_file() and p.relative_to(root).parts[:2] != (".forge-ui", "logs")}
 
 
 def pull_modal(root: Path) -> None:
@@ -416,7 +417,7 @@ class ModalSample(Repo):
         self.assertIn("frame называется вместе с track", self.refusal(frame="main"))
         self.assertIn("nope", self.refusal(track=TRACK, frame="nope"))
         shutil.rmtree(str(self.root / ".forge-ui" / "tracks"))
-        self.assertIn("сначала forge_ui_pixso_pull", self.refusal(track=TRACK))
+        self.assertIn("restoreBackup: true", self.refusal(track=TRACK))
 
 
 # ── реестр, схема, гигиена ───────────────────────────────────────────────────

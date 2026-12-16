@@ -52,6 +52,7 @@
 | state-write-guard | @team | 2026-12 | единственный легальный писатель control-plane: блок прямой записи И удаления (`rm`/`mv`/`touch`) манифеста, approvals, evals, inventory, task-plan, а во фронт-репо — состояния движка `.forge-ui/` (конфиг, карта, трек, канон, план, прогресс сборки) | run-evals.py, test_state-write-guard.py |
 | fork-syntax-guard | @team | 2026-12 | читаемый отказ вместо молчаливого deny нативного сейфти форка (`$(...)`, backticks, `find -exec`) | run-evals.py |
 | grounding-evidence | @team | 2026-12 | пишет evidence чтения grounding-excerpt — по нему gate-guard снимает блок фазы `01-grounding` | test_grounding-evidence.py |
+| forge-ui-attempt-log | @team | 2026-12 | локальная диагностика неудачных вызовов инструментов в установленном forge-ui | test_forge_ui_log.py |
 | file-journal | @team | 2026-12 | журнал изменённых файлов фичи — скоуп восстановления кода для `rollback.py` | test_file-journal.py |
 | state-recorder / context-injector / phase-gate | @team | 2026-12 | state/context/stop | run-evals.py |
 | context_metrics | @team | 2026-12 | Stop/SubagentStop, метрики контекста и локальный отчёт | test_context_metrics.py |

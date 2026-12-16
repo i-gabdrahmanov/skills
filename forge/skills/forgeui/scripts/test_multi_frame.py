@@ -43,7 +43,8 @@ class Layout(World):
         return T.call("forge_ui_pixso_pull", self.root, {"track": self.TB.TRACK, "dslPath": f"{frame}.dsl.json", "frameUrl": url, "frame": frame})
 
     def tree(self):
-        return {p.relative_to(self.root).as_posix(): p.read_bytes() for p in sorted(self.root.rglob("*")) if p.is_file() and "dsl.json" not in p.name}
+        return {p.relative_to(self.root).as_posix(): p.read_bytes() for p in sorted(self.root.rglob("*"))
+                if p.is_file() and "dsl.json" not in p.name and p.relative_to(self.root).parts[:2] != (".forge-ui", "logs")}
 
     def own_files(self):
         t = self.tdir

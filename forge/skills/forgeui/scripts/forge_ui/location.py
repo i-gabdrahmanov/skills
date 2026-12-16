@@ -84,4 +84,10 @@ def output_problem(root: Path, value) -> str | None:
             or not (root / path).resolve().is_relative_to(root.resolve())
             or not (root / path).resolve().is_relative_to((root / "src").resolve())):
         return "outputDir: нужен относительный путь src или src/... внутри корневого src проекта"
+    target = root / path
+    for ancestor in (target, *target.parents):
+        if ancestor.exists() and not ancestor.is_dir():
+            return "outputDir: выбранный путь или его родитель является файлом, нужен каталог"
+        if ancestor == root:
+            break
     return None

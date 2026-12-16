@@ -411,11 +411,13 @@ def read_canonical(path: Path) -> dict:
 
 # ── навигация ────────────────────────────────────────────────────────────────
 
-def iter_nodes(node: dict) -> Iterator[dict]:
+def iter_nodes(node: dict, *, visible_only: bool = False) -> Iterator[dict]:
     """Узел и все потомки в порядке документа."""
     stack = [node]
     while stack:
         n = stack.pop()
+        if visible_only and n.get("occluded"):
+            continue
         yield n
         kids = n.get("children")
         if isinstance(kids, list):

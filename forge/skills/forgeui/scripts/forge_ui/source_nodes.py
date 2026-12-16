@@ -41,7 +41,7 @@ def _declared(node: dict) -> dict:
     return out
 
 
-def probe(raw_path: Path, node_ids: List[str]) -> dict:
+def probe(raw_path: Path, node_ids: List[str], *, requirement: Path | None = None, infer_layout: bool = True) -> dict:
     """{found: {id: декларации}, missing: [id], skipped: {id: причина}}."""
     if not isinstance(node_ids, list) or not node_ids or not all(isinstance(i, str) and i for i in node_ids):
         raise ProbeError("nodeIds: непустой список id узлов (строки)")
@@ -60,7 +60,11 @@ def probe(raw_path: Path, node_ids: List[str]) -> dict:
     # while the rendered override is different (368). Never invent a second materializer.
     from .ingest import pixso as PX
     from . import canon as C
-    canonical = C.index_nodes(PX.normalize_doc(doc)["root"])
+    try:
+        source = D.load(requirement) if requirement is not None else doc
+        canonical = C.index_nodes(PX.normalize_doc(source, infer_layout=infer_layout)["root"])
+    except (D.DslError, ValueError) as e:
+        raise ProbeError(str(e)) from e
     source_visibility = {}
     stack = [(node, [], None) for node in reversed(body[D.SCREEN_KEY])]
     while stack:

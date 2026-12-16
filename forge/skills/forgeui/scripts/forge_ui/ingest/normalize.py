@@ -39,7 +39,8 @@ def normalize_frame(root: Path, track: str, frame: Optional[str] = None) -> Dict
         raise NormalizeError(f"трека «{track}» нет — сначала forge_ui_pixso_pull")
     try:
         f = TR.get_frame(manifest, frame)
-    except TR.TrackError as e:
+        TR.check_frame_storage(root, manifest, f["name"])
+    except (TR.TrackError, OSError) as e:
         raise NormalizeError(str(e))
     if not f.get("requirement"):
         raise NormalizeError(f"у кадра «{f['name']}» нет требования — сначала forge_ui_pixso_pull")

@@ -211,7 +211,8 @@ class Flow(World):
         return T.call("forge_ui_visual_review", self.root, dict({"track": self.TB.TRACK, "iterationDir": f".forge-ui/tracks/{self.TB.TRACK}/verify/{name}"}, **kw))
 
     def listing(self):
-        return sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if p.is_file())
+        return sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")
+                      if p.is_file() and p.relative_to(self.root).parts[:2] != (".forge-ui", "logs"))
 
     def images(self, r):
         return [i["path"] for i in r["images"]]

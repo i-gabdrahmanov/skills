@@ -142,14 +142,15 @@ def build(story_dir, descriptor):
 
 def check(story_dir):
     design = Path(story_dir).resolve() / "design"
-    manifest = read_json(design / "manifest.json")
+    active = inside(design, "manifest.json").read_bytes()
+    manifest = json.loads(active)
     if manifest.get("schemaVersion") != 1:
         raise ValueError("Неподдерживаемая версия пакета")
     revision = manifest.get("revision")
     if not isinstance(revision, int) or revision < 1:
         raise ValueError("Неверная ревизия")
     validate_frames(manifest.get("frames"))
-    archived = read_json(design / "revisions" / str(revision).zfill(4) / "manifest.json")
+    archived = read_json(inside(design, f"revisions/{revision:04d}/manifest.json"))
     if archived != manifest:
         raise ValueError("Текущий manifest не совпадает с сохранённой ревизией")
     problems = []
@@ -170,21 +171,62 @@ def check(story_dir):
             problems.append(frame["id"] + ": только изображение, точный импорт не подтверждён")
     return {"task": manifest["task"], "revision": revision, "frames": len(manifest["frames"]),
             "filesComplete": not problems, "problems": problems,
-            "manifestSha256": hashlib.sha256((design / "manifest.json").read_bytes()).hexdigest()}
+            "manifestSha256": hashlib.sha256(active).hexdigest()}
+
+
+def stage(story_dir, project, expected_sha):
+    """Copy only the verified active revision into a content-addressed inbox."""
+    project = Path(project).resolve(strict=True)
+    design = Path(story_dir).resolve() / "design"
+    verified = check(story_dir)
+    if not verified["filesComplete"] or verified["manifestSha256"] != expected_sha:
+        raise ValueError("Неполный пакет или изменился SHA-256 проверенного manifest")
+    inbox = inside(project, ".forge-ui/inbox")
+    inbox.mkdir(parents=True, exist_ok=True)
+    target = inbox / expected_sha
+    if target.is_symlink() or (target / "design").is_symlink():
+        raise ValueError("Недопустимая ссылка в inbox")
+    if not target.exists():
+        with tempfile.TemporaryDirectory(dir=inbox) as tmp:
+            staged = Path(tmp) / "package"
+            manifest = read_json(inside(design, "manifest.json"))
+            revision = Path("revisions") / f"{verified['revision']:04d}"
+            files = {Path("manifest.json"), revision / "manifest.json"}
+            for frame in manifest["frames"]:
+                for record in [frame["source"], frame["image"], *frame["assets"]]:
+                    relative = Path(record["path"])
+                    if ".." in relative.parts or revision not in relative.parents:
+                        raise ValueError("Файл вне проверенной ревизии")
+                    files.add(relative)
+            for relative in files:
+                destination = staged / "design" / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(inside(design, str(relative)), destination)
+            if check(staged) != verified:
+                raise ValueError("Пакет изменился при переносе")
+            staged.rename(target)
+    if check(target) != verified:
+        raise ValueError("Копия пакета в inbox не совпадает с проверенной ревизией")
+    return dict(verified, designPath=(target / "design").relative_to(project).as_posix())
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("build", "check"))
+    parser.add_argument("command", choices=("build", "check", "stage"))
+    parser.add_argument("--manifest-sha256")
     parser.add_argument("--story-dir", required=True, type=Path)
     parser.add_argument("--input", type=Path)
     parser.add_argument("--project", type=Path, help="корень фронт-проекта для диагностических логов")
     args = parser.parse_args(argv)
     if args.command == "build" and args.input is None:
         parser.error("build требует --input")
+    if args.command == "stage" and not (args.project and args.manifest_sha256):
+        parser.error("stage требует --project и --manifest-sha256 из check")
     try:
         log_root = args.project.resolve() if args.project else LOG.project_for(args.story_dir)
         def operation():
+            if args.command == "stage":
+                return stage(args.story_dir, args.project, args.manifest_sha256)
             return build(args.story_dir, args.input) if args.command == "build" else check(args.story_dir)
         result = LOG.invoke(log_root, "analysis", "design_package." + args.command,
                             {"task": args.story_dir.name}, operation)

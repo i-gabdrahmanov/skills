@@ -203,6 +203,18 @@ class Cases(World):
         self.assertIn("решение человека: false_positive: сглаживание", text)
         self.assertIn("шум", text)
 
+    def test_clearing_false_positive_invalidates_clean_summary(self):
+        item = defect("a", "critical", noise=True, decision={"verdict": "false_positive"})
+        self.put_defects([item])
+        (self.it / "compare-summary.json").write_text(json.dumps({
+            "status": "clean", "fidelity": 1.0, "nextStep": "obsolete recommendation"}), encoding="utf-8")
+        (self.track_dir / DEC.FILE).write_text(json.dumps({
+            "schema": 1, "decisions": [], "reviewedFrames": ["main"]}), encoding="utf-8")
+        _, text = self.report()
+        self.assertIn("есть дефекты", text)
+        self.assertNotIn("fidelity 1.0", text)
+        self.assertNotIn("obsolete recommendation", text)
+
     def test_frames_bar_names_unchecked_frames(self):
         m = TR.load(self.root, self.TB.TRACK)
         TR.upsert_frame(m, "second", frameUrl="https://pixso.example/b?item-id=1:1")
@@ -263,6 +275,20 @@ class Cases(World):
         self.assertEqual(text.count('class="zone"'), 1)
         self.assertIn("дифф 3.18%", text)
         self.assertIn("сигнал, не вердикт", text)
+
+    def test_new_design_does_not_render_the_old_goal(self):
+        from test_pixso_pull import synth
+        self.put_defects([defect("a")])
+        self.assertEqual(self.report()[0]["ground"], "goal")
+        doc = synth(1)
+        doc["dsl"]["pixTreeDslNodes"][0]["width"] = 500
+        (self.root / "wide.json").write_text(json.dumps(doc), encoding="utf-8")
+        T.call("forge_ui_pixso_pull", self.root, {"track": self.TB.TRACK, "dslPath": "wide.json",
+                                                "frameUrl": "https://pixso.example/wide"})
+        T.call("forge_ui_normalize", self.root, {"track": self.TB.TRACK})
+        report, html = self.report()
+        self.assertIsNone(report["ground"])
+        self.assertIn("картинки дизайна у кадра нет", html)
 
     def test_without_a_design_image_the_pane_says_so(self):
         m = TR.load(self.root, self.TB.TRACK)

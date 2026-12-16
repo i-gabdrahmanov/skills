@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -578,8 +579,10 @@ def main() -> int:
                 check("N7: после всех обходных попыток component-map.yaml не изменён", sha(cmap) == h0)
 
                 record = HOOKS.parent / "skills" / "pipeline-state" / "scripts" / "record_approval.py"
-                approve = (f"python3 {record} --project {ur} --key ui-map-STOR-100 --approved-by user --reason 'правило карты: Modal Header' "
-                           f"--evidence 'да, добавить правило карты'")
+                approve_args = [record.as_posix(), "--project", ur.as_posix(), "--key", "ui-map-STOR-100",
+                                "--approved-by", "user", "--reason", "правило карты: Modal Header",
+                                "--evidence", "да, добавить правило карты"]
+                approve = shlex.join(["python3", *approve_args])
                 transcript = ur / "transcript.jsonl"
                 transcript.write_text(json.dumps({"type": "user", "message": {"parts": [{"text": "покажи, что за правило"}]}}) + "\n",
                                       encoding="utf-8")
@@ -599,7 +602,7 @@ def main() -> int:
                                       encoding="utf-8")
                 rc, who, out = run_chain("run_shell_command", {"command": approve}, ur, transcript_path=str(transcript))
                 check("N7: двойник — согласие по настоящей последней реплике пользователя проходит цепочку", rc == 0, f"{who}: {out[:120]}")
-                done = subprocess.run(["sh", "-c", approve], capture_output=True, text=True, timeout=60)
+                done = subprocess.run([sys.executable, *approve_args], capture_output=True, text=True, timeout=60)
                 check("N7: двойник — record_approval записал согласие", done.returncode == 0, done.stderr[-200:])
                 rc, who, out = run_chain("mcp__forge-ui__forge_ui_map_append", {"track": "STOR-100", "rule": rule}, ur)
                 check("N7: двойник — forge_ui_map_append по MCP (оркестратор, не phase_tools) проходит цепочку", rc == 0, f"{who}: {out[:120]}")

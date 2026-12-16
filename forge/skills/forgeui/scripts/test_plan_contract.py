@@ -1787,7 +1787,7 @@ GOLDEN_MODAL_PLAN_MD = """# План кадра «main» — STOR-100
 Файл строит движок (`forge_ui_plan_write`), руками не правится. Подписывается не он, а lock всего трека (`plan.lock.json`, согласие `ui-plan-STOR-100`).
 
 Роль: screen · макет: https://pixso.example/a?item-id=2:153702 · бюджет секции (weightBudget): 24000 Б
-Требование: sha256 `167e6205ea75` · канон: rootHash `0ccf768ee9d7`
+Требование: sha256 `a39e2ed33dc1` · канон: rootHash `0ccf768ee9d7`
 Кандидатов: 4 — component 3, local 1, ignore 0 · секций: 1 (строится 1) · общих local-компонентов: 0 · неуверенных узлов: 0
 
 ## Порядок сборки

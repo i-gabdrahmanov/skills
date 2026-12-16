@@ -12,7 +12,7 @@ QG U13).
   • `forge_ui_build_state_set`: нельзя перескочить (done только из in_progress, in_progress только для next, done не воскресает);
     статус вне {in_progress, done} — отказ схемы; неизвестный id — ошибка с перечнем настоящих; done требует outputs и hash, чужой hash —
     отказ, и настоящий hash в отказе не называется; все нарушения одним сообщением;
-  • outputs: пути ОТ КОРНЯ ПРОЕКТА (абсолютный внутри репо приводится к такому), голое имя файла, `..`, `~`, обратные слэши, каталог,
+  • outputs: пути ОТ КОРНЯ ПРОЕКТА (абсолютный внутри репо приводится к такому), голое имя файла, `..`, `~`, относительные пути с обратными слэшами, каталог,
     путь вне репо — отказ; несуществующий путь — предупреждение, которое повторяется, пока файла нет; отсортированы, без повторов;
   • запись: атомарная (tmp + replace, сбой не оставляет мусора и не портит файл), под замком со свежим чтением внутри него, без
     времени и случайности — побайтно один файл на один вход; повреждённый файл — отказ с причиной, а не молчаливый сброс;
@@ -179,7 +179,8 @@ def write_ds(root: Path, names: List[str]) -> None:
 
 
 def snapshot(root: Path) -> Dict[str, Any]:
-    return {p.relative_to(root).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns) for p in sorted(root.rglob("*")) if p.is_file()}
+    return {p.relative_to(root).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns) for p in sorted(root.rglob("*"))
+            if p.is_file() and p.relative_to(root).parts[:2] != (".forge-ui", "logs")}
 
 
 def walk(root: Path) -> bytes:

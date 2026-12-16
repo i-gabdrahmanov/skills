@@ -998,7 +998,55 @@ class PureFunctions(unittest.TestCase):
 
 
 class DslScriptPolicy(UiWorld):
-    PROBE = "const fs=require('fs'); const d=JSON.parse(fs.readFileSync('hidden.json','utf8')).dsl; console.log(d.pixTreeDslNodes);"
+    PROBE = "const fs=require('fs'); const d=JSON.parse(fs.readFileSync('.forge-ui/inbox/main.dsl.json','utf8')).dsl; console.log(d.pixTreeDslNodes);"
+
+    def test_consent_only_covers_the_bound_input(self):
+        other = ".forge-ui/inbox/other.dsl.json"
+        self.put(other, (self.root / DSL).read_text(encoding="utf-8"))
+        self.put("tools/probe.cjs", self.PROBE)
+        self.grant()
+        self.denied(self.sh("node tools/probe.cjs --file=" + other), "обход")
+        self.denied(self.sh("node tools/probe.cjs --file=$INPUT"), "обход")
+        self.denied(self.write("tools/new.cjs", self.PROBE.replace(DSL, other)), "обход")
+        self.put("tools/probe.cjs", self.PROBE.replace(DSL, "hidden.json"))
+        self.denied(self.sh("node tools/probe.cjs"), "обход")
+
+    def test_inbox_creation_is_not_a_read(self):
+        self.assertEqual(self.sh("mkdir -p .forge-ui/inbox").returncode, 0)
+        self.denied(self.sh("mkdir -p .forge-ui/inbox && cat " + DSL), "обход")
+
+    def test_stock_package_staging_does_not_grant_access_to_a_custom_script(self):
+        script = Path(__file__).resolve().parents[1] / "skills/design-analyst/scripts/design_package.py"
+        args = " stage --project . --story-dir ../docs/STOR-1 --manifest-sha256 " + "a" * 64
+        command = f'python3 "{script.as_posix()}"' + args
+        self.assertEqual(self.sh(command).returncode, 0)
+        self.denied(self.sh(command + " && cat " + DSL), "обход")
+        self.put("tools/design_package.py", self.PROBE)
+        self.denied(self.sh("python3 tools/design_package.py" + args), "обход")
+
+    def test_input_cannot_be_borrowed_from_another_command(self):
+        self.put("tools/probe.cjs", "console.log(d.pixTreeDslNodes)")
+        self.grant()
+        self.denied(self.sh("stat " + DSL + " && node tools/probe.cjs"), "обход")
+        self.assertEqual(self.sh("node tools/probe.cjs " + DSL).returncode, 0)
+        self.assertEqual(self.sh("node -e \"read('" + DSL + "').pixTreeDslNodes\"").returncode, 0)
+
+    def test_package_approval_is_bound_to_verified_sources_of_one_revision(self):
+        import forge_events as FE
+        source = "revisions/0002/frames/UI-01/source-0.json"
+        path = "design/" + source
+        self.put(path, (self.root / DSL).read_text(encoding="utf-8"))
+        self.put("design/manifest.json", json.dumps({
+            "task": KEY, "schemaVersion": 1, "revision": 2,
+            "frames": [{"source": {"path": source, "sha256": FE.file_sha256(self.root / path)}}]}))
+        FE.append_approval(self.root, "ui-dsl-scripts-" + KEY, approved_by="user",
+                           evidence="Да, разрешаю обходной путь скриптами для этой задачи",
+                           bound_file="design/manifest.json", bound_sha256=FE.file_sha256(self.root / "design/manifest.json"))
+        self.put("tools/probe.cjs", "console.log(d.pixTreeDslNodes)")
+        self.assertEqual(self.sh("node tools/probe.cjs " + path).returncode, 0)
+        self.denied(self.sh("node tools/probe.cjs " + path.replace("0002", "0001")), "обход")
+        self.put(path, "{}")
+        self.denied(self.sh("node tools/probe.cjs " + path), "обход")
 
     def grant(self, feature=KEY, evidence="Да, разрешаю обходной путь скриптами для этой задачи"):
         import forge_events as FE

@@ -18,6 +18,8 @@ description: >
 согласуется с пользователем; работа внутри неё/дочерних, вынос общей компоненты — отдельное согласие.
 Перед ui-design/ui-build прочитай `references/visual-assembly-contract.md`: видимые слоты,
 effective size/layout, скрытые блоки, обязательная проверка проектной таблицы через plan.projectReuse.
+На этапе init выполни `references/project-code-style.md`: проанализируй стиль кода,
+сохрани профиль через forge_ui_init; при разработке соблюдай его и локальные конвенции.
 Соблюдай `references/dsl-access.md`: только штатные инструменты; скрипты — после явного
 разрешения ui-dsl-scripts-<KEY> с цитатой и привязкой. Недостаток данных сообщай пользователю.
 
@@ -93,6 +95,7 @@ effective size/layout, скрытые блоки, обязательная пр�
 > визуальный обзор и e2e в движке пока нет (в записи итерации они `skipped` с причиной). Код вручную «вместо движка» не пиши.
 
 ### 1.1. Инициализация прогона
+Если есть `.daiver`, сначала пройди раздел «Переход с .daiver» в `references/run-initialization.md`.
 Выполни `references/run-initialization.md`: preflight → init namespace forgeui → решения →
 резолвер feature-docs. `<storydir>` — ровно его вывод, спека строго `<storydir>/ui-spec.md`.
 Статусы шагов закрываются только после гейта через record_gate; файлы стейта вручную не меняй.
@@ -164,14 +167,13 @@ prompt:
   `yaml` (его даёт `forge_ui_map_append` с `dryRun: true`). Прочие ответы (путь к выгрузке, ссылка на макет) — исходные данные шага.
 1. `forge_ui_status`: `warnings` перескажи в ответе; `initialized: false` — СТОП, `needs_input` (настройки проекта задаёт оркестратор).
    Кадры — из таблицы «Кадры» (read_file `<storydir>/ui-spec.md`); работай по ним по очереди.
-2. Кадра нет в треке или его stage `empty`. Если у задачи есть проверенный пакет `design/`, возьми сохранённые
-   DSL и изображение из его manifest по `design-analyst/references/design-package.md` и передай в pull ниже.
-   Не скачивай кадр повторно; неподдерживаемый формат или недостающие данные явно назови.
-   Если пакета нет, попроси Pixso MCP пользователя сохранить DSL кадра В ФАЙЛ внутри репо (например
-   `.forge-ui/inbox/<кадр>.dsl.json`). DSL в контекст не читай и не вставляй (сотни КБ): MCP отдаёт его только ответом или Pixso MCP нет —
-   не вызывай его за DSL, верни `needs_input`: пользователь выгрузит файл сам. Затем `forge_ui_pixso_pull(track, dslPath, frameUrl, frame)`:
-   `frameUrl` — ссылка из таблицы, `frame` — имя кадра (латиница, цифры, `-`, `_`); второй и следующий кадр — тот же вызов, `layout` в ответе («LAYOUT — …»: семья первого кадра переехала в `frames/<имя>/`) перескажи человеком, а ссылка у двух кадров не может совпадать. Макет СОБРАННОГО кадра изменился — тот же вызов по новой выгрузке: ответ `mode: revision` («REVISION — …» перескажи; прежняя версия ушла в `versions/<n>/`, план и подпись — заново), дальше п. 3 и далее как обычно; `forge_ui_frame_baseline(track, frame)` покажет регионы изменения и файлы, где они собраны. Растр кадра (JPEG/PNG: Pixso MCP или пользователь) —
-   `forge_ui_track_manifest({track, frame: "имя", rasterPath: "путь/Modal (1).png"})`: требуй rasterAttached и raster.exists; requestDiagnostics покажет корень/полученные аргументы. Файл уже есть — без повторного экспорта; альтернатива — `forge_ui_pixso_pull` raster-only. Автовыгрузка PNG в бэклоге; без растра `goal-image-missing` перескажи.
+2. Для нового, пустого (`empty`) или изменённого кадра бери DSL и растр из проверенного `design/` по `design-analyst/references/design-package.md`. Не скачивай повторно. Назови недостающие данные и неподдерживаемые форматы.
+   Без пакета попроси Pixso MCP сохранить DSL в файл внутри репо, например `.forge-ui/inbox/<кадр>.dsl.json`. DSL в контекст не читай и не вставляй. Если MCP отсутствует или отдаёт DSL только ответом, верни `needs_input` для ручной выгрузки.
+   Вызови `forge_ui_pixso_pull(track, dslPath, frameUrl, frame)`. Бери ссылку и имя из таблицы. У новых кадров имена (латиница, цифры, `-`, `_`) различаются без учёта регистра. У исходной выгрузки укажи `dslKind: "export"`.
+   Ссылки должны быть уникальны. При обмене ссылками передай оба кадра в `forge_ui_pixso_pull(track, revisions)` и проверь оба результата в `frames`.
+   Перескажи `layout` о переносе первого кадра в `frames/<имя>/`. При `mode: revision` перескажи «REVISION — …» о переносе сборки в `versions/<n>/`, пройди пп. 3–10 и запроси новую подпись плана. Изменённые регионы и файлы покажет `forge_ui_frame_baseline(track, frame)`.
+   Растр JPEG/PNG передай через `rasterPath` в pull или `forge_ui_track_manifest({track, frame: "имя", rasterPath: "путь/Modal (1).png"})`. Проверь rasterAttached и raster.exists, при ошибке смотри requestDiagnostics. Без растра перескажи `goal-image-missing`.
+   Замена изображения сбрасывает рамку обрезки. Новую передавай через `set.frameBox` вместе с `rasterPath` в `forge_ui_track_manifest`.
 3. Stage `requirement` — `forge_ui_normalize(track, frame)`: `dataQuality.incomplete` и issues назови, восстанови данные или согласуй непроверенные области; не дорисовывай пропавшие тексты/анатомию. Потом `forge_ui_svg_assets(track, frame)`: на каждый `missingArt` — SVG
    иллюстрации (Pixso MCP или пользователь) → `forge_ui_svg_assets(track, frame, slug, svgPath)`; иллюстрацию не рисовать.
    Страница кадра УЖЕ есть в коде (маршрут из таблицы ведёт на существующий экран или так сказал пользователь)? — `forge_ui_propose_sources(track, frame)`: прочитай кандидатов, `routes` и их импорты; файлы, которые РЕНДЕРЯТ этот экран (не угаданные), — `forge_ui_track_manifest(track, frame, set)` `{sources, scope}`, scope — вопрос человеку (change — точечное изменение по макету, page — привести к макету всю страницу). Затем, пока код не тронут, база страницы: `forge_ui_screenshot` → `forge_ui_verify_compare` → `forge_ui_code_compare`, все с iterationDir `<папка кадра>/baseline` (адреса нет — вопрос; работающей страницы нет вовсе — только со слов человека `set` `{baselineSkip: "<причина>"}`). Дальше outline, резолв и план идут по регионам изменения (`page` в ответе outline; `forge_ui_frame_baseline` — регионы, их `location` в коде, `preExisting`).

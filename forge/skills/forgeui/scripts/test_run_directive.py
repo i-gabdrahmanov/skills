@@ -325,6 +325,40 @@ class Blocked(World):
         self.assertNotIn("blocked", got)
         self.assertEqual(got["pull"], ["main"], "ревизия — pull, а не конфликт")
 
+    def test_reordered_slim_resumes_without_a_conflict_or_repull(self):
+        from test_pixso_pull import synth
+        TB.init_repo(self.root)
+        TB.write_ds(self.root, ["ModalHeader", "ModalAction"])
+        (self.root / "original.json").write_text(json.dumps(synth(1)), encoding="utf-8")
+        out = self.call("forge_ui_pixso_pull", track=TRACK, dslPath="original.json", frameUrl=URL)
+        pinned = (self.root / out["requirement"]["path"]).read_bytes()
+        slim = json.loads(pinned, object_pairs_hook=lambda pairs: dict(reversed(pairs)))
+        (self.root / "reordered.json").write_text(json.dumps(slim), encoding="utf-8")
+        self.assertNotIn("blocked", self.directive(f"frame={URL} file=reordered.json"))
+        self.assertFalse(self.directive(f"revision={URL} file=reordered.json").get("pull"))
+
+    def test_revision_needs_pull_until_the_registered_requirement_is_restored(self):
+        from test_pixso_pull import synth
+        TB.init_repo(self.root)
+        TB.write_ds(self.root, ["ModalHeader", "ModalAction"])
+        (self.root / "original.json").write_text(json.dumps(synth(1)), encoding="utf-8")
+        args = dict(track=TRACK, dslPath="original.json", frameUrl=URL)
+        out = self.call("forge_ui_pixso_pull", **args)
+        req = self.root / out["requirement"]["path"]
+        for status in ("stale", "missing"):
+            if status == "stale":
+                req.write_bytes(b'{}')
+            else:
+                req.unlink()
+            for extra in ("", " file=original.json"):
+                with self.subTest(status=status, extra=extra):
+                    got = self.directive(f"revision={URL}{extra}")
+                    self.assertNotIn("blocked", got)
+                    self.assertEqual(got["startsAt"], "track")
+                    self.assertEqual(got["pull"], ["main"])
+            self.call("forge_ui_pixso_pull", **args)
+            self.assertFalse(self.directive(f"revision={URL} file=original.json").get("pull"))
+
     def test_finish_validates_the_reason(self):
         self.repo()
         self.run_(track=TRACK)

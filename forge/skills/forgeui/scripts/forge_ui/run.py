@@ -30,7 +30,6 @@ autonomous — прогон начат директивой) > `workflow.mode` (
 """
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -144,16 +143,17 @@ def supply_of(reason: str, track: str, ids: str = "") -> str:
 
 # ── открытие ──────────────────────────────────────────────────────────────────
 
-def _file_sha(root: Path, rel: str) -> Tuple[Optional[str], Optional[str]]:
+def _file_sha(root: Path, rel: str, manifest: dict, frame: dict) -> Tuple[Optional[str], Optional[str]]:
     """sha256 требования, которое дала бы выгрузка `rel` (тот же slim, что у pull), или причина."""
     from .pixso import pull as PP
     from .pixso import slim as S
     try:
         doc = PP._read_source(Path(root) / rel)
         slim_doc, _rep = S.slim(doc)
+        _, sha = PP.requirement_data(root, manifest, frame, slim_doc)
     except Exception as e:  # noqa: BLE001 — любая причина «не выгрузка» одна для прогона: требования из этого файла нет
         return None, f"file={rel}: не читается как выгрузка Pixso ({str(e)[:120]})"
-    return hashlib.sha256(S.dumps(slim_doc).encode("utf-8")).hexdigest(), None
+    return sha, None
 
 
 def _conflicts_and_pulls(root: Path, manifest: Optional[dict], frames: Dict[str, Dict[str, Any]]) -> Tuple[List[str], List[str], List[str]]:
@@ -174,11 +174,12 @@ def _conflicts_and_pulls(root: Path, manifest: Optional[dict], frames: Dict[str,
         if slot.get("frame") and f.get("frameUrl") != slot["frame"]:
             conflicts.append(f"кадр «{name}» трека смотрит на {f.get('frameUrl')}, а строка — на {slot['frame']}")
             continue
-        if slot.get("revision") and f.get("frameUrl") != slot["revision"]:
-            pulls.append(name)                        # ревизия ещё не вытянута
+        if slot.get("revision") and (f.get("frameUrl") != slot["revision"]
+                                     or TR.requirement_status(root, manifest, name) != "ok"):
+            pulls.append(name)                        # ревизия ещё не вытянута или локальная копия повреждена
             continue
         if "file" in slot:
-            sha, why = _file_sha(root, slot["file"])
+            sha, why = _file_sha(root, slot["file"], manifest, f)
             if why:
                 missing.append(why)
             elif sha != (f.get("requirement") or {}).get("sha256"):
