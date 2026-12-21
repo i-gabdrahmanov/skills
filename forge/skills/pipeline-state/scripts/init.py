@@ -231,7 +231,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--project", default=None, help="Project root (default: git toplevel или cwd)")
     p.add_argument("--skill", required=True, help="Skill name (e.g. system-analysis)")
-    p.add_argument("--steps", required=True, help="Steps JSON array or @file")
+    steps_arg = p.add_mutually_exclusive_group(required=True)
+    steps_arg.add_argument("--steps", help="Steps JSON array or @file")
+    steps_arg.add_argument("--from-phases", action="store_true",
+                           help="Создать начальные шаги feature-pipeline по активным фазам")
     p.add_argument("--context", default="{}", help="Context JSON object or @file (optional)")
     p.add_argument("--inputs", default=None,
                    help="Inputs JSON object или @file (опционально, v2: per-feature входы: "
@@ -265,13 +268,9 @@ def main():
         print(f"ERROR: project root not found: {project}", file=sys.stderr)
         sys.exit(2)
 
-    steps_data = load_json_arg(args.steps)
     context_data = load_json_arg(args.context) if args.context else {}
     inputs_data = load_json_arg(args.inputs) if args.inputs else {}
 
-    if not isinstance(steps_data, list) or not steps_data:
-        print("ERROR: --steps must be a non-empty JSON array", file=sys.stderr)
-        sys.exit(2)
     if not isinstance(context_data, dict):
         print(f"ERROR: --context must be a JSON object, got {type(context_data).__name__}",
               file=sys.stderr)
@@ -279,6 +278,16 @@ def main():
     if not isinstance(inputs_data, dict):
         print(f"ERROR: --inputs must be a JSON object, got {type(inputs_data).__name__}",
               file=sys.stderr)
+        sys.exit(2)
+    if args.from_phases:
+        if args.skill != "feature-pipeline":
+            p.error("--from-phases применяется только со --skill feature-pipeline")
+        from resolve_phases import initial_steps
+        steps_data = initial_steps(project, context_data)
+    else:
+        steps_data = load_json_arg(args.steps)
+    if not isinstance(steps_data, list) or not steps_data:
+        print("ERROR: нужен непустой список шагов", file=sys.stderr)
         sys.exit(2)
 
     # Другой живой прогон — новый не стартует. Активный прогон один на репозиторий: хуки

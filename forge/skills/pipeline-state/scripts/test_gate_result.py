@@ -557,6 +557,37 @@ class TestGateResultCheck(unittest.TestCase):
         self.assertTrue(RG._segment_runs(["./mvnw", "verify"], "mvn"))
         self.assertFalse(RG._segment_runs(["echo", "./gradlew"], "gradlew"))
 
+    def test_task_gate_uses_the_matching_task_and_mode(self):
+        import record_gate as RG
+
+        binding = RG._check_task_gate
+        self.assertIsNone(binding("04-test-T6", "python3 check_tests_red.py plan --task T6", "success"))
+        self.assertIn("--expect success",
+                      binding("04-test-T6", "python3 check_tests_red.py plan --task T6", "red"))
+        self.assertIn("--expect red", binding("04-test-T6", "./gradlew test", "success"))
+        self.assertIn("--task T6",
+                      binding("04-build-T6", "python3 check_acceptance.py plan --task T7 --expect green",
+                              "success"))
+
+    def test_gate_started_before_revalidation_cannot_close_step(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            script = root / "check_coverage.py"
+            journal = FE.events_path(root, SKILL, FEATURE)
+            journal.parent.mkdir(parents=True)
+            event = {"kind": "revalidate", "produced_by": "add_steps", "step_id": "05-tests"}
+            line = json.dumps(event) + "\n"
+            script.write_text(
+                "from pathlib import Path\n"
+                f"with Path({str(journal)!r}).open('a', encoding='utf-8') as journal:\n"
+                f"    journal.write({line!r})\n",
+                encoding="utf-8",
+            )
+            result = _record(root, "05-tests", "--cmd", f'"{sys.executable}" "{script}"')
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("переоткрыт во время проверки", result.stderr)
+            self.assertIsNone(FE.gate(root, SKILL, FEATURE, "05-tests"))
+
     def test_fix_intake_scope_gate_required(self):
         # скоуп-чек (check_fix_scope) нельзя молча пропустить: без evidence fix-intake не закрыть.
         # inputs.story в манифесте — отдельный гейт (required_decisions_on_close), здесь он

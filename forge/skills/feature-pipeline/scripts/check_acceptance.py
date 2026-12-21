@@ -58,7 +58,6 @@ import re
 import shlex
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 _SELF = Path(__file__).resolve().parent
@@ -205,6 +204,8 @@ def _exempt(task: dict, cfg: dict) -> bool:
 def analyze(plan: dict, feature: str, found: dict, cfg: dict, task_id: "str | None" = None) -> dict:
     """Матрица «критерий → тесты» по задачам плана + нарушения (static-слой)."""
     tasks = [t for t in (plan.get("tasks") or []) if isinstance(t, dict)]
+    if task_id and not any(str(task.get("id")) == task_id for task in tasks):
+        return {"rows": [], "errors": [f"задачи '{task_id}' нет в task-plan"]}
     known = {ac for t in tasks for ac, _ in criteria(feature, t)}
     rows, errors = [], []
     for t in tasks:
@@ -237,14 +238,18 @@ def is_default_gradle_test(command: str | None) -> bool:
                        "./gradlew test jacocoTestReport", "gradlew.bat test jacocoTestReport")
 
 
-def gradle_test_groups(found: dict, tests: set[str]) -> dict[str, set[str]]:
+def test_module(entry: dict) -> str:
+    return entry["file"].partition("src/test/")[0].strip("/")
+
+
+def gradle_test_groups(found: dict, tests: set[str], *, methods: bool = False) -> dict[str, set[str]]:
     groups: dict[str, set[str]] = {}
     for entries in found.values():
         for entry in entries:
             if entry["test"] in tests:
-                directory = entry["file"].partition("src/test/")[0].strip("/")
+                directory = test_module(entry)
                 module = ":" + directory.replace("/", ":") if directory else ""
-                groups.setdefault(module, set()).add(entry["class"])
+                groups.setdefault(module, set()).add(entry["test" if methods else "class"])
     return groups
 
 
@@ -256,7 +261,19 @@ def _test_cmd(cfg: dict, classes: list, override: "str | None") -> str:
     if maven:
         names = ",".join(c.rsplit(".", 1)[-1] for c in classes)
         return f"{base} -Dtest={shlex.quote(names)} -Dsurefire.failIfNoSpecifiedTests=false"
-    return base + "".join(f" --tests {shlex.quote(c)}" for c in classes)
+    filters = "".join(f" --tests {shlex.quote(c)}" for c in classes)
+    # В простом Gradle-вызове параметры задачи должны идти до следующей задачи.
+    if re.fullmatch(r"(?:gradle|\./gradlew|gradlew\.bat)(?:[ \t]+[\w:.-]+)+", base):
+        words = base.split()
+        for i, word in enumerate(words[1:], 1):
+            if word.startswith("-"):
+                continue
+            task = word.rsplit(":", 1)[-1].lower()
+            if task == "itkafka" or (
+                    task.endswith("test") and not task.startswith("clean")):
+                return " ".join(words[:i + 1]) + filters + (
+                    " " + " ".join(words[i + 1:]) if words[i + 1:] else "")
+    return base + filters
 
 
 def report_states(found: dict, report: dict) -> dict[str, str]:
@@ -282,6 +299,8 @@ def report_states(found: dict, report: dict) -> dict[str, str]:
                     states.add(state)
             if ambiguous:
                 result[entry["test"]] = f"неоднозначный @DisplayName: {', '.join(ambiguous)}"
+            elif "error" in states:
+                result[entry["test"]] = "error"
             elif states:
                 result[entry["test"]] = "failed" if "failed" in states else "passed"
     return result
@@ -291,44 +310,63 @@ def run_check(root: Path, rows: list, found: dict, cfg: dict, expect: str,
               test_cmd: "str | None", timeout: int = 1800) -> list:
     """Прогон маркированных тестов; проставляет rows[].result. Возвращает нарушения."""
     import junit_report
+    scoped_found = {row["id"]: found[row["id"]] for row in rows if row["status"] == "covered"}
     tests = sorted({t for r in rows if r["status"] == "covered" for t in r["tests"]})
     if not tests:
         return []
     classes = sorted({t.rsplit(".", 1)[0] for t in tests})
     quality = cfg.get("quality") or {}
     maven = (cfg.get("project") or {}).get("build_system") == "maven"
-    scoped_gradle = not (test_cmd or maven) and is_default_gradle_test(quality.get("test_command"))
-    groups = gradle_test_groups(found, set(tests)) if scoped_gradle else {}
-    if groups:
-        commands = [_test_cmd(cfg, sorted(group), f"{_GRADLEW} {shlex.quote(module + ':cleanTest')} {shlex.quote(module + ':test')}")
-                    for module, group in sorted(groups.items())]
+    groups = gradle_test_groups(scoped_found, set(tests))
+    if groups and not maven and is_default_gradle_test(test_cmd or quality.get("test_command")):
+        commands = [
+            (_test_cmd(cfg, sorted(group), f"{_GRADLEW} {shlex.quote(module + ':cleanTest')} "
+                                           f"{shlex.quote(module + ':test')}"),
+             [root / module.lstrip(":").replace(":", "/")], group)
+            for module, group in sorted(groups.items())
+        ]
     else:
-        commands = [_test_cmd(cfg, classes, test_cmd)]
-    started = time.time()
+        roots = [root / module.lstrip(":").replace(":", "/") for module in groups]
+        commands = [(_test_cmd(cfg, classes, test_cmd), roots, classes)]
     failed_commands = []
-    for cmd in commands:
-        try:
-            completed = subprocess.run(cmd, shell=True, cwd=str(root), capture_output=True,
-                                       text=True, timeout=timeout)
-            if expect == "green" and completed.returncode:
-                failed_commands.append(f"Команда завершилась с кодом {completed.returncode}: {cmd}")
-        except subprocess.TimeoutExpired:
-            return [f"прогон тестов не уложился в {timeout} с: {cmd}"]
-    t = junit_report.summarize(root, since=started - 2)
-    states = report_states(found, t)
+    cases_by_module = {}
+    with junit_report.test_run_lock(root):
+        for cmd, roots, expected_classes in commands:
+            before = junit_report.snapshot(root, roots)
+            try:
+                completed = subprocess.run(cmd, shell=True, cwd=str(root), capture_output=True,
+                                           text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return [f"прогон тестов не уложился в {timeout} с: {cmd}"]
+            if bool(completed.returncode) != (expect == "red"):
+                tail = (completed.stderr or completed.stdout).strip()[-1500:]
+                failed_commands.append(f"Команда завершилась с кодом {completed.returncode}: {cmd}\n{tail}")
+            reports = junit_report.changed_reports(before, junit_report.snapshot(root, roots))
+            for path in reports:
+                module = junit_report.report_module(path)
+                if module in roots:
+                    cases = junit_report.tally([path], classes=expected_classes)["cases"]
+                    cases_by_module.setdefault(module, []).extend(cases)
 
     errors = []
     want = "passed" if expect == "green" else "failed"
     for r in rows:
         if r["status"] != "covered":
             continue
-        res = {x: states.get(x, "not-run") for x in r["tests"]}
+        res = {}
+        for entry in scoped_found[r["id"]]:
+            method = entry["test"]
+            state = report_states({r["id"]: [entry]},
+                                  {"cases": cases_by_module.get(root / test_module(entry), [])})
+            actual = state.get(method, "not-run")
+            if res.get(method, want) == want:
+                res[method] = actual
         r["result"] = res
         bad = [f"{x} ({s})" for x, s in res.items() if s != want]
         if bad:
             errors.append(f"{r['id']} «{r['text']}»: тест не {'прошёл' if want == 'passed' else 'упал'}"
                           f" — {', '.join(bad)}")
-    return errors or failed_commands
+    return failed_commands + errors
 
 
 def main(argv=None) -> int:
@@ -353,6 +391,10 @@ def main(argv=None) -> int:
     cfg = _cfg(root)
 
     if args.list:
+        if args.task and not any(isinstance(t, dict) and str(t.get("id")) == args.task
+                                 for t in plan.get("tasks") or []):
+            print(f"задачи '{args.task}' нет в task-plan", file=sys.stderr)
+            return 2
         for t in plan.get("tasks") or []:
             if args.task and str(t.get("id")) != args.task:
                 continue

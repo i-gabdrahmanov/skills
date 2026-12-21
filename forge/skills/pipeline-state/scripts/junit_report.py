@@ -8,8 +8,7 @@ exit-кодом прогона: ОДИН упавший тест валит ве
 красные. Это можно проверить только по-тестово — из JUnit XML (Gradle test-results,
 Maven surefire/failsafe), которые пишутся независимо от exit-кода и формата stdout.
 
-Отчёты фильтруются по mtime (`since`) — берём только написанные ТЕКУЩИМ прогоном,
-а не залежавшиеся от прошлых.
+Для текущего прогона сравниваем снимки отчётов до и после запуска.
 
 Поддержка ИНВАРИАНТОВ (KIDPPRB-9254, п.3): для задач с тестами-инвариантами
 (проверяют поведение, которое НЕ меняется в этой задаче — напр. константа
@@ -31,10 +30,12 @@ RED-вердикт как вакуумные.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Iterable, Iterator
@@ -264,14 +265,46 @@ def collect(root: Path,
     return sorted(out)
 
 
-def tally(files: Iterable[Path]) -> dict:
+def test_run_lock(root: Path):
+    """Сборки Forge в одном worktree делят каталоги отчётов."""
+    from _project import exclusive_lock
+    tag = hashlib.sha256(os.fsencode(root.resolve())).hexdigest()[:24]
+    return exclusive_lock(Path(tempfile.gettempdir()) / f"forge-junit-{tag}.lock")
+
+
+def snapshot(root: Path, roots: Iterable[Path] | None = None) -> dict:
+    """Файлы и метаданные отчётов для сравнения по обе стороны запуска тестов."""
+    reports = {}
+    for path in collect(root, roots=roots):
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        reports[path] = (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+    return reports
+
+
+def changed_reports(before: dict, after: dict) -> list[Path]:
+    return [path for path, stamp in after.items() if stamp != before.get(path)]
+
+
+def report_module(path: Path) -> Path | None:
+    for parent in path.parents:
+        if parent.name in _TARGET_DIR_NAMES and parent.parent.name in {"build", "target"}:
+            return parent.parent.parent
+    return None
+
+
+def tally(files: Iterable[Path], *, classes: Iterable[str] | None = None) -> dict:
     """Пофайловый разбор: {'reports': N, 'red': [имена], 'green': [имена], 'skipped': N}.
     Битый XML пропускается (не наш файл / оборванная запись) — консервативно не считается."""
     red: list[str] = []
     green: list[str] = []
+    errors: list[str] = []
     skipped = 0
     cases = []
     reports = 0
+    selected = set(classes) if classes is not None else None
     for f in files:
         try:
             root = ET.parse(f).getroot()
@@ -280,16 +313,28 @@ def tally(files: Iterable[Path]) -> dict:
         reports += 1
         for tc in root.iter("testcase"):
             cls, method = tc.get("classname", "?"), tc.get("name", "?")
+            if selected is not None and cls not in selected:
+                continue
             name = f"{cls}.{method}"
+            error = tc.find("error")
+            failure = tc.find("failure")
             if tc.find("skipped") is not None:
                 skipped += 1
-            elif tc.find("failure") is not None or tc.find("error") is not None:
+            elif error is not None or (failure is not None and (
+                    failure.get("type", "").endswith(".UnfinishedStubbingException")
+                    or "Failed to load ApplicationContext" in failure.get("message", "")
+                    or "ApplicationContext failure threshold" in failure.get("message", ""))):
+                detail = (error if error is not None else failure).get("type")
+                errors.append(f"{name} ({detail})" if detail else name)
+                cases.append((cls, method, "error"))
+            elif failure is not None:
                 red.append(name)
                 cases.append((cls, method, "failed"))
             else:
                 green.append(name)
                 cases.append((cls, method, "passed"))
-    return {"reports": reports, "red": red, "green": green, "skipped": skipped, "cases": cases}
+    return {"reports": reports, "red": red, "green": green, "errors": errors,
+            "skipped": skipped, "cases": cases}
 
 
 def summarize(root: Path,
@@ -351,6 +396,8 @@ def red_reason(t: dict, hint_scope: str, *,
         чужих модулей проталкивали override). Сейчас предпочтительнее allow_invariants:
         точнее и не «съедает» настоящие вакуумные зелёные. Если оба флага True —
         побеждает allow_invariants (точечный приоритет)."""
+    if t.get("errors"):
+        return "ошибки JUnit в тестах: " + ", ".join(t["errors"][:5])
     if t["reports"] == 0:
         return ("прогон не оставил JUnit-отчётов (build/test-results, surefire-reports) — "
                 "по-тестовая проверка RED невозможна. Команда гейта должна быть реальным "

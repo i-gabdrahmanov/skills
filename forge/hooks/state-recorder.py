@@ -22,7 +22,6 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
 # Используем _project.py для стабильного разрешения путей
@@ -70,32 +69,19 @@ def _extract_json(text: str) -> dict | None:
     становился он. `step_id` в нём нет → хук молча не делал НИЧЕГО: ни origin-evidence, ни
     закрытия шага. Фаза оставалась открытой, хотя субагент отработал.
 
-    Вложенные объекты отбрасываются по СПАНУ (а не по длине): иначе `{"step_id": …,
-    "coverage": {…}}` мог отдать внутренний объект и потерять и step_id, и status.
+    После корректного объекта продолжаем с его конца, включая вложенные поля и строки.
     """
     if not text:
         return None
-    # все {…} на любой глубине — со спанами, чтобы отличить верхний уровень от вложенных
-    spans: list[tuple[int, int]] = []
-    for m in re.finditer(r"\{", text):
-        depth = 1
-        for i in range(m.start() + 1, len(text)):
-            ch = text[i]
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    spans.append((m.start(), i + 1))
-                    break
-    # только верхний уровень: спан, вложенный в другой спан, отбрасываем
-    top = [(s, e) for s, e in spans
-           if not any(s2 <= s and e <= e2 and (s2, e2) != (s, e) for s2, e2 in spans)]
+    decoder = json.JSONDecoder()
+    end = 0
     parsed: list[dict] = []
-    for s, e in sorted(top):
+    for candidate in re.finditer(r"\{", text):
+        if candidate.start() < end:
+            continue
         try:
-            obj = json.loads(text[s:e])
-        except Exception:
+            obj, end = decoder.raw_decode(text, candidate.start())
+        except (ValueError, RecursionError):
             continue
         if isinstance(obj, dict):
             parsed.append(obj)
@@ -105,12 +91,36 @@ def _extract_json(text: str) -> dict | None:
     return contract[-1] if contract else parsed[-1]
 
 
-def _read_transcript_tail(path: str, limit: int = 20000) -> str:
+def _read_transcript_tail(path: str, limit: int = 256 * 1024) -> str:
+    """Достаёт последний текст ассистента из ограниченного хвоста JSONL."""
     try:
-        data = Path(path).read_text(encoding="utf-8", errors="replace")
-        return data[-limit:]
-    except Exception:
+        with Path(path).open("rb") as stream:
+            start = max(0, stream.seek(0, os.SEEK_END) - limit)
+            stream.seek(start)
+            lines = stream.read(limit).splitlines()
+    except OSError:
         return ""
+    for line in reversed(lines[1:] if start else lines):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get("type") not in {"assistant", "model"}:
+            continue
+        message = record.get("message", record)
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if isinstance(content, str) and content:
+            return content
+        blocks = message.get("parts") or content or []
+        if isinstance(blocks, list):
+            text = "\n".join(part["text"] for part in blocks
+                             if isinstance(part, dict) and isinstance(part.get("text"), str)
+                             and not part.get("thought") and part.get("type", "text") == "text")
+            if text:
+                return text
+    return ""
 
 
 _UNIT_STATUSES = frozenset(("unit", "unit-done", "progress"))
@@ -126,13 +136,16 @@ def _status_from(obj: dict) -> str:
     return "completed"
 
 
-def _owner_run(root: Path, step_id: str) -> "tuple[str, str] | None":
-    """(skill, feature) прогона, в манифесте которого ЕСТЬ этот шаг; None — такого нет."""
+def _owner_run(root: Path, step_id: str, *, owner_slug: str | None = None,
+               owner_skill: str | None = None) -> "tuple[str, str] | None":
+    """Однозначный владелец шага, с учётом namespace из ответа субагента."""
     try:
         from _project import iter_runs
         from _config_loader import run_is_live
         owners = []
-        for _mt, skill, feature, mp in iter_runs(root):           # свежие первыми
+        for _mt, skill, feature, mp in iter_runs(root):
+            if (owner_slug and owner_slug != feature) or (owner_skill and owner_skill != skill):
+                continue
             try:
                 man = json.loads(mp.read_text(encoding="utf-8"))
             except (OSError, ValueError):
@@ -145,8 +158,13 @@ def _owner_run(root: Path, step_id: str) -> "tuple[str, str] | None":
         return None
     if not owners:
         return None
-    live = [o for o in owners if o[0]]
-    _, skill, feature = (live or owners)[0]
+    candidates = [owner for owner in owners if owner[0]] or owners
+    if len(candidates) != 1:
+        names = ", ".join(f"{skill}/{feature}" for _, skill, feature in candidates)
+        print(f"[state-recorder] шаг '{step_id}' неоднозначен ({names}); "
+              "укажи feature_slug и skill в ответе субагента", file=sys.stderr)
+        return None
+    _, skill, feature = candidates[0]
     return skill, feature
 
 
@@ -183,20 +201,21 @@ def main() -> int:
             return 0
 
         step_id = obj.get("step_id")
-        if step_id:
+        if isinstance(step_id, str) and step_id:
             status = _status_from(obj)
             # Единица работы шага (spec-graph: черновик файла, связи заметки, карточка): субагент
             # отчитывается о своей части, а шаг закрывает оркестратор по гейту. Origin пишем —
             # шаг прошёл через субагентов, — но update.py не зовём: закрывать шаг нечем.
             unit = str(obj.get("status") or "").strip().lower() in _UNIT_STATUSES
-            run = _owner_run(root, str(step_id))
+            feature_slug = obj.get("feature_slug")
+            run = _owner_run(root, step_id, owner_slug=feature_slug, owner_skill=obj.get("skill"))
             if run is None:
                 # Шага нет ни в одном читаемом манифесте: писать некуда. Раньше запись уходила
                 # в активный прогон (чужой журнал засорялся origin'ом шага, которого у него
                 # нет), а на пустом проекте — в фантомный feature-pipeline/pipeline, который
                 # хук сам и создавал (боевой прогон v0.4.6, track F P3-1/P3-2).
-                print(f"[state-recorder] шаг '{step_id}' не найден ни в одном манифесте "
-                      f"прогона — evidence не записано", file=sys.stderr)
+                print(f"[state-recorder] не удалось однозначно определить прогон шага '{step_id}'. "
+                      "Origin не записан.", file=sys.stderr)
                 return 0
             skill, feature = run
             # Evidence-маркер происхождения: пишем ДО update.py, т.к. его _check_subagent_origin

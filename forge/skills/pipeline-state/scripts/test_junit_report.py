@@ -282,6 +282,19 @@ class TestTally(unittest.TestCase):
         self.assertEqual(t["red"], [])
         self.assertEqual(t["green"], [])
 
+    def test_red_rejects_junit_error_even_with_an_assertion_failure(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "TEST-FooTest.xml"
+            path.write_text(
+                '<testsuite><testcase classname="FooTest" name="assertion"><failure/></testcase>'
+                '<testcase classname="FooTest" name="fixture">'
+                '<error type="java.lang.IllegalStateException"/></testcase></testsuite>',
+                encoding="utf-8",
+            )
+            result = junit_report.tally([path])
+        self.assertEqual(result["red"], ["FooTest.assertion"])
+        self.assertIn("FooTest.fixture", junit_report.red_reason(result, "scope"))
+
     def test_broken_xml_skipped(self):
         """Битый XML не валит tally (консервативно пропускается)."""
         with tempfile.TemporaryDirectory() as d:

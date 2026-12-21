@@ -32,7 +32,6 @@ import json
 import shlex
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 # junit_report co-located в pipeline-state (общий с record_gate) — тот же паттерн, что
@@ -316,30 +315,36 @@ def main() -> int:
         return 0
 
     test_commands = [full_test_cmd]
+    scoped_classes = None
     if args.task and build_system == "gradle":
         import check_acceptance as CA
         feature = CA.feature_of(Path(args.plan))
         found = CA.scan(root, feature)
         expected = CA.analyze(plan, feature, found, cfg, args.task)
-        tests = {t for row in expected["rows"] if row["status"] == "covered" for t in row["tests"]}
-        groups = CA.gradle_test_groups(found, tests)
+        scoped_found = {row["id"]: found[row["id"]] for row in expected["rows"]
+                        if row["status"] == "covered"}
+        tests = {entry["test"] for entries in scoped_found.values() for entry in entries}
+        groups = CA.gradle_test_groups(scoped_found, tests)
         if groups:
+            scoped_classes = set().union(*groups.values())
+            if not module_roots:
+                module_roots = [root / m.lstrip(":").replace(":", "/") for m in groups]
             compile_config = (cfg.get("quality") or {}).get("compile_test_command")
             if not args.compile_cmd and compile_config in (None, "", f"{_GRADLEW} compileTestJava"):
                 compile_cmd = _GRADLEW + "".join(
                     " " + shlex.quote(module + ":compileTestJava") for module in sorted(groups))
             test_config = (cfg.get("quality") or {}).get("test_command")
-            if not args.test_cmd and CA.is_default_gradle_test(test_config):
+            if CA.is_default_gradle_test(args.test_cmd or test_config):
+                selectors_by_module = (groups if allow_inv else
+                                       CA.gradle_test_groups(scoped_found, tests, methods=True))
                 test_commands = []
-                for module, classes in sorted(groups.items()):
+                for module, selectors in sorted(selectors_by_module.items()):
                     base = f"{_GRADLEW} {shlex.quote(module + ':cleanTest')} {shlex.quote(module + ':test')}"
                     if args.test_filter and args.test_filter not in ("*", "*Test.java"):
                         test_commands.append(_apply_test_filter(base, build_system, args.test_filter))
                     else:
                         test_commands.append(base + "".join(" --tests " + shlex.quote(c)
-                                                             for c in sorted(classes)))
-                if not module_roots:
-                    module_roots = [root / m.lstrip(":").replace(":", "/") for m in groups]
+                                                             for c in sorted(selectors)))
 
     # Шаг 1: компиляция тестов (обязательно ДО тестов — ранний выход при ошибке)
     rc_compile, compile_out = _run_cmd(compile_cmd, str(root))
@@ -365,28 +370,25 @@ def main() -> int:
             verdict="fail: compilation error",
             reason=f"compileTestJava error (rc={rc_compile}). "
                    f"RED-тесты должны компилироваться — compile FAIL говорит о неверных "
-                   f"сигнатурах или импортах, а не о красном состоянии тестов.",
+                   f"сигнатурах или импортах, а не о красном состоянии тестов.\n"
+                   f"{compile_out.strip()[-1500:]}",
         )
     else:
         # Шаг 2: запуск тестов (только если compile OK)
-        started = time.time()
-        rc_test = 0
-        for command in test_commands:
-            code, _ = _run_cmd(command, str(root))
-            rc_test = rc_test or code
-
-        # Шаг 3: ПО-ТЕСТОВЫЙ вердикт по JUnit XML текущего прогона (-2s — гранулярность
-        # mtime). Exit-код/грепы вывода недостаточны: 1 red + N green проходил как «RED»,
-        # а зелёные новые тесты — вакуумные (проходят без реализации).
-        t = junit_report.summarize(root, since=started - 2, roots=module_roots)
-        executed = len(t["red"]) + len(t["green"])
+        with junit_report.test_run_lock(root):
+            before = junit_report.snapshot(root, module_roots)
+            runs = [_run_cmd(command, str(root)) for command in test_commands]
+            reports = junit_report.changed_reports(before, junit_report.snapshot(root, module_roots))
+            t = junit_report.tally(reports, classes=scoped_classes)
+        codes = [code for code, _ in runs]
+        executed = len(t["red"]) + len(t["green"]) + len(t["errors"])
         result["tests_ran"] = executed > 0
         result["tests_total"] = executed
         result["tests_red"] = len(t["red"])
         result["tests_green"] = len(t["green"])
         if t["green"]:
             result["green_tests"] = t["green"][:10]
-        result["test_failed"] = executed > 0 and not t["red"]
+        result["test_failed"] = bool(t["red"] or t["errors"])
 
         hint = ("Gradle: --tests 'FooTest'; Maven: -Dtest=FooTest "
                 f"(сюда — через --test-filter, сейчас '{test_filter}')")
@@ -394,6 +396,8 @@ def main() -> int:
                                            allow_invariants=allow_inv,
                                            invariant_pattern=inv_pattern,
                                            tolerate_green=args.tolerate_green)
+        if red_fail is None and (0 in codes or any(output == "timeout" for _, output in runs)):
+            red_fail = f"одна из команд тестов завершилась успешно или по таймауту (коды {codes})"
         if red_fail is None:
             red_fail = _acceptance_red(root, Path(args.plan), plan, tasks, cfg, t, result)
         if red_fail is None:
@@ -401,12 +405,13 @@ def main() -> int:
                 status="pass",
                 verdict="pass: RED (compile OK + тесты прогона падают)",
                 reason=f"компиляция OK; {len(t['red'])}/{executed} выполненных тестов "
-                       f"красные (rc={rc_test}) — корректное RED-состояние.",
+                       f"красные (коды {codes}) — корректное RED-состояние.",
             )
         else:
             result.update(
                 status="fail",
                 verdict=("fail: acceptance not covered" if "acceptance" in result
+                         else "fail: test execution" if t["errors"] or 0 in codes
                          else "fail: no tests executed" if executed == 0 and t["reports"]
                          else "fail: GREEN only (нет красных)" if t["green"] and not t["red"]
                          else "fail: GREEN tests present" if t["green"]
@@ -423,7 +428,7 @@ def main() -> int:
         print(f"  tests: {'✗' if result.get('test_failed') else '✓'}  {full_test_cmd}")
         print(f"  reason: {result.get('reason', '')}")
 
-    return 0 if "pass" in verdict else 2
+    return 0 if result["status"] == "pass" else 2
 
 
 if __name__ == "__main__":

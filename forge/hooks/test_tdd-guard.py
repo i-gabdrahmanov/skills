@@ -183,7 +183,7 @@ class RedSignature(unittest.TestCase):
             _seed_full(root, [{"id": step, "status": "in_progress"}])
             _seed_taskplan(root, [{"id": "T1", "artifacts": [target]}])
             (root / test).parent.mkdir(parents=True)
-            (root / test).write_text("class ResolverTest {}")
+            (root / test).write_text("class ResolverTest {}", encoding="utf-8")
             signature = ("package x; public class Resolver { public int value() "
                          "{ throw new java.lang.UnsupportedOperationException(); } }")
 
@@ -204,9 +204,19 @@ class RedSignature(unittest.TestCase):
                 self.assertEqual(send(hook, implementation).returncode, 2)
                 self.assertEqual(send(hook, signature, tool="Edit").returncode, 2)
             (root / target).parent.mkdir(parents=True)
-            (root / target).write_text(signature)
+            (root / target).write_text(signature, encoding="utf-8")
             self.assertEqual(send("tdd-guard.py", signature).returncode, 2)
 
+    def test_existing_type_can_add_one_throwing_overload(self):
+        from _tdd_stub import _adds_signature
+
+        source = 'package x; public interface Mapper { String NAME = "}"; int map(int x); }'
+        stub = "default int map(int x, int y) { throw new java.lang.UnsupportedOperationException(); }"
+        changed = source[:-1] + stub + " }"
+        self.assertTrue(_adds_signature(source, changed, "Mapper"))
+        self.assertFalse(_adds_signature(source, changed.replace("NAME", "OTHER"), "Mapper"))
+        self.assertFalse(_adds_signature(source, changed.replace(stub, "int map();"), "Mapper"))
+        self.assertFalse(_adds_signature(source, changed + "\nclass Other {}", "Mapper"))
 
 class PerTaskBindingWithoutInProgress(unittest.TestCase):
     """Регресс: привязка блока к КОНКРЕТНОЙ задаче держалась на статусе `in_progress`, которого

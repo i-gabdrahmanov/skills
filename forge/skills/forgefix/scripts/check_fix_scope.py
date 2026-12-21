@@ -131,6 +131,10 @@ def main() -> int:
             issue = json.loads(raw)
             if not isinstance(issue, dict):
                 raise ValueError("ожидался JSON-объект issue")
+            fields = issue.get("fields", issue)
+            if not isinstance(fields, dict) or not fields.keys() & {"summary", "description", "issuetype"}:
+                raise ValueError("ожидались поля summary, description или issuetype в issue или fields. "
+                                 "Для свободного описания используй --text-file")
     except (OSError, ValueError, json.JSONDecodeError) as e:
         print(f"[check_fix_scope] ERROR: не смог прочитать вход: {e}", file=sys.stderr)
         return 2
