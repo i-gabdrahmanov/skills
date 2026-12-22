@@ -44,6 +44,16 @@ class RuntimeLog(unittest.TestCase):
         self.assertEqual(output.getvalue(), "")
         self.assertEqual(result["status"], "needs_input")
 
+    def test_batch_warnings_name_each_frame_in_failure_history(self):
+        result = {"frames": [{"frame": "main", "warnings": ["removed", "updated"]},
+                             {"frame": "other", "warnings": ["detached"]}]}
+        LOG.invoke(self.root, "engine", "forge_ui_pixso_pull", {"track": "TESTUI-1"}, lambda: result)
+        event = self.rows("TESTUI-1", failures=True)[-1]
+        self.assertEqual(event["outcome"], "warning")
+        self.assertTrue(event["unsuccessful"])
+        self.assertEqual(event["counts"], {"frames": 2, "warnings": 3})
+        self.assertEqual(event["diagnostics"], ["main: removed", "other: detached"])
+
     def test_exception_is_recorded_and_propagates(self):
         def fail():
             raise ValueError("token=PRIVATE_ERROR_CONTENT")

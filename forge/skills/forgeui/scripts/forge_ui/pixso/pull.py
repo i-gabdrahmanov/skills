@@ -293,13 +293,15 @@ def _pull_frame(root: Path, manifest: dict, source: FrameInput, edit: TR.FrameEd
     retired: Optional[BL.Retirement] = None
     raster_res = None
     if revision:
+        # A single input may be inside the retiring family under another spelling of its path.
+        if raster_path is not None and not inputs:
+            staged = edit.temporary()
+            shutil.copyfile(raster_path, staged)
+            raster_path = staged
         retired = BL.retire(root, manifest, existing, now or TR.now_iso())
         edit.undo.callback(retired.rollback)
         BL.record(existing, retired)
         notes.append(retired.message(frame_name))
-        if raster_path is not None and raster_path.parent == retired.base and raster_path.name in retired.moved:
-            # The caller can explicitly supply the goal from the retired frame.
-            raster_path = retired.target / raster_path.name
 
     # Register before computing paths: the second frame changes the track layout.
     current = existing or TR.upsert_frame(manifest, frame_name, frameUrl=frame_url)

@@ -242,6 +242,19 @@ class StartsAt(World):
         self.assertEqual(got["startsAt"], "done")
         self.assertIn("finish", got["nextStep"])
 
+    def test_retarget_or_lost_build_output_cannot_reuse_legacy_clean(self):
+        self.built()
+        self.history([{"iteration": 1, "clean": True, "blocking": []}])
+        self.assertEqual(self.run_(track=TRACK)["startsAt"], "done")
+        self.set_url("http://localhost/changed")
+        self.assertEqual(self.run_(track=TRACK)["startsAt"], "verify")
+        self.assertFalse(self.run_(track=TRACK, finish=True)["checked"])
+        self.history([{"iteration": 2, "clean": True, "blocking": []}])
+        self.assertEqual(self.run_(track=TRACK)["startsAt"], "done")
+        next((self.root / "src/modules/main").glob("*.tsx")).unlink()
+        self.assertEqual(self.run_(track=TRACK)["startsAt"], "build")
+        self.assertFalse(self.run_(track=TRACK, finish=True)["checked"])
+
     def test_from_plan_checks_the_contract_before_any_code(self):
         self.repo()
         got = self.directive("from=plan")
@@ -300,6 +313,31 @@ class Blocked(World):
         got = self.directive("file=.forge-ui/inbox/x.json")
         self.assertEqual(got["blocked"], "no-requirement")
 
+    def test_unreadable_export_cannot_reuse_a_clean_verification(self):
+        self.built()
+        self.history([{"iteration": 1, "clean": True, "blocking": []}])
+        before = TR.manifest_path(self.root, TRACK).read_bytes()
+        for source, prefix in ((None, ""), ("{", f"frame={URL}"), ("{}", f"revision={URL}")):
+            with self.subTest(source=source):
+                if source is not None:
+                    (self.root / "export.json").write_text(source, encoding="utf-8")
+                opened = self.directive(f"{prefix} file=export.json url=http://x/new")
+                done = self.run_(track=TRACK, finish=True)
+                self.assertEqual((done["outcome"], done["checked"]), ("blocked:no-requirement", False))
+                self.assertEqual((opened["startsAt"], opened["blocked"]), ("track", "no-requirement"))
+                self.assertIn("file=export.json", opened["why"][0])
+                self.assertEqual(TR.manifest_path(self.root, TRACK).read_bytes(), before)
+
+    def test_invalid_file_blocks_before_a_pull_and_stays_blocked_when_superseded(self):
+        self.repo()
+        got = self.directive(f"frame={URL} file=lost.json", track="STOR-101")
+        self.assertEqual(got["blocked"], "no-requirement")
+        self.history([{"iteration": 1, "clean": True, "blocking": []}])
+        got = self.directive("revision=https://pixso.example/new file=lost.json frame.extra=https://pixso.example/extra")
+        self.assertEqual(got["blocked"], "no-requirement")
+        self.assertIn("file=lost.json", got["why"][0])
+        self.assertEqual(self.directive()["closedPrevious"]["outcome"], "blocked:no-requirement")
+
     def test_track_conflict_never_overwrites(self):
         self.repo()
         before = TR.manifest_path(self.root, TRACK).read_bytes()
@@ -325,39 +363,68 @@ class Blocked(World):
         self.assertNotIn("blocked", got)
         self.assertEqual(got["pull"], ["main"], "ревизия — pull, а не конфликт")
 
-    def test_reordered_slim_resumes_without_a_conflict_or_repull(self):
+    def pixso_track(self):
         from test_pixso_pull import synth
         TB.init_repo(self.root)
         TB.write_ds(self.root, ["ModalHeader", "ModalAction"])
-        (self.root / "original.json").write_text(json.dumps(synth(1)), encoding="utf-8")
-        out = self.call("forge_ui_pixso_pull", track=TRACK, dslPath="original.json", frameUrl=URL)
-        pinned = (self.root / out["requirement"]["path"]).read_bytes()
+        export = self.root / "original.json"
+        export.write_text(json.dumps(synth(1)), encoding="utf-8")
+        out = self.call("forge_ui_pixso_pull", track=TRACK, dslPath=export.name, frameUrl=URL)
+        return export, self.root / out["requirement"]["path"]
+
+    def test_reordered_slim_resumes_without_a_conflict_or_repull(self):
+        _, req = self.pixso_track()
+        pinned = req.read_bytes()
         slim = json.loads(pinned, object_pairs_hook=lambda pairs: dict(reversed(pairs)))
         (self.root / "reordered.json").write_text(json.dumps(slim), encoding="utf-8")
         self.assertNotIn("blocked", self.directive(f"frame={URL} file=reordered.json"))
         self.assertFalse(self.directive(f"revision={URL} file=reordered.json").get("pull"))
 
-    def test_revision_needs_pull_until_the_registered_requirement_is_restored(self):
-        from test_pixso_pull import synth
-        TB.init_repo(self.root)
-        TB.write_ds(self.root, ["ModalHeader", "ModalAction"])
-        (self.root / "original.json").write_text(json.dumps(synth(1)), encoding="utf-8")
-        args = dict(track=TRACK, dslPath="original.json", frameUrl=URL)
-        out = self.call("forge_ui_pixso_pull", **args)
-        req = self.root / out["requirement"]["path"]
+    def test_finish_rechecks_the_directive_file_and_a_repaired_file_resumes(self):
+        export, _ = self.pixso_track()
+        body = export.read_bytes()
+        self.history([{"iteration": 1, "clean": True, "blocking": []}])
+        line = f"frame={URL} file={export.name}"
+        self.assertNotIn("blocked", self.directive(line))
+        export.unlink()
+        closed = self.run_(track=TRACK, finish=True)
+        self.assertEqual((closed["outcome"], closed["checked"]), ("blocked:no-requirement", False))
+        self.assertEqual(self.directive(line)["blocked"], "no-requirement")
+        export.write_bytes(body)
+        resumed = self.directive(line)
+        self.assertTrue(resumed["resumed"])
+        self.assertNotIn("blocked", resumed)
+        self.assertTrue(self.run_(track=TRACK, finish=True)["checked"])
+
+    def test_early_finish_and_supersession_do_not_accept_a_pending_revision(self):
+        self.pixso_track()
+        self.history([{"iteration": 1, "clean": True, "blocking": []}])
+        for close in ("finish", "superseded"):
+            self.assertEqual(self.directive(f"revision={URL}2")["pull"], ["main"])
+            if close == "finish":
+                self.assertFalse(self.run_(track=TRACK, finish=True)["checked"])
+            else:
+                self.assertNotEqual(self.directive()["closedPrevious"]["outcome"], "clean")
+
+    def test_frame_and_revision_need_pull_until_the_registered_requirement_is_restored(self):
+        export, req = self.pixso_track()
+        self.history([{"iteration": 1, "clean": True, "blocking": []}])
         for status in ("stale", "missing"):
             if status == "stale":
                 req.write_bytes(b'{}')
             else:
                 req.unlink()
-            for extra in ("", " file=original.json"):
-                with self.subTest(status=status, extra=extra):
-                    got = self.directive(f"revision={URL}{extra}")
-                    self.assertNotIn("blocked", got)
-                    self.assertEqual(got["startsAt"], "track")
-                    self.assertEqual(got["pull"], ["main"])
-            self.call("forge_ui_pixso_pull", **args)
-            self.assertFalse(self.directive(f"revision={URL} file=original.json").get("pull"))
+            for key in ("frame", "revision"):
+                for extra in ("", f" file={export.name}"):
+                    with self.subTest(status=status, key=key, extra=extra):
+                        got = self.directive(f"{key}={URL}{extra}")
+                        self.assertNotIn("blocked", got)
+                        self.assertEqual(got["startsAt"], "track")
+                        self.assertEqual(got["pull"], ["main"])
+                        self.assertFalse(self.run_(track=TRACK, finish=True)["checked"])
+            self.call("forge_ui_pixso_pull", track=TRACK, dslPath=export.name, frameUrl=URL)
+            for key in ("frame", "revision"):
+                self.assertFalse(self.directive(f"{key}={URL} file={export.name}").get("pull"))
 
     def test_finish_validates_the_reason(self):
         self.repo()

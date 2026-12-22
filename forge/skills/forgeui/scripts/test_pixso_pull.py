@@ -530,6 +530,46 @@ class Registration(Env):
                  "rasterPath": "new.png"},
                 {"frame": "other", "frameUrl": URL, "dslPath": "dsl.json"}]
 
+    def test_raster_only_requires_the_url_of_the_selected_frame(self):
+        self.swap_inputs()
+        before = self.track_files()
+        args = {"track": "STOR-100", "rasterPath": "new.png", "frameUrl": URL + "1"}
+        for extra in ({}, {"frame": "main"}):
+            with self.assertRaisesRegex(T.ToolError, "frameUrl"):
+                T.call("forge_ui_pixso_pull", self.root, dict(args, **extra))
+            self.assertEqual(self.track_files(), before)
+        T.call("forge_ui_pixso_pull", self.root, dict(args, frame="other"))
+        m = TR.load(self.root, "STOR-100")
+        self.assertEqual([TR.raster_info(self.root, m, name)["width"] for name in ("main", "other")], [100, 200])
+
+    def test_single_revision_copies_its_goal_before_moving_the_family(self):
+        import _testkit as K
+        goal = K.png_bytes(100, 50)
+        (self.root / "goal.png").write_bytes(goal)
+        self.pull(synth(1), rasterPath="goal.png")
+        base = self.req().parent
+        (base / "build-state.json").write_text('{"sections":[{"status":"done"}]}', encoding="utf-8")
+        alias = base.with_name("stor-100") / "visual-requirements.png"
+        if not alias.is_file():
+            alias = base / "assets" / "old-goal.png"
+            alias.parent.mkdir(exist_ok=True)
+            alias.write_bytes(goal)
+        out = self.pull(synth(1), url=URL + "1", rasterPath=alias.relative_to(self.root).as_posix())
+        self.assertEqual(out["mode"], "revision")
+        self.assertEqual((base / "visual-requirements.png").read_bytes(), goal)
+
+    def test_layout_preserves_literal_track_paths_in_design_data(self):
+        doc = synth(1)
+        doc["dsl"]["pixTreeDslNodes"][0]["name"] = ".forge-ui/tracks/STOR-100/assets/logo.svg"
+        self.pull(doc)
+        T.call("forge_ui_normalize", self.root, {"track": "STOR-100"})
+        names = (self.req().name, TR.RAW_FILE, TR.CANONICAL_FILE)
+        base = self.req().parent
+        before = [(base / name).read_bytes() for name in names]
+        self.pull(synth(1), frame="other", url=URL + "1")
+        self.assertEqual([(base / "frames/main" / name).read_bytes() for name in names], before)
+        self.assertEqual(TR.requirement_status(self.root, TR.load(self.root, "STOR-100")), "ok")
+
     def test_swapping_frame_urls_is_atomic_in_either_order(self):
         frames = self.swap_inputs()
         for requests in (frames, frames[::-1]):

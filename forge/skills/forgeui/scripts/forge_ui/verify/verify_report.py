@@ -37,7 +37,11 @@ def _state(path: Path) -> Optional[Dict[str, Any]]:
         data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
     except (OSError, ValueError, UnicodeDecodeError):
         return None
-    return data if isinstance(data, dict) and isinstance(data.get("history"), list) else None
+    if not isinstance(data, dict) or not isinstance(data.get("history"), list):
+        return None
+    if any(not isinstance(h, dict) or not isinstance(h.get("clean"), bool) for h in data["history"]):
+        return None
+    return data
 
 
 def accepted(root: Path, track: str) -> bool:
@@ -89,13 +93,19 @@ def _defect_line(d: Dict[str, Any]) -> str:
 
 
 def render(root: Path, manifest: dict) -> str:
+    from . import evidence as EV
     track = manifest["track"]
     consent = accepted(root, track)
-    frames = []
+    frames, outcomes, outdated = [], {}, {}
     for f in manifest.get("frames") or []:
-        st = _state(TR.frame_paths(root, manifest, f["name"])["verifyState"])
-        frames.append((f, (st or {}).get("history") or []))
-    outcomes = {f["name"]: frame_outcome(h) for f, h in frames}
+        name = f["name"]
+        paths = TR.frame_paths(root, manifest, name)
+        h = (_state(paths["verifyState"]) or {}).get("history") or []
+        frames.append((f, h))
+        reason = EV.problem(root, manifest, name, paths, h)
+        if reason:
+            outdated[name] = reason
+        outcomes[name] = "not-checked" if reason else frame_outcome(h)
     total = sum(len(h) for _f, h in frames)
     remaining = sum(len(h[-1].get("blocking") or []) for _f, h in frames if h)
     outcome = "clean" if frames and all(o == "clean" for o in outcomes.values()) else "defects-remaining"
@@ -112,6 +122,8 @@ def render(root: Path, manifest: dict) -> str:
         lines += [f"**Не проверялись:** {', '.join(unchecked)}.", ""]
     for f, h in frames:
         lines += [f"## frame: {f['name']}", ""]
+        if f["name"] in outdated:
+            lines += [f"**Требуется проверка.** {outdated[f['name']]}. Ниже сохранена история.", ""]
         if not h:
             lines += ["Кадр не проверялся: ни одной записанной итерации.", ""]
             continue

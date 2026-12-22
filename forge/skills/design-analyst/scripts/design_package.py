@@ -26,7 +26,8 @@ def write_json(path, value):
 
 
 def inside(base, relative):
-    if not isinstance(relative, str) or not relative or Path(relative).is_absolute():
+    if (not isinstance(relative, str) or not relative.strip() or Path(relative).is_absolute()
+            or ".." in Path(relative).parts or "\\" in relative or ":" in relative):
         raise ValueError("Нужен относительный путь файла")
     path = (base / relative).resolve()
     path.relative_to(base.resolve())
@@ -38,7 +39,8 @@ def validate_frames(frames):
         raise ValueError("Нужен непустой список frames")
     ids = []
     for frame in frames:
-        if not isinstance(frame, dict) or not re.fullmatch(r"UI-\d{2,}", frame.get("id", "")):
+        if (not isinstance(frame, dict) or not isinstance(frame.get("id"), str)
+                or not re.fullmatch(r"UI-[0-9]{2,61}", frame["id"])):
             raise ValueError("Кадру нужен стабильный ID UI-01")
         ids.append(frame["id"])
         if not isinstance(frame.get("name"), str) or not frame["name"].strip():
@@ -64,6 +66,23 @@ def validate_frames(frames):
                 raise ValueError("Неизвестный parent или цикл связей кадров")
             seen.add(current)
             current = parents[current]
+
+
+def pixso_import_problems(frames):
+    """Check the whole batch before a first pull can create a partial track."""
+    owners = {}
+    problems = []
+    for frame in frames:
+        if frame["format"] != "pixso-dsl":
+            continue
+        url = frame.get("url")
+        if not url or not re.fullmatch(r"https://\S+", url):
+            problems.append(f"{frame['id']}: для импорта Pixso нужна ссылка на кадр")
+        elif url in owners:
+            problems.append(f"{frame['id']} и {owners[url]}: одинаковый URL кадра Pixso")
+        else:
+            owners[url] = frame["id"]
+    return problems
 
 
 def validate_content(path, role):
@@ -109,9 +128,8 @@ def build(story_dir, descriptor):
             entries = [("source", original.get("source")), ("image", original.get("image"))]
             entries += [("asset", x) for x in original.get("assets", [])]
             for index, (role, raw_path) in enumerate(entries):
-                if raw_path is None:
-                    if role != "asset":
-                        frame[role] = None
+                if raw_path is None and role != "asset":
+                    frame[role] = None
                     continue
                 source = inside(descriptor.parent, raw_path)
                 data = validate_content(source, role)
@@ -159,10 +177,14 @@ def check(story_dir):
             problems.append(frame["id"] + ": " + limitation)
         for role in ("source", "image", "assets"):
             records = frame[role] if role == "assets" else [frame.get(role)]
+            if not isinstance(records, list):
+                raise ValueError("assets должен быть списком файлов")
             for record in records:
                 if record is None:
                     problems.append(frame["id"] + ": отсутствует " + role)
                     continue
+                if not isinstance(record, dict) or not isinstance(record.get("path"), str):
+                    raise ValueError(f"{frame['id']}: недопустимый путь {role}")
                 path = inside(design, record["path"])
                 data = validate_content(path, role)
                 if hashlib.sha256(data).hexdigest() != record["sha256"] or len(data) != record["bytes"]:
@@ -171,6 +193,7 @@ def check(story_dir):
             problems.append(frame["id"] + ": только изображение, точный импорт не подтверждён")
     return {"task": manifest["task"], "revision": revision, "frames": len(manifest["frames"]),
             "filesComplete": not problems, "problems": problems,
+            "pixsoImportProblems": pixso_import_problems(manifest["frames"]),
             "manifestSha256": hashlib.sha256(active).hexdigest()}
 
 
@@ -181,6 +204,8 @@ def stage(story_dir, project, expected_sha):
     verified = check(story_dir)
     if not verified["filesComplete"] or verified["manifestSha256"] != expected_sha:
         raise ValueError("Неполный пакет или изменился SHA-256 проверенного manifest")
+    if verified["pixsoImportProblems"]:
+        raise ValueError("; ".join(verified["pixsoImportProblems"]))
     inbox = inside(project, ".forge-ui/inbox")
     inbox.mkdir(parents=True, exist_ok=True)
     target = inbox / expected_sha
@@ -201,7 +226,7 @@ def stage(story_dir, project, expected_sha):
             for relative in files:
                 destination = staged / "design" / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(inside(design, str(relative)), destination)
+                shutil.copyfile(inside(design, relative.as_posix()), destination)
             if check(staged) != verified:
                 raise ValueError("Пакет изменился при переносе")
             staged.rename(target)

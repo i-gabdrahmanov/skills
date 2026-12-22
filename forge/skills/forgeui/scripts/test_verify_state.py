@@ -479,8 +479,10 @@ class Decisions(World):
 
 class Report(World):
     def second_frame(self):
+        from forge_ui import layout
         m = TR.load(self.root, self.TB.TRACK)
         TR.upsert_frame(m, "second", frameUrl="https://pixso.example/b?item-id=1:1")
+        layout.migrate(self.root, self.TB.TRACK, TR.get_frame(m, "main"))
         TR.save(self.root, m)
 
     def text(self):
@@ -554,6 +556,67 @@ class Report(World):
 
 
 class Gate(World):
+    def test_missing_or_inconsistent_defects_cannot_be_recorded_as_clean(self):
+        for source in ("compare", "code"):
+            for raw in (None, "{", '{"defects":[]}', '{"defects":[null]}'):
+                with self.subTest(source=source, raw=raw):
+                    d = self.fake_iteration(1, compare="defects", defects=[defect("a")],
+                                            code="fail", code_defects=[defect("b", "critical")])
+                    target = d / ("defects.json" if source == "compare" else "code-defects.json")
+                    if raw is None:
+                        target.unlink()
+                    else:
+                        target.write_text(raw, encoding="utf-8")
+                    with self.assertRaisesRegex(T.ToolError, "defects.json"):
+                        self.rec(1)
+                    self.assertTrue(VG.check(self.root, self.TB.TRACK)["problems"])
+        d = self.fake_iteration(1, compare="defects", defects=[defect("a")])
+        (d / "compare-summary.json").write_text('{"status":"defects","counts":{"defects":2}}', encoding="utf-8")
+        with self.assertRaisesRegex(T.ToolError, "defects.json"):
+            self.rec(1)
+
+    def test_gate_refuses_empty_tracks_and_corrupt_history(self):
+        TR.save(self.root, TR.new_manifest("EMPTY-1"))
+        self.assertTrue(VG.check(self.root, "EMPTY-1")["problems"])
+        for last in (None, {"clean": 1}, {"clean": "true"}):
+            with self.subTest(last=last):
+                (self.track_dir / "verify-state.json").write_text(json.dumps({"history": [last]}), encoding="utf-8")
+                self.assertIn("verify-state.json", VG.check(self.root, self.TB.TRACK)["problems"][0])
+
+    def test_completed_followups_must_be_recorded_in_the_order_opened(self):
+        self.fake_iteration(1)
+        self.rec(1)
+        self.opened()
+        self.assertFalse(VG.check(self.root, self.TB.TRACK)["problems"])
+        self.fake_iteration(2, compare="hard-gate-fail")
+        self.fake_iteration(3)
+        self.assertEqual(self.opened()["unrecordedIterations"], [2, 3])
+        self.assertTrue(VG.check(self.root, self.TB.TRACK)["problems"])
+        with self.assertRaisesRegex(T.ToolError, "итерацию 2"):
+            self.rec(3)
+        self.assertFalse(self.rec(2)["clean"])
+        self.assertTrue(self.rec(3)["clean"])
+        self.assertFalse(VG.check(self.root, self.TB.TRACK)["problems"])
+
+    def test_verification_is_bound_to_build_contents_and_implementation(self):
+        output = self.root / "screen.tsx"
+        output.write_bytes(b"first")
+        (self.track_dir / "build-state.json").write_text(
+            '{"sections":[{"status":"done","outputs":["screen.tsx"]}]}', encoding="utf-8")
+        self.fake_iteration(1)
+        self.rec(1)
+        self.assertFalse(VG.check(self.root, self.TB.TRACK)["problems"])
+        output.write_bytes(b"second")
+        self.assertTrue(VG.check(self.root, self.TB.TRACK)["problems"])
+        report = VR.render(self.root, TR.load(self.root, self.TB.TRACK))
+        self.assertIn("Требуется проверка", report)
+        self.assertIn("Итерация 1", report)
+        output.write_bytes(b"first")
+        self.assertFalse(VG.check(self.root, self.TB.TRACK)["problems"])
+        T.call("forge_ui_track_manifest", self.root, {"track": self.TB.TRACK, "set": {"implementation": {"url": "http://localhost/new"}}})
+        self.assertTrue(VG.check(self.root, self.TB.TRACK)["problems"])
+        self.assertTrue(self.state()["history"][0]["clean"])
+
     def run_gate(self):
         return subprocess.run([sys.executable, "-X", "utf8", str(GATE), "verify", "--project", str(self.root), "--feature", self.TB.TRACK],
                               capture_output=True, text=True, encoding="utf-8", timeout=60)

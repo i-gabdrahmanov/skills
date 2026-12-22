@@ -43,6 +43,28 @@ class DesignPackage(unittest.TestCase):
         self.story.rename(moved)
         self.assertEqual(package.check(moved)["frames"], 2)
 
+    def test_duplicate_pixso_urls_block_staging_before_the_first_pull(self):
+        self.spec["frames"].append(dict(self.spec["frames"][0], id="UI-02"))
+        checked = self.build()
+        self.assertTrue(checked["filesComplete"])
+        self.assertIn("UI-02", checked["pixsoImportProblems"][0])
+        with self.assertRaisesRegex(ValueError, "URL"):
+            package.stage(self.story, self.root, checked["manifestSha256"])
+        self.assertFalse((self.root / ".forge-ui/inbox").exists())
+        self.spec["frames"][1]["format"] = "figma-export"
+        self.assertFalse(self.build()["pixsoImportProblems"])
+
+    def test_frame_ids_and_asset_paths_are_portable(self):
+        frame = self.spec["frames"][0]
+        for key, value in (("id", "UI-１２"), ("id", "UI-" + "1" * 62), ("assets", [None]), ("assets", ["../icon.svg"])):
+            with self.subTest(value=value):
+                original = frame[key]
+                frame[key] = value
+                with self.assertRaises(ValueError):
+                    self.build()
+                frame[key] = original
+        self.assertFalse((self.story / "design/manifest.json").exists())
+
     def test_stage_verified_revision_in_sibling_front(self):
         front = self.root / "front"
         front.mkdir()

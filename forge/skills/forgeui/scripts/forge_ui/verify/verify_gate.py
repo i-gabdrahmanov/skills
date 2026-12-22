@@ -13,6 +13,7 @@ from typing import Any, Dict, List
 
 from .. import track as TR
 from . import verify_report as VR
+from . import evidence as EV
 
 
 def check(root: Any, track: str) -> Dict[str, Any]:
@@ -23,9 +24,12 @@ def check(root: Any, track: str) -> Dict[str, Any]:
         return {"problems": [f"трек «{track}» не найден (.forge-ui/tracks/{track}/track.yaml)"], "outcome": None, "frames": {}}
     problems: List[str] = []
     frames: Dict[str, str] = {}
+    if not manifest.get("frames"):
+        return {"problems": [f"в треке «{track}» нет кадров для проверки"], "outcome": None, "frames": {}}
     consent = VR.accepted(root, track)
     for f in manifest.get("frames") or []:
-        path = TR.frame_paths(root, manifest, f["name"])["verifyState"]
+        paths = TR.frame_paths(root, manifest, f["name"])
+        path = paths["verifyState"]
         try:
             data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
         except (OSError, ValueError, UnicodeDecodeError):
@@ -36,6 +40,11 @@ def check(root: Any, track: str) -> Dict[str, Any]:
         if not isinstance(history, list) or not history:
             problems.append(f"кадр «{f['name']}»: не проверялся — нет ни одной записанной итерации (forge_ui_verify_state → гейты → "
                             f"forge_ui_verify_state_record)")
+            frames[f["name"]] = "not-checked"
+            continue
+        why = EV.problem(root, manifest, f["name"], paths, history)
+        if why:
+            problems.append(f"кадр «{f['name']}»: {why}")
             frames[f["name"]] = "not-checked"
             continue
         last = history[-1]

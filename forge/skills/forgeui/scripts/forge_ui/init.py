@@ -11,6 +11,9 @@ forge_ui_init работает в два хода (спека §1.4, INV-A5, INV
 from __future__ import annotations
 
 import json
+import shutil
+import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -227,6 +230,26 @@ rules: []
 """
 
 
+def _publish(root: Path, files: Dict[Path, str]) -> None:
+    """Готовим комплект рядом с конфигом. Конфиг публикуется последним."""
+    directory = (root / C.CONFIG_REL).parent
+    directory.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=directory) as tmp, ExitStack() as undo:
+        for path, text in files.items():
+            (Path(tmp) / path.name).write_text(text, encoding="utf-8")
+        for path in files:
+            exists = path.exists()
+            if exists:
+                backup = Path(tmp) / (path.name + ".bak")
+                shutil.copy2(path, backup)
+            (Path(tmp) / path.name).replace(path)
+            if exists:
+                undo.callback(backup.replace, path)
+            else:
+                undo.callback(path.unlink, missing_ok=True)
+        undo.pop_all()
+
+
 def init(root: Path, answers: Dict[str, Any]) -> Dict[str, Any]:
     """Запись конфига по ответам. Отказ — {ok: False, problems: [...]}, ничего не записано."""
     root = Path(root)
@@ -240,7 +263,10 @@ def init(root: Path, answers: Dict[str, Any]) -> Dict[str, Any]:
             profile = code_style.render(root, answers["codeStyle"])
         except (ValueError, OSError) as e:
             return {"ok": False, "problems": [str(e)]}
-        (root / code_style.PROFILE).write_text(profile, encoding="utf-8")
+        try:
+            _publish(root, {root / code_style.PROFILE: profile})
+        except OSError as e:
+            return {"ok": False, "problems": [f"codeStyle: {e}"]}
         return {"ok": True, "written": [code_style.PROFILE],
                 "notes": ["профиль стиля обновлён; существующий конфиг сохранён"]}
     if cfg_path.exists():
@@ -252,13 +278,16 @@ def init(root: Path, answers: Dict[str, Any]) -> Dict[str, Any]:
     if output_problem:
         return {"ok": False, "problems": [output_problem]}
     answers = dict(answers)
+    conventions = answers.get("conventions", [])
+    if not isinstance(conventions, list) or any(not isinstance(p, str) or not p.strip() for p in conventions):
+        return {"ok": False, "problems": ["conventions: нужен список непустых строк"]}
     profile = None
     if "codeStyle" in answers:
         try:
             profile = code_style.render(root, answers["codeStyle"])
         except (ValueError, OSError) as e:
             return {"ok": False, "problems": [str(e)]}
-        answers["conventions"] = list(dict.fromkeys((answers.get("conventions") or []) + [code_style.PROFILE]))
+        answers["conventions"] = list(dict.fromkeys(conventions + [code_style.PROFILE]))
     text = render_config(answers)
     try:
         raw = yamlite.loads(text)
@@ -272,11 +301,10 @@ def init(root: Path, answers: Dict[str, Any]) -> Dict[str, Any]:
         problems.extend(f"недопустимое значение — {w}" for w in warnings)
     if problems:
         return {"ok": False, "problems": problems}
-    cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    cfg_path.write_text(text, encoding="utf-8")
+    files = {}
     written = [str(C.CONFIG_REL)]
     if profile is not None:
-        (root / code_style.PROFILE).write_text(profile, encoding="utf-8")
+        files[root / code_style.PROFILE] = profile
         written.append(code_style.PROFILE)
     map_path = root / C.MAP_REL
     notes: List[str] = []
@@ -284,10 +312,15 @@ def init(root: Path, answers: Dict[str, Any]) -> Dict[str, Any]:
         notes.append("профиль стиля отсутствует: заверши анализ через forge_ui_init(answers: {codeStyle: "
                      "{rules: [...], references: [...]}}) перед разработкой")
     if not map_path.exists():
-        map_path.write_text(render_map(answers), encoding="utf-8")
+        files[map_path] = render_map(answers)
         written.append(str(C.MAP_REL))
     else:
         notes.append("component-map.yaml уже есть — оставлен как был")
+    files[cfg_path] = text
+    try:
+        _publish(root, files)
+    except OSError as e:
+        return {"ok": False, "problems": [f"Не удалось записать файлы init: {e}"]}
     if not answers.get("libraryImport"):
         notes.append("пакет импорта библиотеки не задан — карта без library.import; импорты "
                      "не изобретаются, его спросят при первом резолве")

@@ -825,7 +825,8 @@ class TopLevel(Env):
               frame("f7", arts=["x"]),
               frame("f8", build=["done"]),
               frame("f9", plan="nope"),
-              frame("f10", canon="stale")]
+              frame("f10", canon="stale"),
+              frame("f11", build=["done"], verify=[dict(CLEAN[0], inputs={"url": "https://old.example"})])]
         self.track(*fs, story_spec=False)
         _write(self.root / ".forge-ui" / "tracks" / "BAD-1" / "track.yaml", "frames: [\n")
         st = status(self.root)

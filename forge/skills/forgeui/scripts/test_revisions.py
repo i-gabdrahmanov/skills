@@ -349,7 +349,12 @@ class Retire(World):
                   plan={"state": {"variable": "orderState", "screenValue": "idle", "value": "error", "toggle": {"named": "ошибка отправки"}}})
         self.build("err")
         self.assertTrue(ST.frame_built(self.paths("err")["buildState"])[0])
+        state = self.paths("err")["verifyState"]
+        state.write_text('{"schema":1,"history":[{"iteration":1,"clean":true}]}', encoding="utf-8")
         out = self.pull("err")
+        from forge_ui.verify import verify_gate
+        self.assertNotEqual(verify_gate.check(self.root, TRACK)["frames"]["err"], "clean")
+        self.assertTrue(json.loads(state.read_bytes())["history"][0]["clean"])
         self.assertEqual(out["mode"], "overwrite")
         f = TR.get_frame(self.manifest, "err")
         self.assertNotIn("baseline", f)

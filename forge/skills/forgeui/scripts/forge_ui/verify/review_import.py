@@ -203,13 +203,28 @@ def _same_choices(left: dict, right: dict) -> bool:
         return False
 
 
-def _check_legacy_track(report: dict, current: dict, stored: dict) -> None:
+def _check_other_frames(report: dict, current: dict, stored: dict, directory: Path) -> None:
     # Older exporters could replace a newer shared fix with an explicit but
     # stale false_positive, even when both source file hashes still match.
     others = report.get("otherFrames", [])
     if not isinstance(others, list) or any(not isinstance(f, str) for f in others):
         raise ReviewImportError("Некорректный список кадров исходного отчёта")
     frames = set(others)
+    # Older reports can omit the list. Include frames that depend on shared defaults
+    # even when neither decision file contains an explicit entry for them.
+    siblings = directory / "frames"
+    if siblings.is_dir():
+        frames.update(p.name for p in siblings.iterdir() if p.is_dir())
+    inherited = report.get("inherited", {})
+    if not isinstance(inherited, dict):
+        raise ReviewImportError("Некорректный список унаследованных решений")
+    for entries in inherited.values():
+        if not isinstance(entries, dict):
+            raise ReviewImportError("Некорректный список унаследованных решений")
+        for owners in entries.values():
+            if not isinstance(owners, list) or not all(isinstance(f, str) for f in owners):
+                raise ReviewImportError("Некорректные имена кадров унаследованных решений")
+            frames.update(owners)
     defaults = []
     for data in (current, stored):
         frames.update(data.get("reviewedFrames", []))
@@ -223,10 +238,11 @@ def _check_legacy_track(report: dict, current: dict, stored: dict) -> None:
         defaults.append(shared)
     for frame in sorted(frames - {report["frame"]}):
         if DEC.track_choices(current, frame) != DEC.track_choices(stored, frame):
-            raise ReviewImportError(f"Старый HTML изменил бы решения кадра «{frame}». "
+            raise ReviewImportError(f"Импорт HTML изменил бы решения кадра «{frame}». "
                                     "Сформируйте новый отчёт и перенесите замечания. Файл не изменён.")
     # Before otherFrames, a frame using only shared defaults could be invisible.
-    if "otherFrames" not in report and len(report["decisionBases"]) > 1 and not _same_choices(*defaults):
+    known = len(frames - {report["frame"]})
+    if len(report["decisionBases"]) > 1 and not known and not _same_choices(*defaults):
         raise ReviewImportError("Старый HTML изменил бы общие решения трека. "
                                 "Сформируйте новый отчёт и перенесите замечания. Файл не изменён.")
 
@@ -277,8 +293,8 @@ def _write_locked(output: Path, payload: dict, bases, report: dict) -> dict:
         revisions[frame] = latest + 1
         reviewed = sorted(set(metadata.get("reviewedFrames", [])) | set(payload.get("reviewedFrames", [])) | {frame})
         stored = dict(payload, reviewedFrames=reviewed, reviewRevisions=revisions)
-        if is_track and "inherited" not in report and (track is not None or len(bases) > 1):
-            _check_legacy_track(report, metadata, stored)
+        if is_track and (track is not None or len(bases) > 1):
+            _check_other_frames(report, metadata, stored, output.parent)
         data = (json.dumps(stored, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
         fd, tmp = tempfile.mkstemp(prefix=".review-", suffix=".tmp", dir=str(output.parent))
         with os.fdopen(fd, "wb") as stream:

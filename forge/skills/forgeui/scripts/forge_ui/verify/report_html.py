@@ -34,6 +34,7 @@ from .. import outline as OL
 from .. import track as TR
 from . import capture as CP
 from . import decisions as DEC
+from . import evidence as EV
 from . import state as ST
 
 FILE = "report.html"
@@ -123,11 +124,15 @@ def _latest_report(root: Path, manifest: Dict[str, Any], frame: str, from_dir: P
 def _frames_bar(root: Path, manifest: Dict[str, Any], current: str, from_dir: Path) -> List[Dict[str, Any]]:
     out = []
     for f in manifest.get("frames") or []:
-        st = ST._read(TR.frame_paths(root, manifest, f["name"])["verifyState"]) if TR.frame_paths(root, manifest, f["name"])["verifyState"].is_file() else None
+        paths = TR.frame_paths(root, manifest, f["name"])
+        st = ST._read(paths["verifyState"])
         hist = (st or {}).get("history") or []
+        reason = EV.problem(root, manifest, f["name"], paths, hist)
+        state = reason or ("не проверялся" if not hist else "чисто" if hist[-1]["clean"] else
+                           f"блокирующих: {len(hist[-1].get('blocking') or [])}")
         out.append({"name": f["name"], "current": f["name"] == current, "iterations": len(hist),
                     "href": None if f["name"] == current else _latest_report(root, manifest, f["name"], from_dir),
-                    "state": "не проверялся" if not hist else ("чисто" if hist[-1].get("clean") else f"блокирующих: {len(hist[-1].get('blocking') or [])}")})
+                    "state": state})
     return out
 
 
@@ -171,7 +176,7 @@ def collect(root: Any, track: str, frame: Optional[str], iteration_dir: Path) ->
     if not (iteration_dir / "actual.png").is_file():
         raise ReportError("в папке итерации нет actual.png: сначала forge_ui_screenshot в эту папку")
     summary = _json(iteration_dir / "compare-summary.json") or {}
-    facts = ST._derive(iteration_dir)
+    facts = ST._derive(iteration_dir, strict=False)  # неполную итерацию можно осмотреть до записи
     defects = facts["defects"] + [d for d in facts.get("visionDefects", []) if d["id"] not in {x["id"] for x in facts["defects"]}]
     decision_bases = {str(path.resolve()): DEC.file_version(path) for _, path in DEC.paths(root, manifest, f["name"])}
     try:
@@ -429,6 +434,7 @@ def render(data: Dict[str, Any], date: Optional[str] = None) -> str:
                    "reopened": data["decisionResult"]["reopened"],
                    "trackEntries": data["decisions"]["shared"],
                    "inherited": data["decisions"]["inherited"], "frameCount": len(data["frames"]),
+                   "otherFrames": [f["name"] for f in data["frames"] if not f["current"]],
                    "reviewRevision": data["decisions"].get("reviewRevisions", {}).get(data["frame"], 0) + 1,
                    "reviewedFrames": data["decisions"].get("reviewedFrames", []), "reviewRevisions": data["decisions"].get("reviewRevisions", {}),
                    "snapshots": {d["id"]: DEC.snapshot_of(d) for d in d_list}, "decisionsFile": data["decisions"]["decisions"], "marksFile": data["decisions"]["marks"],

@@ -98,6 +98,21 @@ class ReviewImport(unittest.TestCase):
         return ('<!doctype html><script type="application/json" id="report-data">' + script_json(report)
                 + '</script><script type="application/json" id="review-state">' + script_json(state) + '</script>')
 
+    def test_incomplete_modern_payload_cannot_erase_another_frame(self):
+        from forge_ui.verify import decisions as DEC
+        with tempfile.TemporaryDirectory() as td:
+            track = (Path(td) / DEC.FILE).resolve()
+            source = track.with_name("review.html")
+            payload = dict(schema=1, decisions=[], marks=[])
+            other = dict(id="a", frame="other", verdict="fix")
+            track.write_text(json.dumps(dict(payload, decisions=[other])), encoding="utf-8")
+            before = track.read_bytes()
+            fields = dict(otherFrames=["other"], inherited={}, trackEntries=dict(decisions={}, marks={}))
+            source.write_text(self.html(payload, {str(track): DEC.file_version(track)}, fields), encoding="utf-8")
+            with self.assertRaisesRegex(RI.ReviewImportError, "other"):
+                RI.extract(source, track)
+            self.assertEqual(track.read_bytes(), before)
+
     def test_legacy_track_import_cannot_revive_an_older_foreign_false_positive(self):
         from forge_ui.verify import decisions as DEC
         with tempfile.TemporaryDirectory() as td:

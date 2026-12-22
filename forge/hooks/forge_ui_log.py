@@ -198,6 +198,14 @@ def _result_info(result):
                         for field in ("code", "message", "reason"):
                             if isinstance(item.get(field), str):
                                 diagnostics.append(item[field])
+    frames = result.get("frames")
+    for frame in frames if isinstance(frames, list) else ():
+        if not isinstance(frame, dict) or not isinstance(frame.get("warnings"), list) or not frame["warnings"]:
+            continue
+        counts["warnings"] = counts.get("warnings", 0) + len(frame["warnings"])
+        outcomes.append("warning")
+        name = frame.get("frame") or frame.get("name") or "frame"
+        diagnostics.append(f"{name}: {frame['warnings'][0]}")
     for key in ("error", "reason"):
         if isinstance(result.get(key), str):
             diagnostics.append(result[key])

@@ -322,6 +322,16 @@ def read_seeds(root: Path, paths: Dict[str, Path]) -> Tuple[List[Dict[str, Any]]
         raise BuildStateError(f"{rel} не читается ({why}) — по неразбираемому плану не строят; {fix}")
     if data is None:
         raise BuildStateError("плана кадра нет — сборка идёт по plan.json: сначала шаг ui-design (forge_ui_plan_write, подпись плана)")
+    if data.get("projectReuse"):
+        from . import assembly_contract as AC
+        from . import canon as C
+        try:
+            node = C.read_canonical(paths["canonical"])["root"]
+        except (OSError, ValueError, KeyError) as e:
+            raise BuildStateError(f"projectReuse: не читается канон ({e})") from e
+        reuse, problems = AC.reuse(root, node, AC.input_from_plan(data))
+        if problems or reuse != data["projectReuse"]:
+            raise BuildStateError(f"{rel}: projectReuse устарел — проверь исходники компонентов и заново подпиши план")
     try:
         budget = OL.check_budget(data.get("weightBudget"))
     except OL.OutlineError:

@@ -383,6 +383,13 @@ def save(root: Path, manifest: dict) -> Path:
         previous = load(root, manifest["track"])
         if variants - {f["name"] for f in (previous or {}).get("frames", [])}:
             raise TrackError("имена новых кадров должны различаться без учёта регистра")
+    if any(frame_paths(root, manifest, f["name"])["verifyState"].is_file() for f in manifest["frames"]):
+        from .verify import evidence
+        previous, _ = load_safe(root, manifest["track"])
+        if previous:
+            with FrameEdit(root, manifest["track"]) as edit:
+                evidence.bind_legacy(root, previous, manifest, edit)
+                return _write_manifest(root, manifest)
     return _write_manifest(root, manifest)
 
 

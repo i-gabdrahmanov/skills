@@ -88,7 +88,8 @@ class Layout(World):
         it = self.fake_iteration(1, defects=[defect("a")])
         old = f".forge-ui/tracks/{self.TB.TRACK}/verify/iter-1"
         (it / "note.json").write_text(json.dumps({"iterationDir": old, "other": f".forge-ui/tracks/OTHER/verify/iter-1", "keep": f".forge-ui/tracks/{self.TB.TRACK}/frames/x/verify",
-                                                  "prose": f"см. {old}/actual.png и {old}"}), encoding="utf-8")
+                                                  "prose": f"см. {old}/actual.png и {old}", "name": old,
+                                                  "files": {"actual": f"{old}/actual.png"}}), encoding="utf-8")
         self.rec(1)
         state_before = self.state()
         self.assertEqual(state_before["history"][0]["dir"], old)
@@ -103,6 +104,8 @@ class Layout(World):
         self.assertEqual(st["history"][0]["dir"], new, "history[].dir переписан")
         note = json.loads((self.tdir / "frames/main/verify/iter-1/note.json").read_text(encoding="utf-8"))
         self.assertEqual(note["iterationDir"], new)
+        self.assertEqual(note["name"], old)
+        self.assertEqual(note["files"]["actual"], f"{new}/actual.png")
         self.assertEqual(note["prose"], f"см. {new}/actual.png и {new}", "и в середине строки, и на конце")
         self.assertEqual(note["other"], ".forge-ui/tracks/OTHER/verify/iter-1", "чужой трек не трогаем")
         self.assertEqual(note["keep"], f".forge-ui/tracks/{self.TB.TRACK}/frames/x/verify", "уже новый путь не переписывается второй раз")

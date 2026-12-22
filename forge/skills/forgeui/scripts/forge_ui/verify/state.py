@@ -32,7 +32,6 @@ INV-C21, C24, C25, C33, G4, G11, F12, F15).
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -42,6 +41,7 @@ from .. import svg_assets as SA
 from .. import track as TR
 from . import capture as CP
 from . import decisions as DEC
+from . import evidence as EV
 from . import implementation as IMPL
 from . import verify_report as VR
 
@@ -49,12 +49,10 @@ SCHEMA = 1
 GATES = ("compare", "code", "visualDiff", "review", "e2e")
 GATE_STATUS = ("pass", "fail", "skipped", "degraded")
 DECISIONS = ("clean", "fix_all", "fix_some", "stop")
-EXECUTED_MARKERS = ("snapshot.json", "compare-summary.json", "code-summary.json", "actual.png")
 BLOCKING_SEVERITY = ("critical", "major")
 KEEP = ("id", "code", "layer", "severity", "zone", "element", "message", "coverage", "lifecycle", "noise", "declined", "standing", "scope", "source",
         "decision", "designLink", "location", "rows", "rule", "prop", "design")
 MARK_KEEP = ("reported", "problem", "pin", "designPin", "side", "impl")     # ручная метка человека несёт в историю всю постановку и рамку (INV-C34)
-_ITER = re.compile(r"^iter-(\d+)$")
 
 
 class VerifyStateError(ValueError):
@@ -78,6 +76,10 @@ def load(path: Path, track: str, frame: str) -> Dict[str, Any]:
         return {"schema": SCHEMA, "track": track, "frame": frame, "history": []}
     if data.get("schema") != SCHEMA or not isinstance(data.get("history"), list):
         raise VerifyStateError(f"{path.name}: схема {data.get('schema')!r} или нет history[] — файл не наш, поверх него не пишу")
+    for item in data["history"]:
+        if (not isinstance(item, dict) or type(item.get("iteration")) is not int
+                or item["iteration"] < 1 or not isinstance(item.get("clean"), bool)):
+            raise VerifyStateError(f"{path.name}: повреждённая запись history[], проверьте iteration и clean")
     return data
 
 
@@ -90,20 +92,6 @@ def _rel(root: Path, p: Path) -> str:
         return p.resolve().relative_to(root.resolve()).as_posix()
     except ValueError:
         return p.as_posix()
-
-
-def _iter_dirs(verify_dir: Path) -> Dict[int, Path]:
-    out: Dict[int, Path] = {}
-    if verify_dir.is_dir():
-        for p in verify_dir.iterdir():
-            m = _ITER.match(p.name)
-            if m and p.is_dir():
-                out[int(m.group(1))] = p
-    return dict(sorted(out.items()))
-
-
-def _executed(d: Path) -> bool:
-    return any((d / n).is_file() for n in EXECUTED_MARKERS)
 
 
 def _json(path: Path) -> Optional[Dict[str, Any]]:
@@ -140,12 +128,12 @@ def open_iteration(root: Any, track: str, frame: Optional[str] = None) -> Dict[s
     history = state["history"]
     last_n = max((h["iteration"] for h in history), default=0)
     from .. import run as RUN
-    if RUN.mode_of(root, track)[0] == "autonomous" and history and history[-1].get("stop"):
+    unrecorded = EV.pending(paths["verify"], last_n)
+    if (RUN.mode_of(root, track)[0] == "autonomous" and history and history[-1].get("stop")
+            and not unrecorded and not EV.changed(root, manifest, f["name"], paths, history[-1])):
         raise VerifyStateError(f"автономный цикл кадра «{f['name']}» закончен на итерации {history[-1]['iteration']} "
                                f"({STOP_TEXT.get(history[-1]['stop'], history[-1]['stop'])}): новая итерация не открывается — "
                                f"закрой прогон forge_ui_run(track, finish: true)")
-    dirs = _iter_dirs(paths["verify"])
-    unrecorded = [n for n, d in dirs.items() if n > last_n and _executed(d)]
     warnings: List[str] = []
     if unrecorded:
         number = unrecorded[0]
@@ -217,10 +205,39 @@ def _gate_arg(name: str, v: Any) -> Dict[str, Any]:
     return out
 
 
-def _derive(iteration_dir: Path) -> Dict[str, Any]:
+def _defect_list(directory: Path, summary: dict, *, strict: bool, code: bool = False) -> list:
+    """Сверка результата до слияния по id и применения решений ревью."""
+    path = directory / ("code-defects.json" if code else "defects.json")
+    items = (_json(path) or {}).get("defects")
+    if not strict:
+        return [d for d in (items if isinstance(items, list) else []) if isinstance(d, dict) and isinstance(d.get("id"), str)]
+    status = summary.get("status")
+    counts = summary.get("stats" if code else "counts", {})
+    failed = status == ("fail" if code else "defects")
+    if status in ("hard-gate-fail", "recapture", "skipped"):
+        return []
+    error = f"{path.name}: список дефектов отсутствует или не соответствует сводке. Повтори проверку этой итерации"
+    if (status not in (("pass", "fail") if code else ("clean", "defects"))
+            or not isinstance(items, list) or not isinstance(counts, dict) or (failed and not items)):
+        raise VerifyStateError(error)
+    if any(not isinstance(d, dict) or not isinstance(d.get("id"), str) or not d["id"]
+           or d.get("severity") not in ("critical", "major", "minor") for d in items):
+        raise VerifyStateError(error)
+    ids = [d["id"] for d in items]
+    blocking = sum(is_blocking(d) and (not code or d["severity"] == "critical") for d in items)
+    if (len(set(ids)) != len(ids) or counts.get("defects", len(items)) != len(items)
+            or ("blocking" in counts and failed != bool(counts["blocking"]))
+            or counts.get("blocking", blocking) != blocking or summary.get("defectIds", ids) != ids):
+        raise VerifyStateError(error)
+    return items
+
+
+def _derive(iteration_dir: Path, *, strict: bool = True) -> Dict[str, Any]:
     """Факты итерации из артефактов движка: статусы compare / code, числа, дефекты обоих гейтов."""
     cmp_ = _json(iteration_dir / "compare-summary.json")
     code = _json(iteration_dir / "code-summary.json")
+    if strict and code is None and any((iteration_dir / name).exists() for name in ("code-summary.json", "code-defects.json")):
+        raise VerifyStateError("code-summary.json отсутствует или повреждён. Повтори forge_ui_code_compare")
     facts: Dict[str, Any] = {"compare": None, "code": None, "matchRate": None, "fidelity": None, "hardGate": None, "defects": [], "unverified": None,
                              "visualDiff": None, "review": None, "diffPercent": None, "reviewReport": None, "e2e": None}
     if cmp_ is None:
@@ -236,17 +253,16 @@ def _derive(iteration_dir: Path) -> Dict[str, Any]:
             facts["hardGate"] = True
         else:
             facts["compare"] = {"status": "fail", "reason": cmp_.get("reason") or "перезахват: снимок не годится для сравнения"}
-        for d in (_json(iteration_dir / "defects.json") or {}).get("defects") or []:
-            if isinstance(d, dict) and isinstance(d.get("id"), str):
-                facts["defects"].append(dict(d, source="dom"))
+        for d in _defect_list(iteration_dir, cmp_, strict=strict):
+            facts["defects"].append(dict(d, source="dom"))
     if code is None:
         facts["code"] = {"status": "skipped", "reason": "code-summary.json нет: forge_ui_code_compare в эту папку не вызывался"}
     else:
         st = code.get("status")
         facts["code"] = {"status": st if st in GATE_STATUS else "skipped", **({"reason": code["reason"]} if code.get("reason") else {})}
         have = {d["id"] for d in facts["defects"]}
-        for d in (_json(iteration_dir / "code-defects.json") or {}).get("defects") or []:
-            if isinstance(d, dict) and isinstance(d.get("id"), str) and d["id"] not in have:        # измеренное выигрывает у кода
+        for d in _defect_list(iteration_dir, code, strict=strict, code=True):
+            if d["id"] not in have:        # измеренное выигрывает у кода
                 facts["defects"].append(dict(d, source="code", zone=d.get("zone") or "deterministic"))
     diff = _json(iteration_dir / "visual-diff.json")
     if diff is not None and isinstance(diff.get("diffPercent"), (int, float)) and not isinstance(diff["diffPercent"], bool):
@@ -436,7 +452,10 @@ def record(root: Any, track: str, frame: Optional[str], iteration: Any, gates: A
     if iteration <= last_n:
         raise VerifyStateError(f"итерация {iteration} раньше последней записанной ({last_n}): история идёт вперёд")
     iteration_dir = paths["verify"] / f"iter-{iteration}"
-    if not iteration_dir.is_dir() or not _executed(iteration_dir):
+    pending = EV.pending(paths["verify"], last_n)
+    if pending and iteration != pending[0]:
+        raise VerifyStateError(f"сначала запиши исполненную итерацию {pending[0]}, затем итерацию {iteration}")
+    if not pending:
         raise VerifyStateError(f"в iter-{iteration} нет следов исполненных гейтов (snapshot.json / compare-summary.json): записывать нечего — "
                                f"запиши ту итерацию, номер которой назвал forge_ui_verify_state")
     if not isinstance(gates, dict) or set(gates) != set(GATES):
@@ -552,6 +571,10 @@ def record(root: Any, track: str, frame: Optional[str], iteration: Any, gates: A
             drift = IMPL.pin_problems(state["capture"], got_pin["recipe"], got_pin["viewport"])
             if drift:
                 warnings.append("захват этой итерации отличается от закреплённого прошлыми (INV-C23): " + "; ".join(drift))
+    try:
+        rec["inputs"] = EV.stamp(root, manifest, f["name"], paths)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise VerifyStateError(f"не удалось проверить состояние сборки и outputs: {e}") from e
     history.append(rec)
     _write(paths["verifyState"], state)
     report_path = VR.write(root, manifest)

@@ -276,16 +276,17 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
         summary = {k: result[k] for k in ("status", "reason", "treeRecognized", "matchRate", "ledger", "stats", "corroborated", "unverified",
                                           "designLocations", "standing") if k in result}
         summary["warnings"] = result["warnings"]
+        summary["defectIds"] = [d["id"] for d in result["defects"]]
         if model is not None:
             summary["sections"] = model["sections"]
             summary["dynamics"] = model["stats"]["dynamics"]
         summary["dismissalSamples"] = result["dismissals"][:SAMPLES]
-        _write(iteration_dir / "code-summary.json", summary)
         _write(iteration_dir / "code-findings.json", {"findings": result["findings"], "dismissals": result["dismissals"]})
         _write(iteration_dir / "code-defects.json", {"defects": result["defects"]})
         _write(iteration_dir / "code-model.json", {"forge_ui": {"version": "0.1.0", "role": "canonical", "sourceFormat": "code"},
                                                    "root": model["root"] if model else None, "locations": model["locations"] if model else {},
                                                    "dynamics": (model or {"markers": []})["markers"], "warnings": result["warnings"]})
+        _write(iteration_dir / "code-summary.json", summary)
         out = {k: result[k] for k in ("status", "reason", "treeRecognized", "matchRate", "stats", "ledger", "standing") if k in result}
         if capturing:
             out["pageBaseline"] = ("копии файлов страницы записаны в baseline/sources/: база снята целиком — дальше forge_ui_frame_baseline "

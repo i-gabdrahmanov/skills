@@ -11,6 +11,7 @@ import test_materialize as TM
 import test_match as MM
 import test_plan_contract as TP
 from forge_ui import assembly_contract as AC
+from forge_ui import build_gate as BG
 from forge_ui import canon as C
 from forge_ui import plan as PL
 from forge_ui import resolve as RS
@@ -143,6 +144,20 @@ class SignedPlanReuse(TP.Base):
         choice = {"id": "table", "decision": "reuse", "files": ["src/shared/Table.tsx"],
                   "reason": "supports required sorting", "component": "ProjectTable", "importPath": "src/shared/Table"}
         self.write_plan({"projectReuse": [choice]})
+        self.set_url()
+        self.assertTrue(self.contract()["ready"])
+        self.assertEqual(self.sign().returncode, 0)
+        self.assertTrue(self.contract()["signed"])
+        bs = self.call("forge_ui_build_state", track=TP.TRACK)
+        output = "src/Screen.tsx"
+        (self.root / output).write_text("export default () => null;", encoding="utf-8")
+        while bs["next"]:
+            sid = bs["next"]["sectionId"]
+            self.call("forge_ui_build_state_set", track=TP.TRACK, sectionId=sid, status="in_progress")
+            section = self.call("forge_ui_section", track=TP.TRACK, sectionId=sid, weightBudget=bs["weightBudget"])
+            bs = self.call("forge_ui_build_state_set", track=TP.TRACK, sectionId=sid, status="done",
+                           outputs=[output], hash=section["section"]["hash"])
+        self.assertFalse(BG.section_problems(self.root, TP.TRACK))
         ctx = RS.Ctx(self.root, TP.TRACK, None)
         state = ctx.state(RS.read_store(ctx.root, ctx.spath))
         self.assertEqual(PL.check_frame(self.root, ctx, state, TP.T._story_specs(self.root))["state"], "ok")
@@ -150,6 +165,9 @@ class SignedPlanReuse(TP.Base):
         result = PL.check_frame(self.root, ctx, state, TP.T._story_specs(self.root))
         self.assertEqual(result["state"], "stale")
         self.assertIn("переиспользования", result["detail"])
+        self.assertIn("projectReuse", " ".join(BG.section_problems(self.root, TP.TRACK)))
+        resumed = self.call("forge_ui_run", directive=f"forge-ui: track={TP.TRACK}")
+        self.assertIn("plan", resumed["blocked"])
 
 
 if __name__ == "__main__":

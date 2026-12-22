@@ -151,6 +151,11 @@ def t_capabilities(root: Path, args: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def t_init(root: Path, args: Dict[str, Any]) -> Dict[str, Any]:
+    if "context" in args:
+        try:
+            _check_args(args["context"], TOOLS["forge_ui_init"]["schema"]["properties"]["context"])
+        except ToolError as e:
+            raise ToolError(f"context: {e}") from e
     answers = args.get("answers")
     if answers is None:
         out = I.detect(root, args.get("context"))
@@ -207,7 +212,7 @@ def _track_summary(root: Path, manifest: Dict[str, Any]) -> Dict[str, Any]:
             "specs": manifest.get("specs") or [], "frames": frames}
 
 
-def t_track_manifest(root: Path, args: Dict[str, Any]) -> Dict[str, Any]:
+def t_track_manifest(root: Path, args: Dict[str, Any], *, expected_url: Optional[str] = None) -> Dict[str, Any]:
     try:
         track = TR.check_track_name(args["track"])
         if args.get("restoreBackup"):
@@ -244,6 +249,9 @@ def t_track_manifest(root: Path, args: Dict[str, Any]) -> Dict[str, Any]:
             with TR.FrameEdit(root, track) as edit:
                 if raster is not None:
                     target = TR.get_frame(manifest, frame)
+                    if expected_url is not None and target.get("frameUrl") != expected_url:
+                        raise ToolError(f"frameUrl не совпадает с адресом кадра «{target['name']}». "
+                                        "Укажите точное имя кадра в frame и его frameUrl. Растр не изменён.")
                     had_box = "frameBox" in target
                     raster_res = TR.attach_raster(root, manifest, frame, _rel_inside(root, raster), edit=edit,
                                                   keep_frame_box="frameBox" in (changes or {}))
@@ -307,7 +315,8 @@ def t_pixso_pull(root: Path, args: Dict[str, Any]) -> Dict[str, Any]:
         if "dslPath" not in args:
             if raster_path is None or "dslKind" in args:
                 raise ToolError("нужен dslPath — путь к файлу с DSL-экспортом кадра (внутри репо)")
-            out = t_track_manifest(root, {k: args[k] for k in ("track", "frame", "rasterPath") if k in args})
+            out = t_track_manifest(root, {k: args[k] for k in ("track", "frame", "rasterPath") if k in args},
+                                   expected_url=args.get("frameUrl"))
             out["mode"] = "raster-only"
             return out
         return PP.pull(root, args["track"], _path_inside(root, args["dslPath"]), args.get("frameUrl"),
