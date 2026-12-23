@@ -236,7 +236,7 @@ def _gather(root: Path, manifest: dict, f: dict) -> Tuple[Dict[str, Any], Dict[s
     data, why = _read_json(paths["verifyState"])
     if why is None and data is not _ABSENT:
         facts["verify"], why = _verify_fact(data)
-        if not why and data["history"] and facts["requirement"] == "ok":
+        if not why and data["history"] and facts["requirement"] in ("ok", "stale"):
             from .verify import evidence as EV
             stale = EV.problem(root, manifest, name, paths, data["history"])
             if stale:
@@ -257,7 +257,7 @@ def frame_status(root: Path, manifest: dict, f: dict) -> Tuple[Dict[str, Any], L
     warns: List[Warn] = []
 
     # требование: устарело (громче всего у собранного кадра без versions/), нет файла, нет записи
-    if facts.get("verifyStale"):
+    if facts.get("verifyStale") and req == "ok":
         warns.append(("verification-stale", f"{who}: {facts['verifyStale']}"))
     reqfile = paths["requirement"].name
     if req == "none":
@@ -359,7 +359,7 @@ def _frame_next(track: str, view: Dict[str, Any], facts: Dict[str, Any]) -> str:
         text = (f"{who} — итераций {v['iterations']}, последняя не чистая{blocking}: показать итог человеку и "
                 f"спросить «чинить / стоп» (чинить — переоткрыть ui-build)")
     if view.get("requirementStatus") in ("stale", "missing"):
-        text += f". Сначала warnings: requirement-{view['requirementStatus']}"
+        text += f". Сначала forge_ui_pixso_pull, см. warnings: requirement-{view['requirementStatus']}"
     return f"{step}: {text}"
 
 

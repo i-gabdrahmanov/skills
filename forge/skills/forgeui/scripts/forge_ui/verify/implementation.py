@@ -74,13 +74,28 @@ def pin_of(snapshot_capture: Any) -> Optional[Dict[str, Any]]:
     return {"recipe": snapshot_capture.get("recipe") or {}, "viewport": dict(snapshot_capture["viewport"])}
 
 
-def read_pin(verify_state: Path) -> Optional[Dict[str, Any]]:
+def active_pin(data: dict, frame: Optional[dict]) -> Optional[Dict[str, Any]]:
+    """Явная смена рецепта в манифесте обновляет рецепт, сохраняя размер окна."""
+    pin = data.get("capture") if isinstance(data, dict) else None
+    if not isinstance(pin, dict) or not all(k in pin for k in PIN_KEYS):
+        return None
+    history = data.get("history")
+    if frame and isinstance(history, list) and history and isinstance(history[-1], dict):
+        from . import evidence
+        previous = history[-1].get("inputs")
+        recipe = frame.get("open") or {}
+        prior = previous.get("open") if isinstance(previous, dict) else None
+        if (prior is not None and prior != evidence.digest(recipe)) or (prior is None and "open" in frame):
+            return dict(pin, recipe=recipe)
+    return pin
+
+
+def read_pin(verify_state: Path, frame: Optional[dict] = None) -> Optional[Dict[str, Any]]:
     try:
         data = json.loads(Path(verify_state).read_text(encoding="utf-8")) if Path(verify_state).is_file() else None
     except (OSError, ValueError, UnicodeDecodeError):
         return None
-    pin = data.get("capture") if isinstance(data, dict) else None
-    return pin if isinstance(pin, dict) and all(k in pin for k in PIN_KEYS) else None
+    return active_pin(data, frame)
 
 
 def pin_problems(pin: Optional[Dict[str, Any]], recipe: Dict[str, Any], viewport: Dict[str, Any]) -> List[str]:

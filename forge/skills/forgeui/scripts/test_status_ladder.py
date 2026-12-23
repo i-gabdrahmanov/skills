@@ -101,8 +101,15 @@ def _build_value(v):
     return v
 
 
-def _verify_value(v):
-    return {"history": v} if isinstance(v, list) else v
+def _verify_value(v, root, manifest, name):
+    from forge_ui.verify import evidence
+    if not isinstance(v, list):
+        return v
+    paths = TR.frame_paths(root, manifest, name)
+    history = list(v)
+    if history and isinstance(history[-1], dict) and "inputs" not in history[-1]:
+        history[-1] = dict(history[-1], inputs=evidence.stamp(root, manifest, name, paths))
+    return {"history": history}
 
 
 def make_track(root, frames, key=TRACK, implementation=DEFAULT_IMPL, registered=None, story_spec=True) -> dict:
@@ -151,7 +158,7 @@ def make_track(root, frames, key=TRACK, implementation=DEFAULT_IMPL, registered=
         if spec["build"] is not None:
             _write(paths["buildState"], _build_value(spec["build"]))
         if spec["verify"] is not None:
-            _write(paths["verifyState"], _verify_value(spec["verify"]))
+            _write(paths["verifyState"], _verify_value(spec["verify"], root, m, name))
         if spec["raster"] is True:
             _write(paths["dir"] / "visual-requirements.png", K.png_bytes(8, 8))
         elif spec["raster"] == "garbage":
@@ -251,7 +258,7 @@ ROWS = [
     ("verify: чистая, потом грязная", dict(build=DONE2, verify=CLEAN + DIRTY), "verifying", "ui-verify", ()),
     ("verify: грязная, потом чистая", dict(build=DONE2, verify=DIRTY + CLEAN), "clean", None, ()),
     ("verify: clean=true при непустых blocking — верим clean",
-     dict(build=DONE2, verify=[{"clean": True, "blocking": ["d1"]}]), "clean", None, ()),
+     dict(build=DONE2, verify=[{"iteration": 1, "clean": True, "blocking": ["d1"]}]), "clean", None, ()),
     # building РАНЬШЕ verify: стухшая секция возвращает проверенный кадр в сборку
     ("stale после чистого verify → building", dict(build=["done", "stale"], verify=CLEAN), "building", "ui-build", ()),
     ("pending после чистого verify → building", dict(build=["done", "pending"], verify=CLEAN), "building", "ui-build", ()),
@@ -263,7 +270,7 @@ ROWS = [
     ("файл требования пропал, остальное лежит", dict(req="missing", build=DONE2, verify=CLEAN), "empty", "ui-design", ()),
     ("записи требования нет, остальное лежит", dict(req="none", build=DONE2, verify=CLEAN), "empty", "ui-design", ()),
     ("verify без build-state", dict(verify=CLEAN), "planned", "ui-build", ()),
-    ("устаревшее требование ступень не понижает", dict(req="stale", build=DONE2, verify=CLEAN), "clean", None, ()),
+    ("устаревшее требование отменяет clean", dict(req="stale", build=DONE2, verify=CLEAN), "built", "ui-verify", ()),
     # битые / неожиданные state-файлы читаются как отсутствующие и называются
     ("канон: не JSON", dict(canon="corrupt"), "requirement", "ui-design", ("visual-requirements.canonical.json",)),
     ("plan.json: мусор", dict(plan="nope"), "normalized", "ui-design", ("plan.json",)),
@@ -287,7 +294,7 @@ ROWS = [
     ("verify-state: history не список", dict(build=DONE2, verify={"history": {}}), "built", "ui-verify", ("verify-state.json",)),
     ("verify-state: без history", dict(build=DONE2, verify={"iterations": 3}), "built", "ui-verify", ("verify-state.json",)),
     ("verify-state: у записи нет clean", dict(build=DONE2, verify=[{"iteration": 1}]), "built", "ui-verify", ("verify-state.json",)),
-    ("verify-state: clean строкой", dict(build=DONE2, verify=[{"clean": "true"}]), "built", "ui-verify", ("verify-state.json",)),
+    ("verify-state: clean строкой", dict(build=DONE2, verify=[{"iteration": 1, "clean": "true"}]), "built", "ui-verify", ("verify-state.json",)),
     ("verify-state: запись не объект", dict(build=DONE2, verify=["clean"]), "built", "ui-verify", ("verify-state.json",)),
     ("битые build и verify вместе", dict(build="x", verify="y"), "planned", "ui-build", ("build-state.json", "verify-state.json")),
 ]
@@ -374,10 +381,10 @@ class Ladder(Env):
         self.assertIn("verify-state.json", warning(st, "artifact-unreadable"))
 
     def test_blocking_count_shapes(self):
-        cases = [([{"clean": False, "blocking": ["d1", "d2", "d3"]}], 3), ([{"clean": False, "blocking": 4}], 4),
-                 ([{"clean": False, "blocking": 0}], 0),          # гейт не пройден при пустом списке дефектов
-                 ([{"clean": False, "blocking": True}], None), ([{"clean": False, "blocking": -1}], None),
-                 ([{"clean": False, "blocking": {"d": 1}}], None), ([{"clean": False}], None)]
+        cases = [([{"iteration": 1, "clean": False, "blocking": ["d1", "d2", "d3"]}], 3), ([{"iteration": 1, "clean": False, "blocking": 4}], 4),
+                 ([{"iteration": 1, "clean": False, "blocking": 0}], 0),          # гейт не пройден при пустом списке дефектов
+                 ([{"iteration": 1, "clean": False, "blocking": True}], None), ([{"iteration": 1, "clean": False, "blocking": -1}], None),
+                 ([{"iteration": 1, "clean": False, "blocking": {"d": 1}}], None), ([{"iteration": 1, "clean": False}], None)]
         for hist, expect in cases:
             with self.subTest(hist), tempfile.TemporaryDirectory() as tmp:
                 make_track(tmp, [frame(build=DONE2, verify=hist)])
@@ -491,7 +498,7 @@ class Warnings(Env):
         for part in ("«main»", TRACK, "изменён мимо pull", "forge_ui_pixso_pull"):
             self.assertIn(part, text)
         self.assertEqual(t["frames"][0]["requirementStatus"], "stale")
-        self.assertIn("Сначала warnings: requirement-stale", t["nextStep"])
+        self.assertIn("Сначала forge_ui_pixso_pull, см. warnings: requirement-stale", t["nextStep"])
 
     def test_stale_requirement_of_a_built_frame_is_the_loudest(self):
         self.track(frame("a", raster=False), frame("b", req="stale", build=["done"], url=PAGE))
@@ -969,16 +976,16 @@ class SampleFlow(Env):
         st = status(self.root)
         self.assertEqual((track_of(st, key)["stage"], codes(st)), ("built", []))
         self.assertEqual(track_of(st, key)["frames"][0]["url"], PAGE)
-        _write(paths["verifyState"], _verify_value(DIRTY))
+        _write(paths["verifyState"], _verify_value(DIRTY, self.root, TR.load(self.root, key), "main"))
         t = track_of(status(self.root), key)
         self.assertEqual((t["stage"], t["outcome"]), ("verifying", "defects-remaining"))
-        _write(paths["verifyState"], _verify_value(DIRTY + CLEAN))
+        _write(paths["verifyState"], _verify_value(DIRTY + CLEAN, self.root, TR.load(self.root, key), "main"))
         t = track_of(status(self.root), key)
         self.assertEqual((t["stage"], t["outcome"]), ("clean", "clean"))
-        # требование тронули мимо pull: кадр собран, версии нет — громче всего, а ступень не понижается
+        # требование тронули мимо pull: кадр собран, версии нет — громче всего, нужна новая проверка
         paths["requirement"].write_text(paths["requirement"].read_text(encoding="utf-8") + " ", encoding="utf-8")
         st = status(self.root)
-        self.assertEqual(track_of(st, key)["stage"], "clean")
+        self.assertEqual(track_of(st, key)["stage"], "built")
         self.assertEqual(codes(st), ["requirement-stale-built"])
         self.assertTrue(st["warnings"][0].startswith("requirement-stale-built:"))
 

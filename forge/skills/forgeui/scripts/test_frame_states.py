@@ -493,6 +493,20 @@ class OnDisk(World):
         out = T.call("forge_ui_verify_compare", self.root, {"track": self.TB.TRACK, "frame": "main", "iterationDir": it.relative_to(self.root).as_posix()})
         self.assertNotIn("state", out)
 
+    def test_shared_table_is_outside_state_plan(self):
+        from forge_ui.verify import evidence
+        base, state = screen_root(), error_state()
+        for node in (base, state):
+            node["children"][1]["children"][0]["name"] = "Table"
+        self.TB.set_canon(self.root, base)
+        self.set_state_canon(state)
+        self.finish_resolve()
+        self.write_plan(self.good())
+        self.assertEqual(self.call("forge_ui_build_state")["progress"], "0/3")
+        manifest = TR.load(self.root, self.TB.TRACK)
+        paths = TR.frame_paths(self.root, manifest, "error")
+        self.assertTrue(evidence.measurement(self.root, manifest, "error", paths))
+
     def test_the_build_state_of_a_state_frame_follows_the_regions_and_goes_stale_with_one(self):
         self.finish_resolve()
         self.write_plan(self.good())

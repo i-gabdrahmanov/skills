@@ -104,6 +104,123 @@ class World(unittest.TestCase):
         return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=60)
 
 
+class ReviewEvidence(World):
+    def test_interrupted_skipped_code_and_e2e(self):
+        d = self.fake_iteration(1, code="skipped", code_defects=[defect("bad", "critical")])
+        with self.assertRaisesRegex(T.ToolError, "code-defects"):
+            self.rec(1)
+        self.fake_iteration(1, code="skipped")
+        self.rec(1)
+        second = self.verify / "iter-2"
+        second.mkdir()
+        (second / "e2e-defects.json").write_text(json.dumps({"defects": [defect("test")]}), encoding="utf-8")
+        self.assertEqual(self.opened()["unrecordedIterations"], [2])
+        self.assertTrue(VG.check(self.root, self.TB.TRACK)["problems"])
+        self.fake_iteration(2)
+        with self.assertRaisesRegex(T.ToolError, "e2e-summary"):
+            self.rec(2)
+
+    def test_capture_must_match_target_recipe_and_compared_snapshot(self):
+        from forge_ui.verify import evidence
+        manifest = TR.load(self.root, self.TB.TRACK)
+        recipe = {"actions": [{"verb": "click", "selector": "#change"}]}
+        url = "http://localhost/page"
+        TR.upsert_frame(manifest, "main", url=url, open=recipe)
+        TR.save(self.root, manifest)
+        paths = TR.frame_paths(self.root, manifest, "main")
+        d = self.fake_iteration(1)
+        args = {"track": self.TB.TRACK, "iterationDir": d.relative_to(self.root).as_posix()}
+        snap = snapshot(["Заголовок", "Описание"])
+        snap["inputs"] = evidence.measurement(self.root, manifest, "main", paths)
+        for target, actions in [(url + "/other", recipe), (url, {}), (url, recipe)]:
+            snap["capture"] = {"fingerprint": "captured", "url": target, "recipe": actions}
+            (d / "snapshot.json").write_text(json.dumps(snap), encoding="utf-8")
+            T.call("forge_ui_verify_compare", self.root, args)
+            if target != url or actions != recipe:
+                with self.assertRaisesRegex(T.ToolError, "манифест"):
+                    self.rec(1)
+        snap["capture"]["waitMs"] = 9000
+        (d / "snapshot.json").write_text(json.dumps(snap), encoding="utf-8")
+        self.assertIn("повтори forge_ui_verify_compare", self.opened()["nextStep"])
+        with self.assertRaisesRegex(T.ToolError, "повтори forge_ui_verify_compare"):
+            self.rec(1)
+        T.call("forge_ui_verify_compare", self.root, args)
+        self.assertTrue(self.rec(1)["clean"])
+        args["iterationDir"] = args["iterationDir"].replace("iter-1", "ITER-1")
+        with self.assertRaises(T.ToolError):
+            T.call("forge_ui_verify_compare", self.root, args)
+
+    def test_browser_probes_and_recapture_cannot_close_the_iteration(self):
+        from test_screenshot import Site, skip_without_browser
+        skip_without_browser(self)
+        site = Site()
+        self.addCleanup(site.close)
+        html = '<main id="root"><h1 id="title">Заголовок</h1><p>Описание</p></main>'
+        other = site.put(html)
+        url = site.put(html + """<button id="change" onclick="document.getElementById('title').textContent='Ошибка'">Change</button>""")
+        manifest = TR.load(self.root, self.TB.TRACK)
+        recipe = {"clipSelector": "#root", "actions": [{"verb": "click", "selector": "#change"}]}
+        TR.upsert_frame(manifest, "main", url=url, open=recipe)
+        TR.save(self.root, manifest)
+        args = {"track": self.TB.TRACK, "iterationDir": self.opened()["iterationDir"]}
+
+        def shoot(target, wait, **opening):
+            result = T.call("forge_ui_screenshot", self.root, dict(args, url=target, waitMs=wait, **opening))
+            self.assertTrue(result["ready"])
+
+        for target in (other, url):
+            shoot(target, 5000, clipSelector="#root")
+            T.call("forge_ui_verify_compare", self.root, args)
+            with self.assertRaisesRegex(T.ToolError, "манифест"):
+                self.rec(1)
+        shoot(url, 5000, **recipe)
+        T.call("forge_ui_verify_compare", self.root, args)
+        shoot(url, 6000, **recipe)
+        with self.assertRaisesRegex(T.ToolError, "повтори forge_ui_verify_compare"):
+            self.rec(1)
+        T.call("forge_ui_verify_compare", self.root, args)
+        self.assertFalse(self.rec(1)["clean"])
+
+    def test_changed_target_and_recorded_comparison(self):
+        d = self.fake_iteration(1)
+        (d / "snapshot.json").write_text(json.dumps(snapshot(["Заголовок", "Описание"])), encoding="utf-8")
+        args = {"track": self.TB.TRACK, "iterationDir": d.relative_to(self.root).as_posix()}
+        T.call("forge_ui_verify_compare", self.root, args)
+        manifest = TR.load(self.root, self.TB.TRACK)
+        TR.upsert_frame(manifest, "main", url="http://localhost/new")
+        TR.save(self.root, manifest)
+        self.assertIn("forge_ui_screenshot", self.opened()["nextStep"])
+        with self.assertRaisesRegex(T.ToolError, "входы изменились"):
+            self.rec(1)
+        T.call("forge_ui_verify_compare", self.root, args)
+        self.rec(1)
+        with self.assertRaisesRegex(T.ToolError, "уже записана"):
+            T.call("forge_ui_verify_compare", self.root, args)
+
+    def test_decision_scope_recipe_and_incomplete_history(self):
+        self.fake_iteration(1, compare="defects", defects=[defect("a", "critical")])
+        self.write_decisions([{"id": "a", "verdict": "false_positive"}])
+        self.rec(1)
+        self.assertFalse(VG.check(self.root, self.TB.TRACK)["problems"])
+        self.write_decisions([{"id": "a", "verdict": "fix"}])
+        self.assertTrue(VG.check(self.root, self.TB.TRACK)["problems"])
+        self.write_decisions([{"id": "a", "verdict": "false_positive"}])
+        from forge_ui.verify import evidence
+        manifest = TR.load(self.root, self.TB.TRACK)
+        frame = TR.get_frame(manifest, "main")
+        paths = TR.frame_paths(self.root, manifest, "main")
+        last = self.state()["history"][-1]
+        for key, value in [("scope", "page"), ("open", {"actions": [{"click": "#other"}]})]:
+            frame[key] = value
+            self.assertTrue(evidence.changed(self.root, manifest, "main", paths, last))
+            del frame[key]
+        for key in ("inputs", "iteration"):
+            item = last.copy()
+            del item[key]
+            self.assertTrue(evidence.problem(self.root, manifest, "main", paths, [item]))
+
+
+
 class Numbering(World):
     def test_first_iteration_and_idempotent_repeat(self):
         a = self.opened()

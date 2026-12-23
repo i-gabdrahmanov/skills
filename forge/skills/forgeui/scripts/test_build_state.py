@@ -506,7 +506,11 @@ class StaleDetection(World):
 
     def test_a_stale_section_after_a_clean_verification_returns_the_frame_to_building(self):
         self.built_world()
-        (self.root / TRACK_DIR / "verify-state.json").write_text(json.dumps({"history": [{"clean": True, "blocking": 0}]}), encoding="utf-8")
+        from forge_ui.verify import evidence
+        manifest = TR.load(self.root, TRACK)
+        paths = TR.frame_paths(self.root, manifest, None)
+        last = {"iteration": 1, "clean": True, "blocking": 0, "inputs": evidence.stamp(self.root, manifest, None, paths)}
+        paths["verifyState"].write_text(json.dumps({"history": [last]}), encoding="utf-8")
         self.assertEqual(self.stage(), "clean")
         self.replan(screen(edited=("p1",)))
         self.bs()

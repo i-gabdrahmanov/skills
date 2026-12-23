@@ -292,6 +292,8 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
     paths = TR.frame_paths(root, manifest, f["name"])
     if not CP.iteration_dir_ok(paths, iteration_dir):
         raise ReferenceError_(f"iterationDir: папка итерации лежит под «verify» (или «baseline») кадра, а не «{iteration_dir}»")
+    from . import evidence as EV
+    EV.ensure_writable(paths, iteration_dir, ReferenceError_)
     if not paths["canonical"].is_file():
         raise ReferenceError_("у кадра нет канона: эталон строить не из чего (его строит forge_ui_normalize)")
     try:

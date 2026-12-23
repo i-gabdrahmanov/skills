@@ -345,6 +345,8 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, review
     paths = TR.frame_paths(root, manifest, f["name"])
     if not CP.iteration_dir_ok(paths, iteration_dir):
         raise ReviewError(f"iterationDir: папка итерации лежит под «verify» (или «baseline») кадра, а не «{iteration_dir}»")
+    from . import evidence as EV
+    EV.ensure_writable(paths, iteration_dir, ReviewError)
     cfg = CFG.load(root)["config"]["verify"]
     report_path = (iteration_dir / FILE_MD).relative_to(root).as_posix()
     if prepare not in (None, "jpeg"):

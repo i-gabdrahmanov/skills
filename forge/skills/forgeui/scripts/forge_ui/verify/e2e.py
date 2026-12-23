@@ -232,13 +232,6 @@ def _write(path: Path, data: Dict[str, Any]) -> None:
     CP._atomic_write(path, (json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8"))
 
 
-def _skipped(iteration_dir: Path, reason: str, **extra: Any) -> Dict[str, Any]:
-    out = {"status": "skipped", "ran": False, "reason": reason, "nextStep": "e2e-гейт: skipped — " + reason + "; в gates e2e — skipped с этой причиной, вслух", **extra}
-    _write(iteration_dir / SUMMARY, out)
-    _write(iteration_dir / DEFECTS, {"defects": []})
-    return out
-
-
 def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, spec: Dict[str, Any], *, runner: Optional[Runner] = None,
         timeout: float = RUN_TIMEOUT) -> Dict[str, Any]:
     """`forge_ui_e2e_run`: гейт e2e итерации."""
@@ -250,20 +243,39 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, spec: 
     paths = TR.frame_paths(root, manifest, f["name"])
     if not CP.iteration_dir_ok(paths, iteration_dir):
         raise E2eError(f"iterationDir: папка итерации лежит под «verify» (или «baseline») кадра, а не «{iteration_dir}»")
+    from . import evidence as EV
+    EV.ensure_writable(paths, iteration_dir, E2eError)
     iteration_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        measured = EV.measurement(root, manifest, f["name"], paths)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise E2eError(f"Не удалось проверить входы: {exc}") from exc
+    marker = iteration_dir / "e2e.pending"
+    CP._atomic_write(marker, b"pending")
+
+    def finish(out, defects):
+        _write(iteration_dir / DEFECTS, {"defects": defects})
+        _write(iteration_dir / SUMMARY, dict(out, inputs=measured))
+        marker.unlink()
+        return out
+
+    def skipped(reason, **extra):
+        return finish({"status": "skipped", "ran": False, "reason": reason,
+                       "nextStep": "e2e-гейт: skipped — " + reason + "; в gates e2e — skipped с этой причиной, вслух", **extra}, [])
+
     pl = plan(root, track, spec)
     if "gate" in pl:
-        return _skipped(iteration_dir, pl["gate"]["reason"], files=[])
+        return skipped(pl["gate"]["reason"], files=[])
     files = [s["file"] for s in pl["scenarios"] if "skip" not in s]
     present = [x for x in files if (root / x).is_file()]
     missing = [x for x in files if x not in present]
     if not present:
-        return _skipped(iteration_dir, "сценарии есть, а тестов нет: ни одного файла плана не написано — напиши их (forge_ui_e2e_plan) и повтори", files=[], notWritten=missing)
+        return skipped("сценарии есть, а тестов нет: ни одного файла плана не написано — напиши их (forge_ui_e2e_plan) и повтори", files=[], notWritten=missing)
     pw = CA._playwright(root)
     if not pw["found"] and not pw["installed"]:
-        return _skipped(iteration_dir, "в package.json репо нет @playwright/test — прогонять нечем (ничего не ставлю: это решение команды)", files=present, notWritten=missing)
+        return skipped("в package.json репо нет @playwright/test — прогонять нечем (ничего не ставлю: это решение команды)", files=present, notWritten=missing)
     if not pw["installed"]:
-        return _skipped(iteration_dir, "@playwright/test объявлен в package.json, но не установлен (нет node_modules/@playwright/test) — установи зависимости сам, я не ставлю",
+        return skipped("@playwright/test объявлен в package.json, но не установлен (нет node_modules/@playwright/test) — установи зависимости сам, я не ставлю",
                         files=present, notWritten=missing)
     junit = iteration_dir / JUNIT
     if junit.exists():
@@ -271,13 +283,11 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, spec: 
     rc, tail, timed_out = (runner or run_playwright)(root, present, junit, timeout)
     out: Dict[str, Any] = {"files": present, "notWritten": missing, "ran": True}
     if rc is None and not timed_out:
-        return _skipped(iteration_dir, f"прогон не запустился: {tail}", files=present, notWritten=missing)
+        return skipped(f"прогон не запустился: {tail}", files=present, notWritten=missing)
     if timed_out:
         out.update(status="fail", reason=f"прогон не уложился в {int(timeout)} с и остановлен — это не «прошёл»; хвост вывода: {tail.strip()[-300:] or 'пусто'}")
         out["nextStep"] = "e2e упал по времени: найди зависание (webServer, ожидание) — гейт fail, итерация не чистая"
-        _write(iteration_dir / SUMMARY, out)
-        _write(iteration_dir / DEFECTS, {"defects": []})
-        return out
+        return finish(out, [])
     parsed: Optional[Dict[str, Any]] = None
     if junit.is_file():
         try:
@@ -304,6 +314,4 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, spec: 
     out["defects"] = len(defects)
     out["nextStep"] = ("e2e: все тесты прошли" if out["status"] == "pass" else
                        "e2e упал: падения — дефекты итерации (zone: e2e, у каждого file:line); чини код или тест по ТЕКСТУ падения, не глуши и не удаляй тесты")
-    _write(iteration_dir / SUMMARY, out)
-    _write(iteration_dir / DEFECTS, {"defects": defects})
-    return out
+    return finish(out, defects)

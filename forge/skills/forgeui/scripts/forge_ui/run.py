@@ -153,6 +153,9 @@ def _file_sha(root: Path, rel: str, manifest: dict, frame: Optional[dict]) -> Tu
         path = (root / rel).resolve()
         if not path.is_relative_to(root.resolve()):
             return None, f"file={rel}: путь выходит за корень репо"
+        from . import layout
+        path = layout.redirect(root, path).resolve()
+        path.relative_to(root.resolve())
         doc = PP._read_source(path)
         slim_doc, _rep = S.slim(doc)
         _, sha = PP.requirement_data(root, manifest, frame, slim_doc)
@@ -201,7 +204,14 @@ def _conflicts_and_pulls(root: Path, manifest: Optional[dict], frames: Dict[str,
             if status != "ok":
                 pulls.append(name)
     for name, f in sorted(have.items()):
-        url = (frames.get(name) or {}).get("frame")
+        slot = frames.get(name) or {}
+        if not any(slot.get(key) for key in ("frame", "revision", "file")):
+            try:
+                if TR.requirement_status(root, manifest, name) == "stale":
+                    pulls.append(name)
+            except OSError:
+                missing.append(f"не читается требование кадра «{name}»")
+        url = slot.get("frame")
         if url is None:
             continue
         other = next((x for x in have.values() if x is not f and x.get("frameUrl") == url), None)

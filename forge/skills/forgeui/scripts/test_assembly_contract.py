@@ -161,13 +161,31 @@ class SignedPlanReuse(TP.Base):
         ctx = RS.Ctx(self.root, TP.TRACK, None)
         state = ctx.state(RS.read_store(ctx.root, ctx.spath))
         self.assertEqual(PL.check_frame(self.root, ctx, state, TP.T._story_specs(self.root))["state"], "ok")
+        from forge_ui import track as TR
+        from forge_ui.verify import evidence
+        manifest = TR.load(self.root, TP.TRACK)
+        paths = TR.frame_paths(self.root, manifest, None)
+        name = TR.get_frame(manifest, None)["name"]
+        last = {"iteration": 1, "clean": True, "inputs": evidence.stamp(self.root, manifest, name, paths)}
+        paths["verifyState"].write_text(json.dumps({"schema": 1, "history": [last]}), encoding="utf-8")
+        original = paths["plan"].read_bytes()
+        incomplete = json.loads(original)
+        del incomplete["projectReuse"]
+        paths["plan"].write_text(json.dumps(incomplete), encoding="utf-8")
+        self.assertIn("projectReuse", " ".join(BG.section_problems(self.root, TP.TRACK)))
+        paths["plan"].write_bytes(original)
+        self.assertEqual(self.call("forge_ui_run", track=TP.TRACK)["startsAt"], "done")
         source.write_text("export const ProjectTable = ({columns}) => null;", encoding="utf-8")
+        self.assertFalse(self.call("forge_ui_run", track=TP.TRACK, finish=True)["checked"])
         result = PL.check_frame(self.root, ctx, state, TP.T._story_specs(self.root))
         self.assertEqual(result["state"], "stale")
         self.assertIn("переиспользования", result["detail"])
         self.assertIn("projectReuse", " ".join(BG.section_problems(self.root, TP.TRACK)))
         resumed = self.call("forge_ui_run", directive=f"forge-ui: track={TP.TRACK}")
         self.assertIn("plan", resumed["blocked"])
+        self.write_plan({"projectReuse": [choice]})
+        self.assertEqual(self.sign().returncode, 0)
+        self.assertEqual(self.call("forge_ui_run", track=TP.TRACK)["startsAt"], "verify")
 
 
 if __name__ == "__main__":

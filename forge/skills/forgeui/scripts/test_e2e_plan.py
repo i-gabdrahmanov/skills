@@ -409,6 +409,30 @@ class Run(World):
         g["e2e"] = e2e
         return T.call("forge_ui_verify_state_record", self.root, {"track": self.TB.TRACK, "iteration": 1, "gates": g})
 
+    def test_interrupted_rerun_cannot_reuse_pass(self):
+        self.tests("ui-spec-1.e2e.spec.ts")
+        self.playwright()
+        self.go(self.runner(JUNIT_PASS, rc=0))
+        with mock.patch.object(E, "_write", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self.go(self.runner(JUNIT_FAIL))
+        with self.assertRaisesRegex(T.ToolError, "forge_ui_e2e_run"):
+            self.record("pass")
+        self.go(self.runner(JUNIT_FAIL))
+        self.assertFalse(self.record("pass")["clean"])
+
+    def test_e2e_rejects_ambiguous_iteration_and_stale_target(self):
+        self.tests("ui-spec-1.e2e.spec.ts")
+        self.playwright()
+        original = self.it
+        self.it = original.parent / "iter-02"
+        with self.assertRaisesRegex(E.E2eError, "iterationDir"):
+            self.go(self.runner(JUNIT_FAIL))
+        self.it = original
+        self.go(self.runner(JUNIT_PASS, rc=0))
+        T.call("forge_ui_track_manifest", self.root, {"track": self.TB.TRACK, "frame": "main", "set": {"url": "http://localhost/new"}})
+        with self.assertRaisesRegex(T.ToolError, "forge_ui_e2e_run"):
+            self.record("pass")
+
     def test_the_record_takes_the_status_and_the_failures_from_the_run(self):
         self.tests("ui-spec-1.e2e.spec.ts", "ui-spec-2.e2e.spec.ts")
         self.playwright()

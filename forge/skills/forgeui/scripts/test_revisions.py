@@ -226,6 +226,17 @@ class World(unittest.TestCase):
 
 
 class Retire(World):
+    def test_shared_table_is_outside_revision_plan(self):
+        from forge_ui.verify import evidence
+        self.built_v1()
+        node = v2()
+        node["children"][2]["name"] = "Table"
+        self.revise(node)
+        self.resolve()
+        self.plan()
+        self.call("forge_ui_build_state")
+        self.assertTrue(evidence.measurement(self.root, self.manifest, "main", self.paths()))
+
     def test_failed_save_restores_built_frame_with_its_goal(self):
         from unittest import mock
         self.built_v1()
@@ -527,6 +538,13 @@ class PlanAndBuild(World):
         self.revise()
         self.resolve()
         self.plan()
+
+    def test_inherited_output_invalidates_verification(self):
+        from forge_ui.verify import evidence
+        paths = self.paths()
+        before = evidence.measurement(self.root, self.manifest, "main", paths)
+        (self.root / self.v1_files["bsave"]).write_text("// changed", encoding="utf-8")
+        self.assertNotEqual(evidence.measurement(self.root, self.manifest, "main", paths), before)
 
     def plan_json(self):
         return json.loads(self.paths()["plan"].read_text(encoding="utf-8"))

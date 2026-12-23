@@ -312,7 +312,19 @@ def new_state(track: str, frame: str, budget: Any, sections: List[Dict[str, Any]
 
 # ── сверка с планом ──────────────────────────────────────────────────────────
 
-def read_seeds(root: Path, paths: Dict[str, Path]) -> Tuple[List[Dict[str, Any]], Any]:
+def checked_reuse(root: Path, paths: Dict[str, Path], data: dict, node: dict) -> list:
+    from . import assembly_contract as AC
+    saved = data.get("projectReuse", [])
+    try:
+        reuse, problems = AC.reuse(root, node, AC.input_from_plan(data))
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise BuildStateError(f"projectReuse: не читается канон или план ({e})") from e
+    if problems or reuse != saved:
+        raise BuildStateError(f"{_rel(root, paths['plan'])}: projectReuse устарел — проверь исходники компонентов и заново подпиши план")
+    return reuse
+
+
+def read_seeds(root: Path, paths: Dict[str, Path], node: dict) -> Tuple[List[Dict[str, Any]], Any]:
     """(buildOrder плана как [{id, name, hash}] + `noCode: True` у секций без кода, weightBudget). Из plan.json читаются только они и
     признак «корень секции решён ignore» (`plan.no_code_sections`); всё, что не годится, — отказ."""
     rel = _rel(root, paths["plan"])
@@ -322,16 +334,7 @@ def read_seeds(root: Path, paths: Dict[str, Path]) -> Tuple[List[Dict[str, Any]]
         raise BuildStateError(f"{rel} не читается ({why}) — по неразбираемому плану не строят; {fix}")
     if data is None:
         raise BuildStateError("плана кадра нет — сборка идёт по plan.json: сначала шаг ui-design (forge_ui_plan_write, подпись плана)")
-    if data.get("projectReuse"):
-        from . import assembly_contract as AC
-        from . import canon as C
-        try:
-            node = C.read_canonical(paths["canonical"])["root"]
-        except (OSError, ValueError, KeyError) as e:
-            raise BuildStateError(f"projectReuse: не читается канон ({e})") from e
-        reuse, problems = AC.reuse(root, node, AC.input_from_plan(data))
-        if problems or reuse != data["projectReuse"]:
-            raise BuildStateError(f"{rel}: projectReuse устарел — проверь исходники компонентов и заново подпиши план")
+    checked_reuse(root, paths, data, node)
     try:
         budget = OL.check_budget(data.get("weightBudget"))
     except OL.OutlineError:
@@ -496,7 +499,7 @@ def run(root: Any, track: str, frame: Optional[str] = None) -> Dict[str, Any]:
         _manifest, f, paths, env, canon_warnings = OL._load(root, track, frame)
     except OL.OutlineError as e:
         raise BuildStateError(str(e))
-    seeds, budget = read_seeds(root, paths)
+    seeds, budget = read_seeds(root, paths, env["root"])
     check_plan_against_canon(env, seeds, budget)
     fname, path = f["name"], paths["buildState"]
 
@@ -672,7 +675,7 @@ def gate_problems(root: Any, track: str, frame: Optional[str] = None) -> List[st
     root = Path(root)
     try:
         _manifest, f, paths, env, _warn = OL._load(root, track, frame)
-        seeds, budget = read_seeds(root, paths)
+        seeds, budget = read_seeds(root, paths, env["root"])
         check_plan_against_canon(env, seeds, budget)
         old = load_state(root, paths["buildState"], track, f["name"])
     except (OL.OutlineError, BuildStateError) as e:

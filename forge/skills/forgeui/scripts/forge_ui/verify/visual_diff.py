@@ -114,6 +114,8 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, agains
     paths = TR.frame_paths(root, manifest, f["name"])
     if not CP.iteration_dir_ok(paths, iteration_dir):
         raise VisualDiffError(f"iterationDir: папка итерации лежит под «verify» (или «baseline») кадра, а не «{iteration_dir}»")
+    from . import evidence as EV
+    EV.ensure_writable(paths, iteration_dir, VisualDiffError)
     actual = _read_png(iteration_dir / "actual.png", "реализация") if (iteration_dir / "actual.png").is_file() else None
     if actual is None:
         raise VisualDiffError("в папке итерации нет actual.png: сначала forge_ui_screenshot в эту папку")

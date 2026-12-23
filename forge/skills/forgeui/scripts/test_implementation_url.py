@@ -268,6 +268,33 @@ class Recipes(World):
         a = self.opened()
         self.assertTrue(a["nextStep"].startswith("СНАЧАЛА недостающее"))
 
+    def test_legacy_recipe_yields_to_explicit_manifest(self):
+        self.fake(1, OPEN)
+        self.rec(1)
+        state = self.state()
+        del state["history"][0]["inputs"]["open"]
+        self.state_path().write_text(json.dumps(state), encoding="utf-8")
+        manifest = TR.load(self.root, self.TB.TRACK)
+        TR.upsert_frame(manifest, "main", open={"clipSelector": "main"})
+        TR.save(self.root, manifest)
+        pin = self.opened()["pinned"]
+        self.assertEqual(pin["recipe"], {"clipSelector": "main"})
+        self.assertEqual(pin["viewport"], state["capture"]["viewport"])
+
+    def test_manifest_recipe_change_replaces_the_old_pin(self):
+        manifest = TR.load(self.root, self.TB.TRACK)
+        TR.upsert_frame(manifest, "main", open=OPEN)
+        TR.save(self.root, manifest)
+        self.fake(1, OPEN)
+        self.rec(1)
+        changed = dict(OPEN, actions=[{"verb": "click", "selector": "#other"}])
+        TR.upsert_frame(manifest, "main", open=changed)
+        TR.save(self.root, manifest)
+        self.assertEqual(self.opened()["pinned"]["recipe"], changed)
+        self.fake(2, changed)
+        self.rec(2)
+        self.assertEqual(self.opened()["pinned"]["recipe"], changed)
+
     def test_the_first_recorded_iteration_pins_the_recipe_and_the_viewport(self):
         self.assertIsNone(self.opened()["pinned"])
         self.fake(1, OPEN)

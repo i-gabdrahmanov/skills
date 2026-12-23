@@ -459,6 +459,17 @@ class World(unittest.TestCase):
         self.assertEqual(res["status"], "pass")
         summary = json.loads((self.out / "code-summary.json").read_text(encoding="utf-8"))
         self.assertEqual(summary["dynamics"], {}, "mocks.ts прочитан: MOCKS.head разрешён, динамики нет")
+        from forge_ui import track
+        from forge_ui.verify import evidence, state
+        manifest = track.load(self.root, self.TB.TRACK)
+        paths = track.frame_paths(self.root, manifest, "main")
+        before = evidence.stamp(self.root, manifest, "main", paths)
+        self.write("src/modules/mocks.ts", 'export const MOCKS = { head: "Заголовок!" };')
+        self.assertTrue(evidence.changed(self.root, manifest, "main", paths, {"inputs": before}))
+        measured = evidence.measurement(self.root, manifest, "main", paths)
+        self.assertIn("forge_ui_code_compare", state._measurement_problem(self.out, measured, {}))
+        self.assertEqual(self.call()["status"], "fail")
+        self.assertIsNone(state._measurement_problem(self.out, measured, {}))
 
 
 if __name__ == "__main__":

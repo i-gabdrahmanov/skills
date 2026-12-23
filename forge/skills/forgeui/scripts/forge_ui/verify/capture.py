@@ -295,9 +295,12 @@ def iteration_dir_ok(paths: Dict[str, Path], iteration_dir: Path) -> bool:
     return _inside(real, paths["verify"].resolve()) or real == paths["baseline"].resolve()
 
 
-def _previous_fingerprint(path: Path) -> Optional[str]:
+def _previous_fingerprint(path: Path, measured: dict) -> Optional[str]:
     try:
-        cap = json.loads(path.read_text(encoding="utf-8")).get("capture")
+        snapshot = json.loads(path.read_text(encoding="utf-8"))
+        if snapshot.get("inputs") != measured:
+            return None
+        cap = snapshot.get("capture")
     except (OSError, ValueError, UnicodeDecodeError, AttributeError):
         return None
     fp = cap.get("fingerprint") if isinstance(cap, dict) else None
@@ -334,11 +337,17 @@ def run(root: Path, track: str, frame: Optional[str], url: str, iteration_dir: P
     if not iteration_dir_ok(paths, iteration_dir):
         raise CaptureError(f"iterationDir: папка итерации лежит под «{_rel(root, paths['verify'])}» (или «baseline») кадра, "
                            f"а не «{_rel(root, iteration_dir)}» — адрес берётся из forge_ui_verify_state")
+    from . import evidence as EV
+    EV.ensure_writable(paths, iteration_dir, CaptureError)
     from .. import page_base as PB
     why = PB.capture_problem(root, manifest, TR.get_frame(manifest, frame), iteration_dir)
     if why:
         raise CaptureError(why)
 
+    try:
+        measured = EV.measurement(root, manifest, frame, paths)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise CaptureError(f"Не удалось проверить входы: {exc}") from exc
     names = FILES[target]
     snap_path = iteration_dir / names["snapshot"]
     loaded = CFG.load(root)
@@ -346,13 +355,13 @@ def run(root: Path, track: str, frame: Optional[str], url: str, iteration_dir: P
     vp = verify.get("viewport") or {}
     viewport = (int(vp.get("width", 1280)), int(vp.get("height", 900)))
     fp = fingerprint({"target": target, "url": url, "recipe": recipe, "waitMs": wait_ms, "viewport": list(viewport)})
-    if _previous_fingerprint(snap_path) == fp:
+    if _previous_fingerprint(snap_path, measured) == fp:
         raise CaptureError(f"отказ: этот вызов уже выполнен в «{_rel(root, iteration_dir)}» с тем же waitMs={wait_ms}. «Подождать ещё» "
                            f"повтором не лечится — одна папка итерации не получает два вердикта. Подними waitMs либо назови "
                            f"загрузчик через waitForGone / waitForSelector")
 
     if target == "implementation" and _inside(iteration_dir.resolve(), paths["verify"].resolve()):
-        drift = IMPL.pin_problems(IMPL.read_pin(paths["verifyState"]), recipe, {"width": viewport[0], "height": viewport[1]})
+        drift = IMPL.pin_problems(IMPL.read_pin(paths["verifyState"], TR.get_frame(manifest, frame)), recipe, {"width": viewport[0], "height": viewport[1]})
         if drift:
             raise CaptureError("захват отличается от закреплённого прошлыми итерациями (рецепт, clip и viewport одинаковы во ВСЕХ итерациях, INV-C23): "
                                + "; ".join(drift) + ". Верни прежние значения — иначе дефекты разных итераций несравнимы")
@@ -417,6 +426,7 @@ def run(root: Path, track: str, frame: Optional[str], url: str, iteration_dir: P
                     "fingerprint": fp, "ready": ready, "readiness": got["readiness"], "recipe": recipe,
                     "clip": got["clip"], "png": got["pngSize"], "dialogs": got["dialogs"], "fonts": got["fonts"],
                     "warnings": warnings}
+    snap["inputs"] = measured
     snap["capture"] = capture_meta
 
     _atomic_write(iteration_dir / names["png"], got["png"])

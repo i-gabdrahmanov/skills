@@ -430,8 +430,16 @@ class CaptureArgs(unittest.TestCase):
         return p
 
     def leave_previous(self, fp: str, name: str = "snapshot.json") -> None:
+        self.it.mkdir(parents=True, exist_ok=True)
+        from forge_ui.verify import evidence
+        measured = evidence.measurement(self.root, TR.load(self.root, "T-1"), None, self.r["paths"])
+        (self.it / name).write_text(json.dumps({"v": 1, "capture": {"fingerprint": fp}, "inputs": measured}), encoding="utf-8")
+
+    def test_legacy_snapshot_allows_an_identical_recapture(self):
         self.it.mkdir(parents=True)
-        (self.it / name).write_text(json.dumps({"v": 1, "capture": {"fingerprint": fp}}), encoding="utf-8")
+        old = {"capture": {"fingerprint": CP.fingerprint(self.parts())}}
+        (self.it / "snapshot.json").write_text(json.dumps(old), encoding="utf-8")
+        self.assertEqual(self.run_()["blocked"], "no-browser")
 
     def test_the_identical_repeat_is_refused_with_the_cure(self):
         self.leave_previous(CP.fingerprint(self.parts()))
@@ -456,9 +464,7 @@ class CaptureArgs(unittest.TestCase):
     def test_the_reference_has_its_own_snapshot_file_so_it_never_trips_the_implementation_refusal(self):
         self.leave_previous(CP.fingerprint(self.parts()), "snapshot.json")
         self.assertEqual(self.run_(target="reference")["blocked"], "no-browser")
-        self.leave_previous.__func__  # noqa: B018 — метод жив
-        (self.it / "reference-snapshot.json").write_text(json.dumps({"capture": {"fingerprint": CP.fingerprint(self.parts(target="reference"))}}),
-                                                         encoding="utf-8")
+        self.leave_previous(CP.fingerprint(self.parts(target="reference")), "reference-snapshot.json")
         with self.assertRaisesRegex(CP.CaptureError, "отказ"):
             self.run_(target="reference")
 

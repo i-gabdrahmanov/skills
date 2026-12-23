@@ -132,7 +132,10 @@ class World(TPC.Base):
 
     def history(self, records, frame="main"):
         m = TR.load(self.root, TRACK)
-        p = TR.frame_paths(self.root, m, frame)["verifyState"]
+        from forge_ui.verify import evidence
+        paths = TR.frame_paths(self.root, m, frame)
+        records[-1]["inputs"] = evidence.stamp(self.root, m, frame, paths)
+        p = paths["verifyState"]
         p.write_text(json.dumps({"schema": 1, "history": records}), encoding="utf-8")
 
     def built(self):
@@ -242,7 +245,23 @@ class StartsAt(World):
         self.assertEqual(got["startsAt"], "done")
         self.assertIn("finish", got["nextStep"])
 
-    def test_retarget_or_lost_build_output_cannot_reuse_legacy_clean(self):
+    def test_legacy_output_and_stale_requirement(self):
+        self.built()
+        self.history([{"iteration": 1, "clean": True, "blocking": []}])
+        paths = TR.frame_paths(self.root, TR.load(self.root, TRACK), None)
+        old = json.loads(paths["verifyState"].read_bytes())
+        del old["history"][-1]["inputs"]
+        paths["verifyState"].write_text(json.dumps(old), encoding="utf-8")
+        next((self.root / "src/modules/main").glob("*.tsx")).write_text("// changed", encoding="utf-8")
+        self.assertEqual(self.run_(track=TRACK)["startsAt"], "verify")
+        self.assertFalse(self.run_(track=TRACK, finish=True)["checked"])
+        self.history([{"iteration": 2, "clean": True, "blocking": []}])
+        paths["requirement"].write_text("{}", encoding="utf-8")
+        result = self.run_(track=TRACK)
+        self.assertEqual(result["pull"], ["main"])
+        self.assertNotEqual(result["frames"][0]["stage"], "clean")
+
+    def test_retarget_or_lost_build_output_cannot_reuse_clean(self):
         self.built()
         self.history([{"iteration": 1, "clean": True, "blocking": []}])
         self.assertEqual(self.run_(track=TRACK)["startsAt"], "done")
@@ -371,6 +390,14 @@ class Blocked(World):
         export.write_text(json.dumps(synth(1)), encoding="utf-8")
         out = self.call("forge_ui_pixso_pull", track=TRACK, dslPath=export.name, frameUrl=URL)
         return export, self.root / out["requirement"]["path"]
+
+    def test_directive_file_after_adding_frame(self):
+        export, req = self.pixso_track()
+        line = f"file={req.relative_to(self.root).as_posix()} frame.extra={URL}2"
+        self.assertEqual(self.directive(line)["pull"], ["extra"])
+        self.call("forge_ui_pixso_pull", track=TRACK, frame="extra", frameUrl=URL + "2", dslPath=export.name)
+        self.assertFalse(req.exists())
+        self.assertNotIn("blocked", self.directive(line))
 
     def test_reordered_slim_resumes_without_a_conflict_or_repull(self):
         _, req = self.pixso_track()

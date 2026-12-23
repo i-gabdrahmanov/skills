@@ -356,6 +356,8 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
     paths = TR.frame_paths(root, manifest, frame)
     if not CP.iteration_dir_ok(paths, iteration_dir):
         raise VerifyCompareError(f"iterationDir: папка итерации лежит под «verify» (или «baseline») кадра, а не «{iteration_dir}»")
+    from . import evidence as EV
+    EV.ensure_writable(paths, iteration_dir, VerifyCompareError)
     f = TR.get_frame(manifest, frame)
     why = PB.capture_problem(root, manifest, f, iteration_dir)
     if why:
@@ -367,6 +369,10 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
         design = C.read_canonical(paths["canonical"])
     except C.CanonError as e:
         raise VerifyCompareError(f"канон кадра не читается: {e}")
+    try:
+        measured = EV.measurement(root, manifest, frame, paths)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise VerifyCompareError(f"Не удалось проверить входы: {exc}") from exc
     snap_path = iteration_dir / "snapshot.json"
     if not snap_path.is_file():
         raise VerifyCompareError(f"в «{iteration_dir.name}» нет snapshot.json: сначала forge_ui_screenshot в эту папку")
@@ -377,6 +383,8 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
         raise VerifyCompareError(f"snapshot.json не читается как снимок страницы: {e}")
     cfg = CFG.load(root)["config"]
     capture = snapshot.get("capture") or {}
+    if ("inputs" in snapshot or capture.get("fingerprint")) and snapshot.get("inputs") != measured:
+        raise VerifyCompareError("Входы изменились — повтори forge_ui_screenshot")
     design_nodes = CP._design_count(design) or 0
     elements = snapshot.get("elements", 0)
     under = bool(design_nodes) and elements < design_nodes * CP.UNDER_RENDER_RATIO
@@ -393,7 +401,7 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
                    "nextStep": _next_step("recapture", 0.0, None, 0, {}, False, None), "files": out_files}
         _write(iteration_dir / "findings.json", {"findings": [], "dismissals": []})
         _write(iteration_dir / "defects.json", {"defects": [], "fixed": []})
-        _write(iteration_dir / "compare-summary.json", summary)
+        _write(iteration_dir / "compare-summary.json", dict(summary, inputs=measured, snapshotSha256=EV.digest(snapshot)))
         return {k: summary[k] for k in ("status", "reason", "capture", "nextStep", "files")}
     plan, _raw, _why = PL.read_plan(paths["plan"])
     try:
@@ -424,7 +432,7 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
         summary["pageBaseline"] = captured
     _write(iteration_dir / "findings.json", {"findings": rep["findings"], "dismissals": rep["dismissalsAll"]})
     _write(iteration_dir / "defects.json", {"defects": rep["defects"] if rep["status"] != "hard-gate-fail" else [], "fixed": rep["fixed"]})
-    _write(iteration_dir / "compare-summary.json", summary)
+    _write(iteration_dir / "compare-summary.json", dict(summary, inputs=measured, snapshotSha256=EV.digest(snapshot)))
     out = {k: summary[k] for k in ("status", "matchRate", "fidelity", "unmatched", "lowMatchRate", "counts", "lifecycle", "gates", "nextStep", "files",
                                    "capture") if k in summary}
     if rep.get("state") is not None:

@@ -332,6 +332,8 @@ class Flow(World):
         self.call(review={"opened": self.images(first), "findings": [{"title": "Нет иконки", "now": "нет иконки", "shouldBe": "иконка 16", "fix": "добавить иконку 16", "check": "видна"}]})
         res = self.rec(1, gates={"review": "skipped"})
         self.assertTrue(res["clean"], "находка vision чистоту не блокирует")
+        with self.assertRaisesRegex(T.ToolError, "уже записана"):
+            self.call(review={"opened": self.images(first), "nothingFound": True})
         self.assertEqual(res["gates"]["review"], "pass")
         self.assertTrue(any("артефакты итерации говорят «pass»" in w for w in res["warnings"]))
         rec = self.state()["history"][0]

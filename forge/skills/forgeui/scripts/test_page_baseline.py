@@ -359,6 +359,15 @@ class Regions(World):
         self.assertIn("стенде", ol["page"]["skipped"])
         self.assertNotIn("deltaRoot", json.dumps(ol["sections"]))
 
+    def test_shared_table_outside_change_requires_no_reuse(self):
+        from forge_ui.verify import evidence
+        node = design()
+        node["children"][2]["name"] = "Table"
+        TB.set_canon(self.root, node)
+        self.ready()
+        self.call("forge_ui_build_state")
+        self.assertTrue(evidence.stamp(self.root, self.manifest, "main", self.paths))
+
     def test_outline_section_plan_and_build_state_go_by_the_regions(self):
         ol = self.ready()
         self.assertEqual(sorted(s["id"] for s in ol["sections"]), ["filter", "sub"])
@@ -477,6 +486,19 @@ class Standing(World):
         self.assertEqual(v["status"], "defects")
         self.assertEqual([(d["code"], d["standing"]) for d in v["defects"]], [("COLOR", "change")], "при scope page цвет — регион")
         self.assertIn("scope page", v["nextStep"])
+
+    def test_new_dom_does_not_refresh_a_previous_code_pass(self):
+        self.ready()
+        self.build()
+        snap = page(sub="Все заказы за месяц", banner=False, filt=True)
+        _, it = self.verify("iter-1", snap)
+        self.assertEqual(self.call("forge_ui_code_compare", iterationDir=it)["status"], "pass")
+        self.put(PAGE, BUILT.replace("Фильтр по дате", "Фильтр по дате!"))
+        self.assertEqual(self.verify("iter-1", snap)[0]["status"], "clean")
+        gates = {"compare": "pass", "code": "pass", "visualDiff": "skipped", "review": "skipped", "e2e": "skipped"}
+        self.assertIn("forge_ui_code_compare", self.refusal("forge_ui_verify_state_record", iteration=1, gates=gates))
+        self.assertEqual(self.call("forge_ui_code_compare", iterationDir=it)["status"], "fail")
+        self.assertFalse(self.call("forge_ui_verify_state_record", iteration=1, gates=gates)["clean"])
 
     def test_the_code_gate_classifies_its_defects_too(self):
         self.ready()

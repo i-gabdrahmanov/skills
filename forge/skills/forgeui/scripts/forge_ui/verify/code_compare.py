@@ -36,7 +36,6 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote
 
-from .. import baseline as BL
 from .. import build_state as BS
 from .. import canon as C
 from .. import config as CFG
@@ -222,17 +221,6 @@ def _dom_summary(path: Path) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
-def _siblings_mocks(root: Path, outputs: List[str]) -> List[str]:
-    found: List[str] = []
-    dirs = sorted({str(Path(o).parent) for o in outputs} | {str(Path(o).parent.parent) for o in outputs})
-    for d in dirs:
-        for name in ("mocks.ts", "mocks.tsx", "mocks.js"):
-            rel = (Path(d) / name).as_posix()
-            if rel not in outputs and rel not in found and (root / rel).is_file():
-                found.append(rel)
-    return found
-
-
 def _skipped(reason: str, warnings: List[str]) -> Dict[str, Any]:
     return {"status": "skipped", "reason": reason, "treeRecognized": None, "matchRate": None, "findings": [], "dismissals": [], "defects": [],
             "corroborated": [], "unverified": [], "designLocations": {}, "degraded": [], "warnings": warnings,
@@ -253,6 +241,8 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
     paths = TR.frame_paths(root, manifest, frame)
     if not CP.iteration_dir_ok(paths, iteration_dir):
         raise CodeCompareError(f"iterationDir: папка итерации лежит под «verify» (или «baseline») кадра, а не «{iteration_dir}»")
+    from . import evidence as EV
+    EV.ensure_writable(paths, iteration_dir, CodeCompareError)
     fr = TR.get_frame(manifest, frame)
     fname = fr["name"]
     why = PB.capture_problem(root, manifest, fr, iteration_dir)
@@ -271,10 +261,19 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
         raise CodeCompareError("у кадра нет канона: сравнивать не с чем (его строит forge_ui_normalize)")
     iteration_dir.mkdir(parents=True, exist_ok=True)
 
+    try:
+        measured = EV.measurement(root, manifest, fname, paths)
+    except FileNotFoundError:
+        measured = None  # отсутствующий output ниже даёт skipped, записать его как актуальный нельзя
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise CodeCompareError(f"Не удалось проверить входы: {exc}") from exc
+    dom_input = _dom_summary(iteration_dir / "compare-summary.json")
+
     def finish(result: Dict[str, Any], model: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         result.setdefault("warnings", warnings)
         summary = {k: result[k] for k in ("status", "reason", "treeRecognized", "matchRate", "ledger", "stats", "corroborated", "unverified",
                                           "designLocations", "standing") if k in result}
+        summary.update(inputs=measured, compareSha256=EV.digest(dom_input))
         summary["warnings"] = result["warnings"]
         summary["defectIds"] = [d["id"] for d in result["defects"]]
         if model is not None:
@@ -306,7 +305,7 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
         current = [{"id": s["id"], "outputs": list(s.get("outputs") or [])} for s in state["sections"] if s.get("outputs")] if state else []
         if TR.is_page(fr):
             # правка страницы (6.4): страница — записанные sources; правки сборки лежат в тех же файлах (или в новых рядом)
-            sections = BL.code_sections([[{"id": "page", "outputs": sorted(fr["sources"])}]] + ([current] if current else []))
+            sections = EV.source_sections(root, manifest, fr, current)
             mine = sorted({o for s in sections for o in s["outputs"]})
         else:
             if state is None:
@@ -315,7 +314,7 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
             if not mine:
                 return finish(_skipped("в build-state нет ни одного файла outputs", warnings), None)
             # ревизия (6.3): код shared-частей собран прежними версиями, правки ревизии — в тех же файлах: сканируются файлы КАЖДОЙ версии
-            sections = BL.code_sections(BL.version_sections(root, manifest, fname) + [current])
+            sections = EV.source_sections(root, manifest, fr, current)
     outputs = sorted({o for s in sections for o in s["outputs"]})
     non_react = [o for o in outputs if o.lower().endswith(NON_REACT)]
     react_files = [o for o in outputs if TS.is_js(o)]
@@ -325,7 +324,7 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
     if react_files and framework != "react":
         warnings.append(f"project.framework = {framework}, а в outputs файлы React ({react_files[0]}): файлы сильнее конфига — разбираю как React")
     files: Dict[str, str] = {}
-    for rel in outputs + _siblings_mocks(root, outputs):
+    for rel in EV.source_paths(root, outputs):
         full = root / rel
         try:
             full.resolve().relative_to(root)
@@ -351,7 +350,7 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
     if problems:
         raise CodeCompareError("модель кода нарушает схему канона (баг адаптера): " + "; ".join(problems[:3]))
     plan, _raw, _why = PL.read_plan(paths["plan"])
-    dom = _dom_summary(iteration_dir / "compare-summary.json")
+    dom = dom_input
     result = compare(design, model, dom, plan, cfg["verify"]["tolerances"], cfg["verify"]["editorUrlTemplate"], root)
     result["warnings"] = warnings
     if TR.is_page(fr) and not capturing and TR.page_captured(fr):
