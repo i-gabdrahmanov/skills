@@ -64,6 +64,11 @@ def pick_target(paths: Dict[str, Path], iteration_dir: Path, against: Optional[s
     """Что берётся «макетом»: goal правдивее reference — без явного `against` берётся он, если есть."""
     if against is not None and against not in AGAINST:
         raise VisualDiffError(f"against: {' | '.join(AGAINST)}")
+    from . import evidence as EV
+    if (iteration_dir / EV.CAPTURE_PENDING).exists():
+        raise VisualDiffError(EV.RETAKE)
+    if (against == "reference" or (against is None and not has_goal)) and (iteration_dir / EV.REFERENCE_PENDING).exists():
+        raise VisualDiffError("Захват эталона не завершён — повтори forge_ui_render_reference")
     has_ref = (iteration_dir / "reference.png").is_file()
     if against == "goal" and not has_goal:
         raise VisualDiffError("against: goal — у кадра нет картинки дизайна (visual-requirements.png|jpg): положи её в папку кадра или бери reference")

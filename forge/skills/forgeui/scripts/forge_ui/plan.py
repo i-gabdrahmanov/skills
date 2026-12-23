@@ -26,9 +26,8 @@ counts, matchRate}` — файлы страницы, что удалить с н
 (токены макета и цвета без токена), `uncertain` (узлы, в которых план не уверен), `stats`.
 
 Общий local-компонент — инстанс с решением `local`, встретившийся ≥ 2 раз с одним figmaName+variants (INV-B23) либо названный
-правилом карты (`outcome: local` + `component`: имя в вердикт не входит, его берёт план, 2.4). Имя без правила карты — PascalCase
-латинских слов figmaName; нет латиницы — `Local<N>`; совпадение имён разных ключей — числовой суффикс (имя НЕ выдумывается моделью,
-но и не с неба: от figmaName детерминированно).
+правилом карты (`outcome: local` + `component`: имя в вердикт не входит, его берёт план, 2.4). Осмысленное имя берётся из plan.localNames по id одного экземпляра или из имени компонента макета.
+Неоднозначные имена требуют явного выбора до подписи плана.
 
 Проверка плана (`check_frame`) — не «файл читается», а «файл равен тому, что строит движок из текущих данных»: план пересобирается
 из канона, вердиктов, карты и спек с теми же решениями по раскладке (они лежат в самом плане) и сравнивается побайтно. Перетянутое
@@ -51,6 +50,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import baseline as BL
 from . import assembly_contract as AC
+from . import build_conventions as BC
 from . import canon as C
 from . import component_map as CM
 from . import outline as OL
@@ -65,7 +65,7 @@ LAYOUT_REST = "keep-px"
 EVIDENCE = ("declaration", "goal-image", "user", "none")
 LAYOUT_DECISIONS = {OL.HINTS: ("apply", "keep-px"), OL.ABSOLUTE: ("keep-px", "group")}
 GROUP_DIRECTIONS = ("row", "column")
-INPUT_KEYS = ("layout", "layoutRest", "buildOrder", "placement", "state", "projectReuse")
+INPUT_KEYS = ("layout", "layoutRest", "buildOrder", "placement", "state", "projectReuse", "localNames")
 STATE_KEYS = ("variable", "screenValue", "value", "toggle")
 _VARIABLE_RE = re.compile(r"^[a-z][A-Za-z0-9]{0,31}$")
 PLACEMENT_MODES = ("own-file", "inside-primary")
@@ -79,7 +79,6 @@ SHOWN = 10                            # сколько id называет от�
 LIST_CAP = 40                         # токены и цвета макета в плане: не больше (остальное — счётчиком)
 
 _ASCII_WORD = re.compile(r"[A-Za-z0-9]+")
-_NAME_OK = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class PlanError(ValueError):
@@ -210,6 +209,8 @@ def check_input(raw: Any) -> Tuple[Dict[str, Any], List[str]]:
             problems += bad
             state = None
     result = {"layout": layout or [], "layoutRest": rest, "buildOrder": order, "placement": placement, "state": state}
+    if "localNames" in raw:
+        result["localNames"] = raw["localNames"]
     if "projectReuse" in raw:
         result["projectReuse"] = raw["projectReuse"]
     return result, problems
@@ -265,8 +266,8 @@ def placement_shape_problems(p: Any) -> List[str]:
         out.append(f"plan.placement.mode: {' | '.join(PLACEMENT_MODES)} — own-file: корень кадра отдельным компонентом в каталоге модуля; "
                    f"inside-primary: внутри компонента первичного кадра (нужен host)")
     comp = p.get("component")
-    if comp is not None and not (isinstance(comp, str) and _COMPONENT_RE.match(comp)):
-        out.append("plan.placement.component: имя компонента латиницей в PascalCase (Dialog, EditForm)")
+    if comp is not None and not (isinstance(comp, str) and _COMPONENT_RE.fullmatch(comp) and not BC.placeholder(comp)):
+        out.append("plan.placement.component: смысловое имя компонента латиницей в PascalCase (OrderDetails, EditForm)")
     host = p.get("host")
     if host is not None and not (isinstance(host, str) and host.strip()):
         out.append("plan.placement.host: id узла первичного кадра, внутри которого рисуется корень (строка)")
@@ -309,6 +310,8 @@ def module_of(ctx: "RS.Ctx", placement: Optional[Dict[str, Any]], hosts: Optiona
     comp = (placement or {}).get("component") or _pascal(ctx.fname) or "Frame"
     if not _COMPONENT_RE.match(comp):
         comp = "Frame" + comp
+    if BC.placeholder(comp):
+        problems.append(f"plan.placement.component: вместо «{comp}» задай смысловое имя компонента по назначению экрана")
     root: Dict[str, Any] = {"mode": mode, "component": comp}
     host = (placement or {}).get("host")
     if host:
@@ -499,38 +502,49 @@ def _node_entry(c: "RS.Cand", rec: Dict[str, Any]) -> Dict[str, Any]:
     return e
 
 
-def _name_locals(pairs: List[Tuple[Dict[str, Any], "RS.Cand"]], hits: Dict[str, Any]) -> Dict[str, Tuple[str, str]]:
-    """Имена local-компонентов: id узла → (имя, откуда: map | derived). Имя из правила карты (`outcome: local` + `component`) —
-    всегда; без него имя получают только ОБЩИЕ (≥ 2 узла с одним figmaName+variants). Повтор имени разных ключей — суффикс 2, 3…"""
-    local = [(e, c) for e, c in pairs if e.get("resolution") == "local" and c.kind == "instance"]
-    out: Dict[str, Tuple[str, str]] = {}
+def _name_locals(pairs, hits, choices):
+    """Одно имя на группу экземпляров. Явные имена карты имеют приоритет."""
+    if not isinstance(choices, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in choices.items()):
+        raise PlanError("plan.localNames — объект {id экземпляра: имя компонента в PascalCase}")
+    out = {}
     taken = set()
-    for _e, c in local:
+    groups = {}
+    for e, c in pairs:
+        if e.get("resolution") != "local" or c.kind != "instance":
+            continue
         hit = hits.get(c.id)
         name = hit.get("component") if isinstance(hit, dict) and hit.get("outcome") == "local" else None
         if name:
+            if BC.placeholder(name):
+                raise PlanError(f"component-map.yaml: в правиле «{c.lookup}» (local) замени «{name}» на имя компонента по назначению")
             out[c.id] = (name, "map")
-            taken.add(name)
-    groups: Dict[str, List["RS.Cand"]] = {}
-    for _e, c in local:
-        if c.id not in out and c.reusable:
+            taken.add(name.casefold())
+        elif c.reusable:
             groups.setdefault(c.key, []).append(c)
-    fallback = 0
-    for _key, cands in groups.items():                       # порядок вставки = порядок первого вхождения в документе
-        if len(cands) < 2:
+    unknown = set(choices) - {c.id for group in groups.values() for c in group}
+    if unknown:
+        raise PlanError(f"plan.localNames: нужны id local-экземпляров без имени из карты. Проверь {sorted(unknown)}")
+    problems = []
+    for group in groups.values():
+        chosen = {choices[c.id] for c in group if c.id in choices}
+        if len(group) < 2 and not chosen:
             continue
-        base = _pascal(cands[0].lookup)
-        if not base:
-            fallback += 1
-            base = f"Local{fallback}"
-        elif not _NAME_OK.match(base):
-            base = "Local" + base
-        name, k = base, 2
-        while name in taken:
-            name, k = f"{base}{k}", k + 1
-        taken.add(name)
-        for c in cands:
-            out[c.id] = (name, "derived")
+        first = group[0]
+        if len(chosen) > 1:
+            problems.append(f"для одного компонента «{first.lookup}» заданы разные имена")
+            continue
+        name = next(iter(chosen)) if chosen else _pascal(first.lookup)
+        if not chosen and name[:1].isdigit() and any(ch.isalpha() for ch in name):
+            name = "Local" + name
+        if (not _COMPONENT_RE.fullmatch(name) or BC.placeholder(name)
+                or name.casefold() in taken or (not chosen and not first.lookup.isascii())):
+            problems.append(f"«{first.lookup}» ({first.id}) — задай уникальное имя по назначению через plan.localNames[{first.id!r}]")
+            continue
+        taken.add(name.casefold())
+        for c in group:
+            out[c.id] = (name, "plan" if chosen else "derived")
+    if problems:
+        raise PlanError("plan.localNames: " + ". ".join(problems))
     return out
 
 
@@ -648,7 +662,7 @@ def _digest(n: dict) -> Dict[str, Any]:
 
 def derive(ctx: "RS.Ctx", st: "RS.State", budget: Any, explicit: List[Dict[str, Any]], rest: Optional[str],
            specs: Dict[str, Any], placement: Optional[Dict[str, Any]] = None, hosts: Optional[set] = None,
-           state_in: Optional[Dict[str, Any]] = None, project_reuse=None) -> Tuple[Dict[str, Any], List[str]]:
+           state_in: Optional[Dict[str, Any]] = None, project_reuse=None, local_names=None) -> Tuple[Dict[str, Any], List[str]]:
     """План кадра из текущих данных: канон + подтверждённый резолв + карта + спеки + решения по раскладке. → (план, нарушения
     решений по раскладке). Без времени и случайности; для projectReuse читает подтверждённые исходники."""
     env, root_node = ctx.env, ctx.env["root"]
@@ -668,7 +682,7 @@ def derive(ctx: "RS.Ctx", st: "RS.State", budget: Any, explicit: List[Dict[str, 
         for d in C.iter_nodes(n):
             owner[d["id"]] = sid
     pairs = [(_node_entry(c, st.valid[c.id]), c) for c in ctx.sc.cands]
-    names = _name_locals(pairs, st.hits)
+    names = _name_locals(pairs, st.hits, {} if local_names is None else local_names)
     locals_ = _local_list(pairs, names, owner)
     sec_nodes: Dict[str, List[dict]] = {sid: [] for sid in sec_ids}
     shell_nodes: Dict[str, dict] = {}
@@ -776,6 +790,8 @@ def derive(ctx: "RS.Ctx", st: "RS.State", budget: Any, explicit: List[Dict[str, 
     contract = AC.facts(root_node)
     if contract:
         plan["assemblyContract"] = contract
+    if local_names:
+        plan["localNames"] = dict(local_names)
     if reuse:
         plan["projectReuse"] = reuse
     return plan, problems
@@ -985,8 +1001,9 @@ def render_md(plan: Dict[str, Any]) -> str:
         out += ["Общих и названных local-компонентов нет.", ""]
     else:
         out += ["| Имя | Откуда имя | Узлов | Секции | Создаёт |", "|---|---|---|---|---|"]
+        origins = {"map": "правило карты", "plan": "plan.localNames", "derived": "от figmaName"}
         for x in named:
-            out.append(f"| `{_cell(x['name'])}` | {'правило карты' if x['origin'] == 'map' else 'от figmaName'} | {x['nodes']}"
+            out.append(f"| `{_cell(x['name'])}` | {origins[x['origin']]} | {x['nodes']}"
                        f"{' (общий)' if x['shared'] else ''} | {_cell(', '.join(x['sections']) or '—')} | "
                        f"{_cell(x['creator']) if x['shared'] else '—'} |")
         out.append("")
@@ -1079,7 +1096,7 @@ def build_frame(root: Path, track: str, frame: Optional[str], raw_plan: Any, wei
     placement = effective_placement(ctx, inp["placement"])
     plan, problems = derive(ctx, st, budget, inp["layout"], inp["layoutRest"],
                             specs_digest(root, track, ctx.manifest, story_spec), placement, _hosts(root, ctx, placement),
-                            inp["state"], inp.get("projectReuse"))
+                            inp["state"], inp.get("projectReuse"), inp.get("localNames"))
     if inp["buildOrder"] is not None:
         problems += check_build_order(inp["buildOrder"], plan["buildOrder"], {s["id"]: s for s in plan["sections"]}, budget)
     if problems:
@@ -1299,7 +1316,7 @@ def check_frame(root: Any, ctx: "RS.Ctx", st: "RS.State", story_spec: Optional[S
     placement = effective_placement(ctx, _placement_from_file(data))
     try:
         want, problems = derive(ctx, st, budget, explicit, rest, specs_digest(root, ctx.track, ctx.manifest, story_spec), placement, _hosts(root, ctx, placement),
-                                _state_from_file(data), AC.input_from_plan(data))
+                                _state_from_file(data), AC.input_from_plan(data), data.get("localNames"))
     except PlanError as e:
         return {"state": "unknown", "detail": f"план нельзя сверить с данными: {e}"}
     if problems:

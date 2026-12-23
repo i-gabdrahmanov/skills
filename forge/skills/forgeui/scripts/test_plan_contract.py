@@ -1536,16 +1536,34 @@ class PlanWrite(Base):
         for v in (verdict("Page"), verdict("a1"), verdict("b1"), verdict("c1"), verdict("d1")):
             self.fin(v)
         self.report()
-        self.write_plan(weightBudget=tall_budget(root))
+        for choices in ({}, {"b1": "CompactInfoCard", "c1": "Local1"}, {"b1": "InfoCard", "c1": "OrderCard"},
+                        {"b1": "CompactInfoCard", "c1": "OrderCard", "c2": "OtherCard"}):
+            with self.assertRaisesRegex(T.ToolError, "localNames"):
+                self.write_plan(plan={"localNames": choices}, weightBudget=tall_budget(root))
+        self.write_plan(plan={"localNames": {"b1": "CompactInfoCard", "c1": "OrderCard"}}, weightBudget=tall_budget(root))
         plan = self.read()
         got = {x["name"]: x for x in plan["locals"]}
-        self.assertEqual(sorted(got), ["InfoCard", "InfoCard2", "Local1", "PromoTile"],
-                         "карта называет PromoTile; «Info Card» и «info-card» с разными вариантами — одно PascalCase-имя, второму суффикс; "
-                         "кириллица — Local1 (транслитерировать = выдумывать)")
+        self.assertEqual(sorted(got), ["CompactInfoCard", "InfoCard", "OrderCard", "PromoTile"])
+        self.assertEqual((got["OrderCard"]["origin"], got["OrderCard"]["nodes"]), ("plan", 2))
+        self.assertIn("`OrderCard` | plan.localNames", self.paths()["planMd"].read_text(encoding="utf-8"))
+        self.set_url()
+        self.assertTrue(self.contract()["ready"])
         self.assertEqual((got["PromoTile"]["origin"], got["InfoCard"]["origin"]), ("map", "derived"))
         self.assertEqual(got["PromoTile"]["nodes"], 3)
         valid = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
         self.assertTrue(all(valid.match(n) for n in got), "имя — допустимый идентификатор JSX")
+
+    def test_placeholder_in_local_map_rule_is_rejected_before_signing(self):
+        self.repo(screen(), ds=("ModalHeader",))
+        (self.root / ".forge-ui" / "component-map.yaml").write_text(
+            "rules:\n  - match: Modal Action\n    outcome: local\n    component: Frame123\n", encoding="utf-8")
+        self.fin(comp_verdict("h1", "ModalHeader"))
+        self.fin(verdict("a"))
+        self.fin(verdict("Page"))
+        self.report()
+        with self.assertRaisesRegex(T.ToolError, "component-map.yaml.*Modal Action.*Frame123"):
+            self.write_plan()
+        self.assertFalse(self.paths()["plan"].exists())
 
     def test_a_map_named_local_gets_its_name_even_when_it_occurs_once(self):
         self.repo(screen(), ds=("ModalHeader",))

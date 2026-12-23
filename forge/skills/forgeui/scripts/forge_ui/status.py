@@ -236,6 +236,8 @@ def _gather(root: Path, manifest: dict, f: dict) -> Tuple[Dict[str, Any], Dict[s
     data, why = _read_json(paths["verifyState"])
     if why is None and data is not _ABSENT:
         facts["verify"], why = _verify_fact(data)
+        if not why and isinstance(data.get("capture"), dict):
+            facts["verifiedViewport"] = data["capture"].get("viewport")
         if not why and data["history"] and facts["requirement"] in ("ok", "stale"):
             from .verify import evidence as EV
             stale = EV.problem(root, manifest, name, paths, data["history"])
@@ -320,6 +322,8 @@ def frame_status(root: Path, manifest: dict, f: dict) -> Tuple[Dict[str, Any], L
     view["goalImage"] = bool(raster and raster["exists"] and "format" in raster)
     if facts["build"] is not None:
         view["build"] = f"{facts['build'][0]}/{facts['build'][1]}"
+    if facts.get("verifiedViewport"):
+        view["verifiedViewport"] = facts["verifiedViewport"]
     if facts["verify"] is not None and facts["verify"]["iterations"]:
         view["iterations"] = facts["verify"]["iterations"]
         if stage == "verifying" and facts["verify"]["blocking"] is not None:
@@ -476,6 +480,8 @@ def status(root: Path, story_spec: Optional[StoryResolver] = None) -> Dict[str, 
         "buildCommand": c["project"]["buildCommand"], "librarySource": c["library"]["source"],
         "vision": "on" if c["verify"]["vision"] else "off",
     } if cfg["exists"] else None
+    if summary is not None and c["project"].get("requestMocksDir"):
+        summary["requestMocksDir"] = c["project"]["requestMocksDir"]
     design_system, warns = _design_system(root, cfg)
     tracks: List[Dict[str, Any]] = []
     for name in TR.list_tracks(root):

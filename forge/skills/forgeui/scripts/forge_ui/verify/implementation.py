@@ -85,7 +85,12 @@ def active_pin(data: dict, frame: Optional[dict]) -> Optional[Dict[str, Any]]:
         previous = history[-1].get("inputs")
         recipe = frame.get("open") or {}
         prior = previous.get("open") if isinstance(previous, dict) else None
-        if (prior is not None and prior != evidence.digest(recipe)) or (prior is None and "open" in frame):
+        # До записи viewport в inputs хешировали сам open, без значения actions по умолчанию.
+        # Тогда отсутствующий open и {} совпадали. Явный {} всё равно запрещает клики.
+        if (prior == evidence.digest(recipe) and "viewport" not in previous
+                and not evidence.target_problem(None, frame, pin)):
+            return pin
+        if (prior is not None and prior != evidence.recipe_digest(frame)) or (prior is None and "open" in frame):
             return dict(pin, recipe=recipe)
     return pin
 
@@ -106,7 +111,8 @@ def pin_problems(pin: Optional[Dict[str, Any]], recipe: Dict[str, Any], viewport
     if pin["viewport"] != viewport:
         out.append(f"viewport {viewport['width']}×{viewport['height']}, а на прошлых итерациях {pin['viewport'].get('width')}×{pin['viewport'].get('height')}")
     for key in sorted(set(pin["recipe"]) | set(recipe)):
-        if pin["recipe"].get(key) != recipe.get(key):
+        default = [] if key == "actions" else None
+        if pin["recipe"].get(key, default) != recipe.get(key, default):
             label = {"clipSelector": "clipSelector", "actions": "рецепт открытия (actions)", "waitForSelector": "waitForSelector",
                      "waitForGone": "waitForGone"}.get(key, key)
             out.append(f"{label}: сейчас {json.dumps(recipe.get(key), ensure_ascii=False)}, на прошлых итерациях "

@@ -1229,6 +1229,36 @@ class CaptureRun(unittest.TestCase):
         self.assertEqual([n.get("text") for n in walk(snap["root"]) if "text" in n], ["Заголовок"])
         self.assertEqual((snap["root"]["box"]["x"], snap["root"]["box"]["y"]), (50, 66), "box остаётся в координатах страницы")
 
+    def test_manifest_root_marker_limits_png_html_and_dom_to_the_same_element(self):
+        f = TR.get_frame(self.r["manifest"], "main")
+        target = RC.capture_target("T-1", f)
+        selector = target["clipSelector"]
+        self.assertEqual(selector, '[data-forge-ui-root="T-1:main"]')
+        f["open"] = {"clipSelector": selector}
+        TR.save(self.root, self.r["manifest"])
+        markup = '<section data-forge-ui-root="T-1:main" style="width:256px;height:88px"><p>Заказы</p></section>'
+        out = self.shoot("<header>Outside</header>" + markup + "<footer>Footer</footer>")
+        self.assertEqual(out["captureScope"], {"clipSelector": selector})
+        self.assertEqual(out["png"], {"w": 256, "h": 88})
+        self.assertEqual(self.snapshot_file()["capture"]["recipe"], f["open"])
+        self.assertEqual([n["text"] for n in walk(self.snapshot_file()["root"]) if n.get("text")], ["Заказы"])
+        html = (self.last_dir / "actual.html").read_text(encoding="utf-8")
+        self.assertIn("Заказы", html)
+        self.assertNotIn("Outside", html)
+        self.assertNotIn("Footer", html)
+        with self.assertRaisesRegex(CP.CaptureError, "несколько элементов"):
+            self.shoot(markup * 2)
+        with self.assertRaisesRegex(CP.CaptureError, "такого элемента нет"):
+            self.shoot("<header>Outside</header>")
+
+    def test_fully_transparent_root_or_parent_is_not_a_capture(self):
+        for html in ('<div id="root" style="opacity:0">Orders</div>',
+                     '<div style="opacity:0"><div id="root">Orders</div></div>'):
+            with self.assertRaisesRegex(CP.CaptureError, "opacity"):
+                self.shoot(html, clip_selector="#root")
+        visible = self.shoot('<div style="opacity:0.5"><div id="root">Orders</div></div>', clip_selector="#root")
+        self.assertTrue(visible["ready"])
+
     def test_clip_beyond_the_viewport_and_below_the_fold_is_captured_whole(self):
         out = self.shoot('<div style="height:1500px"></div><div id=tall style="width:200px;height:1200px;background:#ccc"></div>', clip_selector="#tall")
         self.assertEqual(out["png"], {"w": 200, "h": 1200}, "элемент выше окна снимается целиком (captureBeyondViewport)")
@@ -1342,11 +1372,13 @@ document.getElementById('pick').onchange=function(e){document.getElementById('pi
         out = self.shoot("<p>only one</p>", wait_ms=2500)
         self.assertEqual(out["sanity"]["designNodes"], 41)
         self.assertTrue(out["sanity"]["underRendered"])
+        self.assertIn("скриншот реализованного блока", out["screenshotRequest"])
         self.assertTrue(any("недорисован" in w for w in out["warnings"]), out["warnings"])
         self.assertTrue(any("«Zzz Not Installed Font»" in w for w in out["warnings"]), "нет шрифта макета — предупреждение, не дефект")
         self.assertEqual(out["fonts"], {"Zzz Not Installed Font": False})
         full = self.shoot("".join(f"<p>t{i}</p>" for i in range(40)), wait_ms=2500)
         self.assertFalse(full["sanity"]["underRendered"])
+        self.assertNotIn("screenshotRequest", full)
         self.assertFalse(any("недорисован" in w for w in full["warnings"]))
 
     def test_an_unreadable_canonical_is_a_note_not_a_failure(self):

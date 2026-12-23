@@ -430,6 +430,7 @@ class World(unittest.TestCase):
         self.put("iter-1", snapshot(["Совсем", "Другое", "Дерево"]))
         r = self.call("iter-1")
         self.assertEqual((r["status"], r["defects"]), ("hard-gate-fail", []))
+        self.assertIn("скриншот реализованного блока", r["screenshotRequest"])
         self.assertEqual(self.read("iter-1", "defects.json")["defects"], [])
         self.assertTrue(self.read("iter-1", "findings.json")["findings"])
 
@@ -445,6 +446,31 @@ class World(unittest.TestCase):
         self.assertEqual(r["status"], "recapture")
         self.assertIn("недорисована", r["reason"])
         self.assertIn("перезахвати", r["nextStep"])
+        self.assertIn("скриншот реализованного блока", r["screenshotRequest"])
+
+    def test_truncated_branches_cannot_pass_compare_record_or_gate(self):
+        from test_verify_state import SKIPPED, VG
+        for n, field in enumerate(("nodes", "depth"), 1):
+            name = f"iter-{n}"
+            self.put(name, dict(snapshot(["Заголовок", "Описание"]), truncated={field: True}))
+            result = self.call(name)
+            self.assertEqual(result["status"], "recapture")
+            self.assertIn("DOM усечён", result["reason"])
+            self.assertIn("clipSelector", result["nextStep"])
+            record = T.call("forge_ui_verify_state_record", self.root, {"track": self.TB.TRACK, "iteration": n,
+                            "gates": dict({"compare": "fail", "code": "skipped"}, **SKIPPED)})
+            self.assertFalse(record["clean"])
+            self.assertTrue(VG.check(self.root, self.TB.TRACK)["problems"])
+        self.put("iter-3", dict(snapshot(["Заголовок", "Описание"]), truncated={"text": 1}))
+        self.assertEqual(self.call("iter-3")["status"], "clean")
+
+    def test_autonomous_recapture_stops_without_requesting_a_screenshot(self):
+        from unittest import mock
+        self.put("iter-1", snapshot(["Заголовок", "Описание"], ready=False))
+        with mock.patch("forge_ui.run.mode_of", return_value=("autonomous", "config")):
+            result = self.call("iter-1")
+        self.assertNotIn("screenshotRequest", result)
+        self.assertIn("остановись", result["nextStep"])
 
     def test_overflow_flags_come_from_the_snapshot(self):
         snap = snapshot(["Заголовок", "Описание"])

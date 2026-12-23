@@ -56,6 +56,7 @@ APPROVALS_FILE = "approvals.jsonl"
 # state-write-guard'ом, как раньше блокировались каталоги-маркеры.
 PRODUCERS = {
     "origin": "state-recorder",
+    "origin-delivery": "state-recorder",  # второй хук того же шага, не самостоятельное подтверждение
     "gate": "record_gate",
     "judge": "run_judge",
     "override": "override_judge",

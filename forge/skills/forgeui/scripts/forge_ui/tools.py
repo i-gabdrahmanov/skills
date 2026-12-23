@@ -160,11 +160,17 @@ def t_init(root: Path, args: Dict[str, Any]) -> Dict[str, Any]:
     if answers is None:
         out = I.detect(root, args.get("context"))
         out["status"] = ST.status(root, story_spec=_story_specs(root))
+        if out["status"]["config"] is not None:
+            out["next"] = ("Для добавления или смены папки глобальных моков согласуй путь от корня проекта "
+                           "и передай в forge_ui_init только answers.requestMocksDir. "
+                           "Профиль стиля обновляй отдельным вызовом с answers.codeStyle.")
+            return out
         out["next"] = ("до выбора outputDir выполни references/implementation-location.md: поиск кода, аналитика, "
                        "система, задача/похожая задача для РМ ОЦ при неясности, ДС через MCP. "
                        "Покажи кандидатов, доработку/новый экран и свой путь внутри src; "
                        "задай вопросы пользователю (кандидаты — с доказательствами, решение за ним), "
-                       "затем вызови forge_ui_init с answers")
+                       "согласуй общую папку моков запросов по suggestions.requestMocksDir или свой путь от корня. "
+                       "Передай requestMocksDir вместе с остальными answers в forge_ui_init")
         return out
     return I.init(root, answers)
 
@@ -205,7 +211,7 @@ def _track_summary(root: Path, manifest: Dict[str, Any]) -> Dict[str, Any]:
             "canonical": paths["canonical"].is_file(), "plan": paths["plan"].is_file(),
             "buildState": paths["buildState"].is_file(), "verifyState": paths["verifyState"].is_file(),
         })
-        for key in ("sources", "scope"):                   # только у кадра, правящего существующую страницу
+        for key in ("sources", "scope", "baselineUrlChange"):
             if f.get(key):
                 frames[-1][key] = f[key]
     return {"track": manifest["track"], "implementation": manifest.get("implementation"),
@@ -244,6 +250,13 @@ def t_track_manifest(root: Path, args: Dict[str, Any], *, expected_url: Optional
             manifest, changed, problems = TR.apply_set(manifest, frame, changes)
             if problems:
                 raise ToolError("; ".join(problems))
+            if changes.get("baselineUrlChange"):
+                if RUN.mode_of(root, track)[0] == "autonomous":
+                    raise ToolError("Переезд страницы требует подтверждения пользователя в интерактивном режиме")
+                paths = TR.frame_paths(root, manifest, frame)
+                snap, _, why = PB.load_snapshot(paths, manifest, TR.get_frame(manifest, frame))
+                if why or changes["baselineUrlChange"] != {"from": snap.get("capture", {}).get("url"), "to": TR.implementation_url(manifest, frame)}:
+                    raise ToolError(why or "baselineUrlChange: укажи точные адреса базы и текущей реализации")
         raster_res = None
         if writing:
             with TR.FrameEdit(root, track) as edit:
@@ -803,8 +816,9 @@ TOOLS: Dict[str, Dict[str, Any]] = {
                         "реализации в src до выбора папки. Совпадения проверь по маршрутам, диспетчерам типов задач и импортам; "
                         "предложи доработку или новый экран и ручной путь внутри src. С answers — пишет "
                         ".forge-ui/config.yaml (+ component-map.yaml, если его нет) по ОТВЕТАМ "
-                        "ПОЛЬЗОВАТЕЛЯ; существующий конфиг не перезаписывает. Значения не угадывай: "
-                        "источник библиотеки, outputDir и buildCommand называет человек. "
+                        "ПОЛЬЗОВАТЕЛЯ. Согласуй источник библиотеки, outputDir, buildCommand и requestMocksDir "
+                        "(общая папка моков запросов от корня репо). Если конфиг уже есть, передай только "
+                        "answers.requestMocksDir для изменения одной папки без сброса настроек. "
                         "codeStyleAnalysis — обязательный анализ стиля агентом на этапе init: прочитай файлы, "
                         "передай answers.codeStyle {rules: [правила], references: [изученные пути]}. "
                         "Для существующего конфига answers только с codeStyle сохраняет профиль стиля без сброса конфига."),
@@ -818,7 +832,7 @@ TOOLS: Dict[str, Dict[str, Any]] = {
                         "additionalProperties": False},
             "answers": {"type": "object", "description": (
                 "framework, language, styling, outputDir, buildCommand, librarySource, "
-                "storybookMcp | scanPaths, libraryImport, iconsImport, conventions[], colorsFile, "
+                "storybookMcp | scanPaths, libraryImport, iconsImport, conventions[], requestMocksDir (общие моки запросов), colorsFile, "
                 "svgRender, vision (on|off), codeStyle {rules: string[], references: string[]}")}},
             "additionalProperties": False},
     },
@@ -840,9 +854,11 @@ TOOLS: Dict[str, Dict[str, Any]] = {
                         "править. restoreBackup:true — явно восстановить последнюю валидную копию после повреждения, отдельно от других правок. "
                         "Без set/rasterPath — чтение: кадры, статус требования (ok|stale|missing), "
                         "растр, что уже готово. set — поля кадра (role screen|dialog|state|breakpoint, url, "
-                        "open-рецепт {actions[], clipSelector}, stateOf, frameBox, notes; sources — файлы СУЩЕСТВУЮЩЕЙ "
+                        "open-рецепт {actions[], clipSelector}, stateOf, frameBox, notes. Явный open={} требует захвата без действий. "
+                        "sources — файлы СУЩЕСТВУЮЩЕЙ "
                         "страницы, которую правит кадр, пути от корня репо; scope change|page — только вместе с "
-                        "sources; baselineSkip — причина одной строкой, если работающей страницы нет вовсе и базу не снять: "
+                        "sources. baselineUrlChange {from, to} — только после подтверждения человеком переезда той же страницы с URL базы на текущий URL. "
+                        "baselineSkip — причина одной строкой, если работающей страницы нет вовсе и базу не снять: "
                         "пропуск записан открыто) при указанном frame либо поля трека (implementation{url,devCommand} — целиком, "
                         "specs[]) без него; null снимает поле. rasterPath — прикрепить goal image кадра (PNG/JPEG, путь от корня "
                         "репо). Замена изображения сбрасывает прежнюю рамку. Новую можно передать в set.frameBox вместе с rasterPath. "
@@ -1055,6 +1071,7 @@ TOOLS: Dict[str, Dict[str, Any]] = {
                         "px → flex меняет только план. plan.layoutRest: \"keep-px\" — остальные записи остаются px без свидетельства "
                         "(они попадут в planUncertainty). plan.buildOrder необязателен: если назван ([{id, hash}] из sections[] "
                         "forge_ui_outline), код сверяет id, хеши и порядок с настоящими — чужой id, придуманный шаг или неверный хеш отказ. "
+                        "plan.localNames — объект {id экземпляра: смысловое имя в PascalCase} для local без имени из карты. "
                         "Для таблиц из outline.projectReuseRequired обязателен plan.projectReuse: "
                         "[{id, decision: reuse|new, files: [реальные исходники src/...], reason, component?, importPath?}]. "
                         "Для reuse нужны component/importPath, для new — причина непригодности существующего. "
@@ -1067,7 +1084,7 @@ TOOLS: Dict[str, Dict[str, Any]] = {
         "schema": {"type": "object", "properties": {
             "track": {"type": "string", "description": "ключ стори (имя трека)"},
             "frame": {"type": "string", "description": "имя кадра; по умолчанию первичный"},
-            "plan": {"type": "object", "description": "{layout?: [решения по unproven], layoutRest?: \"keep-px\", buildOrder?: [{id, hash}], placement?: {mode, component?, host?, reason?}}; "
+            "plan": {"type": "object", "description": "{localNames?: {id: имя}, layout?: [решения по unproven], layoutRest?: \"keep-px\", buildOrder?: [{id, hash}], placement?: {mode, component?, host?, reason?}}; "
                                                         "без unproven — можно {} или не передавать"},
             "weightBudget": {"type": "number", "exclusiveMinimum": 0,
                              "description": "бюджет секции в байтах, как у forge_ui_outline; без него — конфиг/24000"}},
@@ -1134,7 +1151,9 @@ TOOLS: Dict[str, Dict[str, Any]] = {
     "forge_ui_screenshot": {
         "fn": t_screenshot,
         "description": ("Захват реализации — ОДИН вызов за итерацию проверки (ui-verify): открывает url в браузере, ждёт готовности, "
-                        "проигрывает рецепт открытия (actions) и пишет в iterationDir actual.png + actual.html + snapshot.json (снимок "
+                        "При open.clipSelector автоматически выбирает единственный корень блока. PNG, HTML и DOM ограничиваются им. "
+                        "При ненадёжном результате прочти screenshotRequest и запроси у пользователя скриншот через оркестратора. "
+                        "Проигрывает рецепт открытия (actions) и пишет в iterationDir actual.png + actual.html + snapshot.json (снимок "
                         "страницы: измеренные боксы, computed-стили, тексты, имена React-компонентов — единственный источник измеренных "
                         "значений). waitMs — потолок ожидания, а не цена: выбирай осознанно (холодный dev-сервер или первый заход 60000+, "
                         "обычно 25000, перепроверка известной страницы 5000; минимум 2000). Готово = нет признаков загрузки (loader, "
@@ -1142,7 +1161,8 @@ TOOLS: Dict[str, Dict[str, Any]] = {
                         "страница ещё грузится: такой снимок НЕ сравнивай и его дефекты НЕ репорти; подними waitMs либо назови загрузчик "
                         "через waitForGone (селектор, который должен исчезнуть) / waitForSelector (который должен появиться); так и не "
                         "поднялась — «страница никогда не догрузилась» и есть находка, остановись. Второй ИДЕНТИЧНЫЙ вызов в ту же папку "
-                        "отказ («подождать ещё» повтором не лечится): меняй waitMs или рецепт. sanity.underRendered: true — на странице "
+                        "отказ, кроме восстановления после обрыва записи. После пересъёмки заново сравни DOM, код и картинки, повтори обзор. "
+                        "Для baseline бери URL и рецепт из манифеста. sanity.underRendered: true — на странице "
                         "куда меньше элементов, чем узлов в макете: захват недорисован, что бы ни говорил ready. fonts / warnings — "
                         "пересказывай (нет шрифта макета = метрики текста разойдутся; react.found: false = имена компонентов недоступны, "
                         "проверка идентичности НЕ исполнялась). Рецепт: actions — шаги click, dblclick, hover, fill, press, select, waitFor, "
@@ -1260,7 +1280,7 @@ TOOLS: Dict[str, Dict[str, Any]] = {
         "description": ("План e2e-гейта: из спек стори (ui-spec.md и зарегистрированные) — сценарии {id, file, title, body, context, line, skip?}. Имя файла детерминировано по id "
                         "(ui-spec#2 → <dir>/ui-spec-2.e2e.spec.ts), каталог — testDir из playwright.config, иначе e2e/, но НЕ внутри outputDir (туда пишет только ui-build). Сценарий с "
                         "контекстом REMOVED Requirements — skip с причиной: тест на удаляемое поведение НЕ пиши, но скажи, что скипнуто. hasE2e: false — гейт skipped (gate в ответе), скажи один раз. "
-                        "Тела тестов пишешь ты (по одному файлу на сценарий, ассерты — по текстам mocks.ts, повторный прогон заменяет свои файлы), потом forge_ui_e2e_run."),
+                        "Тела тестов пишешь ты (по одному файлу на сценарий, ассерты — по общим мокам запросов и текстам макета, повторный прогон заменяет свои файлы), потом forge_ui_e2e_run."),
         "schema": {"type": "object", "properties": {
             "track": {"type": "string", "description": "ключ стори (имя трека)"}},
             "required": ["track"], "additionalProperties": False},
@@ -1269,7 +1289,8 @@ TOOLS: Dict[str, Dict[str, Any]] = {
         "fn": t_e2e_run,
         "description": ("Гейт e2e итерации: прогоняет НАПИСАННЫЕ тесты плана (`npx --no-install playwright test <файлы> --reporter=junit`) и разбирает JUnit в дефекты итерации (zone e2e, у каждого "
                         "file:line). Пишет в iterationDir e2e-summary.json, e2e-defects.json, e2e-junit.xml. status: pass | fail (падения, прогон не дошёл до тестов, не уложился во время — называется, "
-                        "не глушится) | skipped (нет сценариев / файлов / @playwright/test / node — с причиной в reason, clean не блокирует; ничего не устанавливается). Статус гейта в "
+                        "не глушится) | skipped (все тесты пропущены или нет сценариев / файлов / @playwright/test / node, причина в reason). "
+                        "После изменения спецификации или тестов повтори прогон. Статус гейта в "
                         "forge_ui_verify_state_record берётся из этих файлов, а не из твоих слов. Вызывай после визуального обзора, до записи итерации."),
         "schema": {"type": "object", "properties": {
             "track": {"type": "string", "description": "ключ стори (имя трека)"},
@@ -1376,8 +1397,8 @@ TOOLS: Dict[str, Dict[str, Any]] = {
                         "записанный forge_ui_screenshot в ту же iterationDir, строит модель страницы, сопоставляет её с макетом, проверяет правила "
                         "(текст, слоты, размеры, отступы, типографика, цвет, форма), DS-гейт и каскад подавления; пишет impl-model.json, "
                         "findings.json, defects.json, compare-summary.json. ЧИТАЙ status: clean | defects | hard-gate-fail (matchRate < 0.5: "
-                        "страница — не этот кадр, чини захват: рецепт, адрес, состояние — а не код; дефектов нет) | recapture (снимок не готов или "
-                        "недорисован — перезахвати и повтори). matchRate (сколько макета найдено) и fidelity (доля найденного без блокирующих "
+                        "страница — не этот кадр, чини захват: рецепт, адрес, состояние — а не код; дефектов нет) | recapture (снимок не готов, "
+                        "недорисован или усечён DOM — смотри reason и nextStep). matchRate (сколько макета найдено) и fidelity (доля найденного без блокирующих "
                         "неправильностей) — ОБЕ: unmatched > 0 и lowMatchRate читай вслух, при низком matchRate fidelity выглядит хорошо только "
                         "потому, что считается по найденному. Дефекты: стабильный id (не от значений), coverage (сколько находок свёрнуто), "
                         "lifecycle (new | persisting | regressed; fixed — в ответе списком), rows МАКЕТ|РЕАЛИЗАЦИЯ, designLink — ссылка на узел макета. "

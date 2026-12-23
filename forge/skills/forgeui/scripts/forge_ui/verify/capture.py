@@ -11,7 +11,7 @@
 
 Честность против «подожди ещё»: второй ИДЕНТИЧНЫЙ вызов в ту же папку отказ — одна папка итерации не должна
 получить два противоречивых вердикта; правильный ход — поднять `waitMs` или назвать загрузчик. Отпечаток вызова
-лежит в самом `snapshot.json` (`capture.fingerprint`), отдельного файла состояния нет.
+лежит в самом `snapshot.json` (`capture.fingerprint`). Пока есть `capture.pending`, захват нужно повторить даже с теми же параметрами.
 """
 from __future__ import annotations
 
@@ -340,22 +340,30 @@ def run(root: Path, track: str, frame: Optional[str], url: str, iteration_dir: P
     from . import evidence as EV
     EV.ensure_writable(paths, iteration_dir, CaptureError)
     from .. import page_base as PB
-    why = PB.capture_problem(root, manifest, TR.get_frame(manifest, frame), iteration_dir)
+    f = TR.get_frame(manifest, frame)
+    why = PB.capture_problem(root, manifest, f, iteration_dir)
     if why:
         raise CaptureError(why)
-
+    baseline = PB.in_baseline(paths, iteration_dir)
+    configured_clip = (f.get("open") or {}).get("clipSelector")
+    if target == "implementation" and configured_clip:
+        recipe.setdefault("clipSelector", configured_clip)
+    if baseline and target == "implementation":
+        why = EV.target_problem(TR.implementation_url(manifest, f["name"]), f, {"url": url, "recipe": recipe})
+        if why:
+            raise CaptureError(why)
+    verify = CFG.load(root)["config"]["verify"]
     try:
-        measured = EV.measurement(root, manifest, frame, paths)
+        measured = EV.measurement(root, manifest, frame, paths, baseline=baseline, verify=verify)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise CaptureError(f"Не удалось проверить входы: {exc}") from exc
     names = FILES[target]
     snap_path = iteration_dir / names["snapshot"]
-    loaded = CFG.load(root)
-    verify = loaded["config"]["verify"]
-    vp = verify.get("viewport") or {}
+    vp = verify["viewport"]
     viewport = (int(vp.get("width", 1280)), int(vp.get("height", 900)))
     fp = fingerprint({"target": target, "url": url, "recipe": recipe, "waitMs": wait_ms, "viewport": list(viewport)})
-    if _previous_fingerprint(snap_path, measured) == fp:
+    marker = iteration_dir / (EV.CAPTURE_PENDING if target == "implementation" else EV.REFERENCE_PENDING)
+    if not marker.exists() and _previous_fingerprint(snap_path, measured) == fp:
         raise CaptureError(f"отказ: этот вызов уже выполнен в «{_rel(root, iteration_dir)}» с тем же waitMs={wait_ms}. «Подождать ещё» "
                            f"повтором не лечится — одна папка итерации не получает два вердикта. Подними waitMs либо назови "
                            f"загрузчик через waitForGone / waitForSelector")
@@ -416,8 +424,9 @@ def run(root: Path, track: str, frame: Optional[str], url: str, iteration_dir: P
     missing = [f for f, ok in got["fonts"].items() if not ok]
     for fam in missing:
         warnings.append(f"шрифт макета «{fam}» не найден в браузере и не загружен страницей — метрики текста будут расходиться")
-    if snap.get("truncated", {}).get("nodes") or snap.get("truncated", {}).get("depth"):
-        warnings.append("снимок усечён по числу узлов или глубине — сравнение неполное")
+    truncated = EV.truncation_problem(snap)
+    if truncated:
+        warnings.append(truncated)
     if not snap.get("react", {}).get("found"):
         warnings.append("имён React-компонентов нет (прод-сборка, не React или только DOM-элементы): проверка идентичности "
                         "компонентов НЕ исполнялась — это не «исполнилась и чиста»")
@@ -429,10 +438,18 @@ def run(root: Path, track: str, frame: Optional[str], url: str, iteration_dir: P
     snap["inputs"] = measured
     snap["capture"] = capture_meta
 
+    # До последней замены снимок не принимается. После сбоя можно повторить даже тот же вызов.
+    _atomic_write(marker, b"pending")
+    if target == "implementation" or (iteration_dir / names["png"]).is_file():
+        if (iteration_dir / "visual-diff.json").is_file() or (iteration_dir / "visual-review.json").is_file():
+            warnings.append("Снимок заменён. Для нового изображения повтори forge_ui_visual_diff и forge_ui_visual_review")
+        for artifact in ("visual-diff.json", "diff.png", "diff-strip.png", "visual-review.json", "visual-review.md", "report.html"):
+            (iteration_dir / artifact).unlink(missing_ok=True)
     _atomic_write(iteration_dir / names["png"], got["png"])
     if names["html"]:
         _atomic_write(iteration_dir / names["html"], got["html"].encode("utf-8"))
-    _atomic_write(snap_path, json.dumps(snap, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))    # последним: он же — метка «захват целиком»
+    _atomic_write(snap_path, json.dumps(snap, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    marker.unlink()
 
     files = {k: _rel(root, iteration_dir / v) for k, v in names.items() if v}
     out: Dict[str, Any] = {
@@ -443,13 +460,32 @@ def run(root: Path, track: str, frame: Optional[str], url: str, iteration_dir: P
         "dialogs": got["dialogs"], "warnings": warnings}
     if sanity:
         out["sanity"] = sanity
-    if ready:
+    if target == "implementation":
+        out["captureScope"] = {"clipSelector": recipe["clipSelector"]} if "clipSelector" in recipe else {"page": True}
+    if truncated:
+        out["nextStep"] = truncated
+    elif ready:
         out["nextStep"] = ("снимок готов: посмотри actual.png глазами и передай снимок на сравнение. Не делай второй такой же вызов в эту папку")
     else:
         out["nextStep"] = ("страница НЕ готова: НЕ сравнивай и НЕ репортуй дефекты этого снимка. Подними waitMs (повтор без изменений "
                            "будет отказан) либо назови загрузчик через waitForGone / ожидаемое через waitForSelector; "
                            "так и не поднялась — «страница никогда не догрузилась» и есть находка, остановись")
+    if target == "implementation" and (not ready or (sanity and sanity["underRendered"])
+                                       or any(snap.get("truncated", {}).values()) or not elements):
+        request_screenshot(out, root, track, f["name"])
     return out
+
+
+def request_screenshot(out: dict, root: Path, track: str, frame: str) -> None:
+    """Ручной снимок помогает проверить область и состояние, измерения DOM остаются обязательными."""
+    from .. import run as RUN
+    if RUN.mode_of(root, track)[0] == "autonomous":
+        out["nextStep"] += " Если повторный захват не удался, остановись и укажи причину в отчёте."
+        return
+    out["screenshotRequest"] = (f"Пришлите скриншот реализованного блока «{frame}» в нужном состоянии. "
+                                "Покажите блок целиком с его границами, по возможности укажите размер окна.")
+    out["nextStep"] += (" Проверь состояние и clipSelector. Если надёжный захват не получается, передай оркестратору "
+                        "screenshotRequest. Скриншот пользователя служит для визуальной сверки, для измерений повтори захват.")
 
 
 def _rel(root: Path, p: Path) -> str:
@@ -495,12 +531,16 @@ def _capture(chrome: Any, url: str, viewport: Tuple[int, int], wait_ms: int, rec
         clip_sel = recipe.get("clipSelector")
         clip: Optional[Dict[str, Any]] = None
         if clip_sel:
-            r = d.call(f"locate({_js(clip_sel)}, false)", timeout=CD.ACTION_TIMEOUT)
+            r = d.call(f"locate({_js(clip_sel)}, false, true)", timeout=CD.ACTION_TIMEOUT)
             if r.get("bad"):
                 raise CaptureError(f"clipSelector «{clip_sel}» некорректен: {r.get('message')}")
             if not r.get("found"):
                 raise CaptureError(f"clipSelector «{clip_sel}»: на странице такого элемента нет — область снимка не определить; "
                                    f"рецепт открытия выработан под другое состояние страницы")
+            if r.get("ambiguous"):
+                raise CaptureError(f"clipSelector «{clip_sel}»: найдено несколько элементов. Укажи уникальный корень блока")
+            if not r.get("visible"):
+                raise CaptureError(f"clipSelector «{clip_sel}»: элемент скрыт или имеет нулевой размер")
             b = r["box"]
             x0, y0 = int(b["x"] // 1), int(b["y"] // 1)
             x1, y1 = int(-(-(b["x"] + b["w"]) // 1)), int(-(-(b["y"] + b["h"]) // 1))
@@ -511,7 +551,11 @@ def _capture(chrome: Any, url: str, viewport: Tuple[int, int], wait_ms: int, rec
         snap = json.loads(snap_text)
         if snap.get("rootMissing"):
             raise CaptureError(f"clipSelector «{clip_sel}» исчез между замерами")
-        html = d.call("html()", timeout=CD.NAV_TIMEOUT)
+        if snap.get("rootTransparent"):
+            raise CaptureError("Область снимка скрыта. У корня или его предка opacity: 0. Проверь состояние страницы и clipSelector")
+        html = d.call(f"html({_js(clip_sel)})", timeout=CD.NAV_TIMEOUT)
+        if html is None:
+            raise CaptureError(f"clipSelector «{clip_sel}» исчез или стал неоднозначным во время съёмки")
         fonts = d.call(f"fonts({_js(font_names)})", timeout=6, await_promise=True) if font_names else {}
         png = _shot(page, clip)
         return {"snapshot": snap, "html": html, "png": png, "pngSize": png_size(png), "ready": ready, "readiness": readiness,

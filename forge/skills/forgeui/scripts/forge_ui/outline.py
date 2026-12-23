@@ -719,6 +719,8 @@ def _load(root: Path, track: str, frame: Optional[str]) -> Tuple[dict, dict, Dic
         elif res.get("skipped"):
             env = dict(env, page=PB.public(res))
             warnings.append(res["reason"])
+        elif TR.page_captured(f):
+            raise OutlineError(f"кадр «{f['name']}»: база страницы недоступна. {res['reason']}")
         else:
             raise OutlineError(f"кадр «{f['name']}» правит существующую страницу (sources), а её база недоступна: {res['reason']}. Секции правки — "
                                f"регионы разрыва страницы с макетом, без базы их не из чего взять; работающей страницы нет вовсе — "

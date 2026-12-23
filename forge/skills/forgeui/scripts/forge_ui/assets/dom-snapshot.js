@@ -521,6 +521,13 @@
   }
 
   // ── публичное: snapshot ────────────────────────────────────────────────────
+  function transparentRoot(el) {
+    for (var node = el; node; node = node.parentElement) {
+      if (fin(getComputedStyle(node).opacity, 1) === 0) return true;
+    }
+    return false;
+  }
+
   function snapshot(opts) {
     opts = opts || {};
     var rootEl = null, rootMissing = false;
@@ -530,6 +537,7 @@
     } else {
       rootEl = document.body;
     }
+    if (transparentRoot(rootEl)) return JSON.stringify({ rootTransparent: true });
     var sx = fin(window.pageXOffset), sy = fin(window.pageYOffset);
     var built;
     mut.muted = true;                                  // проба line-height временно кладёт элемент в документ — это не «DOM меняется»
@@ -645,10 +653,11 @@
   function find(sel) {
     try { return { el: document.querySelector(sel), bad: false }; } catch (e) { return { el: null, bad: true, message: String(e.message || e) }; }
   }
-  function locate(sel, scroll) {
+  function locate(sel, scroll, unique) {
     var f = find(sel);
     if (f.bad) return { bad: true, message: f.message };
     if (!f.el) return { found: false };
+    if (unique && document.querySelectorAll(sel).length !== 1) return { found: true, ambiguous: true };
     var el = f.el, cs = getComputedStyle(el);
     if (scroll && el.scrollIntoView) { try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (e) { /* старый браузер */ } }
     var r = el.getBoundingClientRect();
@@ -696,7 +705,11 @@
     return { found: true, done: true };
   }
   function scrollToSel(sel) { return locate(sel, true); }
-  function html() { return "<!doctype html>\n" + document.documentElement.outerHTML; }
+  function html(sel) {
+    if (!sel) return "<!doctype html>\n" + document.documentElement.outerHTML;
+    var nodes = document.querySelectorAll(sel);
+    return nodes.length === 1 ? nodes[0].outerHTML : null;
+  }
 
   // ── шрифты ─────────────────────────────────────────────────────────────────
   function canvasHas(name) {

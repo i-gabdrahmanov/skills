@@ -46,7 +46,7 @@ DEFAULT_TOLERANCES = {"px": 2, "color": 2, "fontSize": 0.5, "lineHeight": 1,
 
 DEFAULTS: Dict[str, Any] = {
     "project": {"framework": "react", "language": "ts", "styling": {"mode": "less", "colorsFile": None},
-                "outputDir": "src/modules", "conventions": [], "buildCommand": None},
+                "outputDir": "src/modules", "requestMocksDir": None, "conventions": [], "buildCommand": None},
     "library": {"mapFile": "./component-map.yaml", "source": None, "storybookMcp": None,
                 "scanPaths": []},
     "svg": {"render": "component", "assetsDir": "assets"},
@@ -100,6 +100,24 @@ def _switch(raw: Any, default: bool, key: str, warnings: List[str], off_words=("
     return default
 
 
+def request_mocks_path(value: Any, root: Optional[Path] = None) -> str:
+    """Относительный каталог глобальных моков. Новый путь допустим до создания первого обработчика."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("project.requestMocksDir: укажи папку глобальных моков запросов")
+    path = Path(value)
+    if (value != value.strip() or not path.parts or path.anchor or ".." in path.parts
+            or "\\" in value or ":" in value or any(ord(c) < 32 for c in value) or len(value.splitlines()) != 1):
+        raise ValueError("project.requestMocksDir: нужен относительный путь к общим мокам внутри репозитория")
+    if root is not None:
+        base = root.resolve()
+        target = (base / path).resolve()
+        if base not in target.parents:
+            raise ValueError("project.requestMocksDir: каталог выходит за пределы проекта")
+        if any(p.exists() and not p.is_dir() for p in (target, *target.parents) if base in p.parents):
+            raise ValueError("project.requestMocksDir: путь или его родитель занят файлом")
+    return path.as_posix()
+
+
 def normalize(raw: Any) -> Tuple[Dict[str, Any], List[str], List[str]]:
     """Сырой разбор YAML → (эффективный конфиг, warnings, problems).
 
@@ -134,6 +152,12 @@ def normalize(raw: Any) -> Tuple[Dict[str, Any], List[str], List[str]]:
             p["outputDir"] = out_dir.strip().rstrip("/")
         else:
             problems.append("project.outputDir: нужен относительный путь внутри репо")
+    mocks = _get(raw, "project", "requestMocksDir")
+    if mocks is not None:
+        try:
+            p["requestMocksDir"] = request_mocks_path(mocks)
+        except ValueError as exc:
+            problems.append(str(exc))
     conv = _get(raw, "project", "conventions")
     if conv is not None:
         if isinstance(conv, list) and all(isinstance(c, str) for c in conv):

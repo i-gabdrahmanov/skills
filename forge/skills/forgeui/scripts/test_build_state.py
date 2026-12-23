@@ -1248,6 +1248,97 @@ class ReconcileRules(unittest.TestCase):
 # ── читатель для гейта сборки ────────────────────────────────────────────────
 
 class GateReader(World):
+    def test_global_request_handlers_are_outputs_but_local_display_text_is_not_a_handler(self):
+        from forge_ui.verify import evidence
+        self.world()
+        shared = "src/mocks/handlers/orderHistory.ts"
+        self.touch(shared)
+        setup = self.bs()
+        self.assertEqual(setup["requestMocks"]["directory"], "src/mocks")
+        self.assertEqual(setup["captureTarget"]["value"], f"{TRACK}:main")
+        self.build("p1", files=["src/modules/orders/OrderHistory.tsx", shared])
+        self.build_all(("p2", "p3"))
+        handler = "import { http as transport } from 'msw';\nexport const orders = transport.get('/orders', resolveOrders)"
+        (self.root / shared).write_text(handler, encoding="utf-8")
+        local = self.root / "src/modules/orders/mocks.ts"
+        local.write_text("export const title = 'История заказов'; // import { http } from 'msw'", encoding="utf-8")
+        self.assertFalse(BS.gate_problems(self.root, TRACK))
+        manifest = TR.load(self.root, TRACK)
+        paths = TR.frame_paths(self.root, manifest, "main")
+        measured = evidence.measurement(self.root, manifest, "main", paths)
+        (self.root / shared).write_text(handler.replace("orders", "history"), encoding="utf-8")
+        self.assertNotEqual(measured, evidence.measurement(self.root, manifest, "main", paths))
+        local.write_text(handler, encoding="utf-8")
+        self.assertIn("src/mocks", str(BS.gate_problems(self.root, TRACK)))
+        local.write_text("const MockAdapter = require('axios-mock-adapter')", encoding="utf-8")
+        self.assertIn("axios-mock-adapter", str(BS.gate_problems(self.root, TRACK)))
+
+    def test_shared_registration_in_outputs_can_live_outside_handlers_but_not_in_screen(self):
+        self.world()
+        self.bs()
+        handler = "src/mocks/handlers/orders.ts"
+        registry = "src/bootstrap/browserMocks.ts"
+        screen = "src/screens/OrderHistory.tsx"
+        self.build("p1", files=[handler, registry, screen])
+        self.build_all(("p2", "p3"))
+        (self.root / handler).write_text("import {http} from 'msw'; export const orders = http.get('/orders', resolve)", encoding="utf-8")
+        setup = ("import {setupWorker as worker} from 'msw/browser';\n"
+                 "import {orders} from '../mocks/handlers/orders';\nexport const api = worker(orders);")
+        (self.root / registry).write_text(setup, encoding="utf-8")
+        self.assertFalse(BS.gate_problems(self.root, TRACK))
+        (self.root / screen).write_text(setup + "\nexport function OrderHistory(){return <main/>}", encoding="utf-8")
+        self.assertIn(screen, str(BS.gate_problems(self.root, TRACK)))
+        (self.root / registry).write_text(setup.replace("worker(orders)", "worker(local)"), encoding="utf-8")
+        self.assertIn(registry, str(BS.gate_problems(self.root, TRACK)))
+
+    def test_js_mock_siblings_follow_the_source_extensions(self):
+        from forge_ui.verify import tsx_scan
+        self.world()
+        self.bs()
+        self.build("p1", files=["src/screens/OrderHistory.tsx"])
+        self.build_all(("p2", "p3"))
+        for extension in tsx_scan.JS_SUFFIXES:
+            path = self.root / "src/screens" / ("mocks" + extension)
+            path.write_text("import {http} from 'msw'; export const orders = http.get('/orders', resolve)", encoding="utf-8")
+            self.assertIn(path.name, str(BS.gate_problems(self.root, TRACK)))
+            path.unlink()
+
+    def test_mock_directory_is_configurable_and_ambiguous_candidates_do_not_pick_a_winner(self):
+        self.world()
+        for path in ("src/mocks/index.ts", "mocks/index.ts"):
+            self.touch(path)
+        self.assertIsNone(self.bs()["requestMocks"]["directory"])
+        result = I.init(self.root, {"requestMocksDir": "src/testing/network"})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.bs()["requestMocks"]["directory"], "src/testing/network")
+
+    def test_only_the_declaration_with_jsx_is_a_component(self):
+        self.world()
+        self.bs()
+        screen = "src/orders/OrderHistory.tsx"
+        self.build("p1", files=[screen])
+        self.build_all(("p2", "p3"))
+        prefix = 'const Group = "retail";\nexport function OrderHistory(){return <main/>}\n'
+        (self.root / screen).write_text(prefix, encoding="utf-8")
+        self.assertFalse(BS.gate_problems(self.root, TRACK))
+        for component in ("export let Frame123 = () => <main/>", "export function Frame123(){return <main/>}",
+                          "class Frame123 extends Component {render(){return <main/>}}"):
+            (self.root / screen).write_text(prefix + component, encoding="utf-8")
+            problems = str(BS.gate_problems(self.root, TRACK))
+            self.assertIn("Frame123", problems)
+            self.assertNotIn("Group", problems)
+
+    def test_placeholder_file_and_component_names_block_the_build(self):
+        self.world()
+        self.bs()
+        self.build("p1", files=["src/orders/Frame123.tsx", "src/orders/OrderHistory.tsx"])
+        self.build_all(("p2", "p3"))
+        (self.root / "src/orders/OrderHistory.tsx").write_text("export const Component1 = () => <main/>;", encoding="utf-8")
+        issues = str(BS.gate_problems(self.root, TRACK))
+        self.assertIn("Frame123.tsx", issues)
+        self.assertIn("Component1", issues)
+
+
     def test_no_state_not_done_missing_outputs_and_not_reconciled_each_blocks(self):
         self.world()
         self.assertIn("build-state нет", BS.gate_problems(self.root, TRACK)[0])

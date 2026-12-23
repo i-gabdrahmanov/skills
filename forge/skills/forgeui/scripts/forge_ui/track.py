@@ -58,8 +58,8 @@ RAW_FILE = "visual-requirements.pixso.raw.json"
 CANONICAL_FILE = "visual-requirements.canonical.json"
 
 FRAME_ORDER = ("name", "role", "dir", "frameUrl", "requirement", "rawSource", "raster", "frameBox", "url", "open",
-               "stateOf", "sources", "scope", "baselineSkip", "baseline", "versions", "notes")
-FRAME_SETTABLE = ("role", "url", "open", "stateOf", "frameBox", "sources", "scope", "baselineSkip", "notes")      # forge_ui_track_manifest
+               "stateOf", "sources", "scope", "baselineSkip", "baseline", "baselineUrlChange", "versions", "notes")
+FRAME_SETTABLE = ("role", "url", "open", "stateOf", "frameBox", "sources", "scope", "baselineSkip", "baselineUrlChange", "notes")
 TRACK_SETTABLE = ("implementation", "specs")
 PULL_OWNED = ("name", "dir", "frameUrl", "requirement", "rawSource", "raster", "baseline", "versions")   # пишут pull и rasterPath
 BASELINE_KINDS = ("version", "page")    # ревизия кадра (6.3); база страницы, написанной не forge-ui (6.4)
@@ -235,6 +235,11 @@ def _validate_frame(f: Any, i: int) -> List[str]:
             problems.append(f"{where}.scope: {f['scope']!r} — допустимы {', '.join(SCOPES)}")
         elif not (isinstance(f.get("sources"), list) and f["sources"]):
             problems.append(f"{where}.scope: задаётся только вместе с sources (страницы в коде нет — менять нечего)")
+    if "baselineUrlChange" in f:
+        move = f["baselineUrlChange"]
+        if (not page_captured(f) or not isinstance(move, dict) or set(move) != {"from", "to"}
+                or not all(isinstance(v, str) and _URL_RE.match(v) for v in move.values()) or move["from"] == move["to"]):
+            problems.append(f"{where}.baselineUrlChange: нужны разные URL {{from, to}} и сохранённая база страницы")
     if "baselineSkip" in f:
         sk = f["baselineSkip"]
         if not (isinstance(sk, str) and sk.strip() and "\n" not in sk and len(sk) <= SKIP_MAX):
@@ -751,6 +756,7 @@ def apply_set(manifest: dict, frame_name: Optional[str], changes: Any) -> Tuple[
             changed.append(k)
     if frame_name and "sources" in changes and not changes["sources"] and page_captured(target):
         del target["baseline"]                         # база страницы без её файлов — не база (поле пишет движок); снимки в baseline/ остаются
+        target.pop("baselineUrlChange", None)
         changed.append("baseline")
     if frame_name and "stateOf" in changes and changes["stateOf"] is not None and "role" not in changes:
         if target.get("role") != "state":

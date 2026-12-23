@@ -409,6 +409,57 @@ class Run(World):
         g["e2e"] = e2e
         return T.call("forge_ui_verify_state_record", self.root, {"track": self.TB.TRACK, "iteration": 1, "gates": g})
 
+    def green(self):
+        self.tests("ui-spec-1.e2e.spec.ts", "ui-spec-2.e2e.spec.ts")
+        self.playwright()
+        self.assertEqual(self.go(self.runner(JUNIT_PASS, rc=0))["status"], "pass")
+
+    def test_modified_test_invalidates_run_before_record(self):
+        self.green()
+        path = self.root / "e2e/ui-spec-1.e2e.spec.ts"
+        path.write_text("expect(1).toBe(2)", encoding="utf-8")
+        self.assertIn("forge_ui_e2e_run", self.opened()["nextStep"])
+        with self.assertRaisesRegex(T.ToolError, "forge_ui_e2e_run"):
+            self.record("pass")
+        self.go(self.runner(JUNIT_FAIL))
+        self.assertFalse(self.record("pass")["clean"])
+
+    def test_removed_test_or_changed_test_dir_invalidates_recorded_run(self):
+        from forge_ui.verify import verify_gate
+        self.green()
+        self.assertTrue(self.record("pass")["clean"])
+        self.assertFalse(verify_gate.check(self.root, self.TB.TRACK)["problems"])
+        (self.root / "playwright.config.ts").write_text("export default {testDir: 'other'}", encoding="utf-8")
+        self.assertTrue(verify_gate.check(self.root, self.TB.TRACK)["problems"])
+        (self.root / "playwright.config.ts").unlink()
+        for path in (self.root / "e2e").glob("*.spec.ts"):
+            path.unlink()
+        self.assertTrue(verify_gate.check(self.root, self.TB.TRACK)["problems"])
+
+    def test_added_scenario_or_changed_body_invalidates_recorded_run(self):
+        from forge_ui.verify import verify_gate
+        self.green()
+        self.assertTrue(self.record("pass")["clean"])
+        for text in (SPEC.replace("уходит запрос", "виден отказ"),
+                     SPEC.replace("## REMOVED", "#### Scenario: ещё один\nGiven открыта форма\n\n## REMOVED")):
+            self.spec_path.write_text(text, encoding="utf-8")
+            self.assertTrue(verify_gate.check(self.root, self.TB.TRACK)["problems"])
+
+    def test_newly_written_file_invalidates_skipped_run(self):
+        self.assertEqual(self.go()["status"], "skipped")
+        self.tests("ui-spec-2.e2e.spec.ts")
+        with self.assertRaisesRegex(T.ToolError, "forge_ui_e2e_run"):
+            self.record("skipped")
+
+    def test_all_skipped_is_not_a_pass(self):
+        self.tests("ui-spec-1.e2e.spec.ts")
+        self.playwright()
+        xml = '<testsuite><testcase name="pending"><skipped/></testcase></testsuite>'
+        r = self.go(self.runner(xml, rc=0))
+        self.assertEqual((r["tests"], r["passed"], r["skipped"], r["status"]), (1, 0, 1, "skipped"))
+        self.assertIn("пропущены", r["reason"])
+        self.assertEqual(self.record("pass")["gates"]["e2e"], "skipped")
+
     def test_interrupted_rerun_cannot_reuse_pass(self):
         self.tests("ui-spec-1.e2e.spec.ts")
         self.playwright()

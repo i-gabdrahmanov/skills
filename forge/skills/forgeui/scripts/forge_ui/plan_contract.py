@@ -503,6 +503,11 @@ def chk_baseline(w: World) -> List[Dict[str, Any]]:
             else:
                 why = res.get("reason") if not res.get("available") else (f"копий файлов страницы нет ({PB.SOURCES_INDEX}): forge_ui_code_compare в "
                                                                             f"baseline не вызывался")
+                if PB.build_started(fx.paths):
+                    out.append(item("baseline", "open", True, "human", f"{_p(w, name)}база страницы неполна: {why}", frame=name,
+                                    reason=REASONS["baseline"], ask="Как восстановить исходную базу страницы до правок?",
+                                    record=why if not res.get("available") else "Восстанови baseline/ из версии до правок"))
+                    continue
                 out.append(item("baseline", "open", True, "human", f"{_p(w, name)}база страницы неполна: {why}", frame=name, reason=REASONS["baseline"],
                                 ask=f"База страницы кадра «{name}» не снята целиком ({RS._clip(why, 160)}). Страница по-прежнему работает в нетронутом виде? "
                                     f"Дайте адрес — снимем заново.", record=capture))

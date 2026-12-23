@@ -173,6 +173,8 @@ def collect(root: Any, track: str, frame: Optional[str], iteration_dir: Path) ->
     paths = TR.frame_paths(root, manifest, f["name"])
     if not CP.iteration_dir_ok(paths, iteration_dir):
         raise ReportError(f"iterationDir: папка итерации лежит под «verify» (или «baseline») кадра, а не «{iteration_dir}»")
+    if (iteration_dir / EV.CAPTURE_PENDING).exists():
+        raise ReportError(EV.RETAKE)
     if not (iteration_dir / "actual.png").is_file():
         raise ReportError("в папке итерации нет actual.png: сначала forge_ui_screenshot в эту папку")
     summary = _json(iteration_dir / "compare-summary.json") or {}

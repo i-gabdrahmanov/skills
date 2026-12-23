@@ -24,7 +24,7 @@ INV-C21, C24, C25, C33, G4, G11, F12, F15).
 накладываются до расчёта: false_positive → noise (не блокирует), skip → declined (блокирует, но не переспрашивается).
 
 Пин захвата (4.9): первая записанная итерация закрепляет в `verify-state.json` рецепт открытия (actions, clipSelector…) и viewport из метаданных
-снимка; `forge_ui_screenshot` отказывает на отличающиеся (`capture.run` → `implementation.pin_problems`), запись предупреждает, если отличие всё же просочилось.
+снимка. При записи ещё раз проверяем размер окна на случай заранее подготовленных итераций.
 
 Не проверено данными (боевых прогонов нет): порог «не лучше прошлой» для stall (число блокирующих; регресс — тоже stall); формат `reviewReport`
 (его закрепит 5.2); как слабая модель читает `unrecordedIterations`; `implementation` — только то, что даёт манифест (URL и dev-сервер — 4.9).
@@ -37,6 +37,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .. import canon as C
 from .. import config as CFG
+from .. import recipe as RC
 from .. import svg_assets as SA
 from .. import track as TR
 from . import capture as CP
@@ -120,17 +121,20 @@ def compact(h: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def _measurement_problem(directory: Path, measured: dict, frame: dict) -> Optional[str]:
+def _measurement_problem(directory: Path, measured: dict, frame: dict, e2e_digest: Optional[str] = None) -> Optional[str]:
+    if (directory / EV.CAPTURE_PENDING).exists():
+        return EV.RETAKE
     snapshot = _json(directory / "snapshot.json")
     comparison = _json(directory / "compare-summary.json")
     capture = (snapshot or {}).get("capture")
+    if comparison and comparison.get("status") in ("clean", "defects"):
+        why = EV.truncation_problem(snapshot or {})
+        if why:
+            return why
     if isinstance(capture, dict) and capture.get("fingerprint"):
-        expected = frame.get("open") or {}
-        actual = capture.get("recipe") or {}
-        if ((measured["url"] and capture.get("url") != measured["url"])
-                or not isinstance(actual, dict) or any(actual.get(k) != v for k, v in expected.items())
-                or (expected and actual.get("actions", []) != expected.get("actions", []))):
-            return "URL или рецепт снимка не соответствует манифесту — повтори forge_ui_screenshot и forge_ui_verify_compare"
+        why = EV.target_problem(measured["url"], frame, capture)
+        if why:
+            return why
         if snapshot.get("inputs") != measured:
             return "snapshot.json: входы изменились или неизвестны — повтори forge_ui_screenshot и forge_ui_verify_compare"
     if comparison and ("inputs" in comparison or "track" in comparison):
@@ -143,7 +147,8 @@ def _measurement_problem(directory: Path, measured: dict, frame: dict) -> Option
         if code.get("inputs") != measured or code.get("compareSha256") != EV.digest(comparison):
             return "Входы проверки кода изменились — повтори forge_ui_code_compare"
     e2e = _json(directory / "e2e-summary.json")
-    if (directory / "e2e.pending").exists() or (e2e and e2e.get("inputs") != measured):
+    if ((directory / "e2e.pending").exists()
+            or (e2e and (e2e.get("inputs") != measured or EV.digest(e2e.get("planInputs")) != e2e_digest))):
         return "E2E не завершён или входы изменились — повтори forge_ui_e2e_run"
     return None
 
@@ -175,7 +180,11 @@ def open_iteration(root: Any, track: str, frame: Optional[str] = None) -> Dict[s
     if unrecorded:
         try:
             measured = EV.measurement(root, manifest, f["name"], paths)
-            next_step = _measurement_problem(iteration_dir, measured, f) or next_step
+            e2e_digest = None
+            if (iteration_dir / "e2e-summary.json").is_file():
+                from . import e2e
+                e2e_digest = EV.digest(e2e.current_inputs(root, track))
+            next_step = _measurement_problem(iteration_dir, measured, f, e2e_digest) or next_step
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             next_step = f"Проверь входы итерации {number}: {exc}"
     goal = TR.raster_info(root, manifest, f["name"])
@@ -205,9 +214,13 @@ def open_iteration(root: Any, track: str, frame: Optional[str] = None) -> Dict[s
     mode, mode_source = RUN.mode_of(root, track)
     impl = IMPL.resolve(manifest, f["name"], mode)
     pin = IMPL.active_pin(state, f)
+    target = RC.capture_target(track, f)
+    if pin and pin["recipe"].get("clipSelector"):
+        target = {"clipSelector": pin["recipe"]["clipSelector"]}
     out: Dict[str, Any] = {"track": track, "frame": f["name"], "iteration": number, "iterationDir": _rel(root, iteration_dir),
                            "unrecordedIterations": unrecorded, "priorReview": (last or {}).get("reviewReport"),
                            "goalImage": goal, "missingArt": missing, "warnStalling": warn, "history": [compact(h) for h in history],
+                           "captureTarget": target,
                            "implementation": impl, "pinned": pin, "mode": mode, "modeSource": mode_source, "run": RUN.summary(RUN.read(root, track)),
                            "maxVerifyIterations": (wf.get("autonomous") or {}).get("maxVerifyIterations"),
                            "declinedSoFar": declined, "decisions": {"sources": decided["sources"], "problems": decided["problems"]},
@@ -217,7 +230,10 @@ def open_iteration(root: Any, track: str, frame: Optional[str] = None) -> Dict[s
         out["nextStep"] = impl["nextStep"]
     elif impl.get("need"):
         out["nextStep"] = "СНАЧАЛА недостающее для захвата: " + " ".join(impl["need"]) + " — " + out["nextStep"]
-    if pin:
+    if pin and (why := EV.viewport_problem(pin["viewport"], cfg["verify"]["viewport"])):
+        warnings.append(why)
+        out["nextStep"] = why
+    elif pin:
         out["nextStep"] += ("; рецепт, clipSelector и viewport уже закреплены прошлыми итерациями (pinned) — используй те же, "
                             "иначе forge_ui_screenshot откажет")
     if warnings:
@@ -497,6 +513,8 @@ def record(root: Any, track: str, frame: Optional[str], iteration: Any, gates: A
     if not pending:
         raise VerifyStateError(f"в iter-{iteration} нет следов исполненных гейтов (snapshot.json / compare-summary.json): записывать нечего — "
                                f"запиши ту итерацию, номер которой назвал forge_ui_verify_state")
+    if (iteration_dir / EV.CAPTURE_PENDING).exists():
+        raise VerifyStateError(EV.RETAKE)
     if not isinstance(gates, dict) or set(gates) != set(GATES):
         raise VerifyStateError(f"gates: ровно пять имён — {', '.join(GATES)} (structural-гейта больше нет; не записывай «для истории»)")
     given = {n: _gate_arg(n, gates[n]) for n in GATES}
@@ -556,6 +574,8 @@ def record(root: Any, track: str, frame: Optional[str], iteration: Any, gates: A
     if facts["reviewReport"] is not None:
         review_report = dict(facts["reviewReport"], path=_rel(root, iteration_dir / "visual-review.md"))
         review_skipped = None
+    elif (iteration_dir / "actual.png").is_file():
+        review_report = None
     blocking_defects = [d for d in merged if is_blocking(d)]
     blocking = [d["id"] for d in blocking_defects]
     code_blocking = [d for d in blocking_defects if d.get("source") == "code"]
@@ -611,14 +631,16 @@ def record(root: Any, track: str, frame: Optional[str], iteration: Any, gates: A
             state["capture"] = got_pin                          # первая записанная итерация пинит рецепт и viewport на весь цикл
         else:
             drift = IMPL.pin_problems(state["capture"], got_pin["recipe"], got_pin["viewport"])
+            if state["capture"]["viewport"] != got_pin["viewport"]:
+                raise VerifyStateError("; ".join(drift) + ". Верни закреплённый viewport и повтори захват и сравнение этой итерации")
             if drift:
                 warnings.append("захват этой итерации отличается от закреплённого прошлыми (INV-C23): " + "; ".join(drift))
     try:
-        rec["inputs"] = EV.stamp(root, manifest, f["name"], paths, loaded)
+        rec["inputs"] = EV.stamp(root, manifest, f["name"], paths, loaded, with_e2e=facts["e2e"] is not None)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         raise VerifyStateError(f"не удалось проверить состояние сборки и outputs: {e}") from e
-    measured = {k: v for k, v in rec["inputs"].items() if k != "decisions"}
-    problem = _measurement_problem(iteration_dir, measured, f)
+    measured = {k: v for k, v in rec["inputs"].items() if k not in ("decisions", "e2e")}
+    problem = _measurement_problem(iteration_dir, measured, f, rec["inputs"].get("e2e"))
     if problem:
         raise VerifyStateError(problem)
     history.append(rec)

@@ -268,6 +268,35 @@ class Recipes(World):
         a = self.opened()
         self.assertTrue(a["nextStep"].startswith("СНАЧАЛА недостающее"))
 
+    def test_legacy_empty_open_preserves_discovered_selector(self):
+        from forge_ui.verify import evidence
+        manifest = TR.load(self.root, self.TB.TRACK)
+        TR.upsert_frame(manifest, "main", open={})
+        TR.save(self.root, manifest)
+        recipe = {"clipSelector": "#root"}
+        self.fake(1, recipe)
+        self.rec(1)
+        state = self.state()
+        previous = state["history"][0]["inputs"]
+        previous["open"] = evidence.digest({})
+        previous.pop("viewport")
+        self.state_path().write_text(json.dumps(state), encoding="utf-8")
+        self.assertEqual(self.opened()["pinned"]["recipe"], recipe)
+        self.fake(2, recipe)
+        self.rec(2)
+        self.assertEqual(self.opened()["pinned"]["recipe"], recipe)
+
+    def test_prepared_second_iteration_cannot_replace_the_pinned_viewport(self):
+        self.fake(1, {})
+        self.fake(2, {}, viewport=(390, 844))
+        self.rec(1)
+        cfg = self.root / ".forge-ui" / "config.yaml"
+        cfg.write_text("verify:\n  viewport: {width: 390, height: 844}\n", encoding="utf-8")
+        with self.assertRaisesRegex(T.ToolError, "viewport"):
+            self.rec(2)
+        self.assertEqual(len(self.state()["history"]), 1)
+        self.assertEqual(self.opened()["unrecordedIterations"], [2])
+
     def test_legacy_recipe_yields_to_explicit_manifest(self):
         self.fake(1, OPEN)
         self.rec(1)
@@ -280,6 +309,18 @@ class Recipes(World):
         pin = self.opened()["pinned"]
         self.assertEqual(pin["recipe"], {"clipSelector": "main"})
         self.assertEqual(pin["viewport"], state["capture"]["viewport"])
+
+    def test_explicit_empty_recipe_drops_discovered_clicks_even_on_an_old_pin(self):
+        self.fake(1, OPEN)
+        self.rec(1)
+        self.assertEqual(self.opened()["pinned"]["recipe"], OPEN)
+        manifest = TR.load(self.root, self.TB.TRACK)
+        TR.upsert_frame(manifest, "main", open={})
+        TR.save(self.root, manifest)
+        pin = self.opened()["pinned"]
+        self.assertEqual(pin["recipe"], {})
+        self.assertFalse(IMPL.pin_problems(pin, {"actions": []}, pin["viewport"]))
+        self.assertTrue(IMPL.pin_problems(pin, OPEN, pin["viewport"]))
 
     def test_manifest_recipe_change_replaces_the_old_pin(self):
         manifest = TR.load(self.root, self.TB.TRACK)
@@ -301,6 +342,7 @@ class Recipes(World):
         self.rec(1)
         self.assertEqual(self.state()["capture"], {"recipe": OPEN, "viewport": {"width": 1280, "height": 900}})
         self.assertEqual(self.opened()["pinned"]["recipe"], OPEN)
+        self.assertEqual(self.opened()["captureTarget"], {"clipSelector": OPEN["clipSelector"]})
         self.assertIn("pinned", self.opened()["nextStep"])
 
     def test_a_different_clip_recipe_or_viewport_on_the_next_iteration_is_refused(self):

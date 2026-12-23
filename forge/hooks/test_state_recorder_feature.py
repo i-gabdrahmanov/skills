@@ -138,6 +138,139 @@ class ResolveRunByStep(unittest.TestCase):
         self.assertEqual(json.loads(manifest.read_text(encoding="utf-8"))["steps"][0]["status"], "completed",
                          result.stderr)
 
+    def _post_agent(self, response, **fields):
+        if not hasattr(self, "ui_hook"):
+            from test_forge_extension import make_ext
+            self.ui_hook = make_ext(self.root, "forge-ui") / "hooks/ui-spec-origin.py"
+        payload = {"hook_event_name": "PostToolUse", "cwd": str(self.root), "tool_name": "agent",
+                   "tool_response": response, "tool_use_id": "call-1", **fields}
+        result = subprocess.run([sys.executable, "-X", "utf8", str(self.ui_hook)],
+                                input=json.dumps(payload), encoding="utf-8", capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("ошибка обработки", result.stderr)
+
+    def test_ui_spec_approval_without_subagent_stop(self):
+        import forge_events as events
+        args = (self.root, "forgeui", "UI-1")
+        self._run("forgeui", "UI-1", [("ui-spec", "in_progress")], time.time())
+        doc = self.root / "docs/feature-pipeline/UI-1/ui-spec.md"
+        doc.parent.mkdir(parents=True)
+        doc.write_text("# UI-1", encoding="utf-8")
+        cmd = [sys.executable, "-X", "utf8", str(SR.UPDATE), "--project", str(self.root),
+               "--skill", "forgeui", "--feature", "UI-1", "--step-id", "ui-spec", "--status", "completed"]
+
+        def close():
+            return subprocess.run(cmd, capture_output=True, encoding="utf-8", timeout=30)
+
+        events.append_event(*args, "gate", step_id="ui-spec", passed=True)
+        self.assertIn("subagent-origin", close().stderr)
+        answer = {"llmContent": [{"text": '{"step_id":"ui-spec","status":"completed","feature":"UI-1"}'}]}
+        self._post_agent(answer)
+        self._post_agent(answer)
+        self.assertEqual(len([e for e in events.read_events(*args) if e["kind"] == "origin"]), 1)
+        self.assertEqual(events.origin(*args, "ui-spec")["source"], "PostToolUse")
+        self.assertIn("ui-spec-approved-UI-1", close().stderr)
+        events.append_approval(self.root, "ui-spec-approved-UI-1", approved_by="user", reason="test")
+        events.append_event(*args, "gate", step_id="ui-spec", passed=False)
+        self.assertIn("passed:false", close().stderr)
+        events.append_event(*args, "gate", step_id="ui-spec", passed=True)
+        result = close()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads((self.root / "ground/statements/forgeui/UI-1/manifest.json").read_bytes())
+        self.assertEqual(manifest["steps"][0]["status"], "completed")
+
+    def test_post_tool_does_not_trust_prompt_errors_or_other_tools(self):
+        self._run("forgeui", "UI-1", [("ui-spec", "pending")], time.time())
+        ok = {"step_id": "ui-spec", "status": "completed"}
+        self._post_agent(None, tool_input={"prompt": json.dumps(ok)}, last_assistant_message=json.dumps(ok))
+        self._post_agent(ok, tool_name="run_shell_command")
+        self._post_agent(ok, hook_event_name="PreToolUse")
+        self._post_agent({"isError": True, "content": json.dumps(ok)})
+        self._post_agent(dict(ok, status="needs_input"))
+        self._post_agent(dict(ok, feature="OTHER"))
+        self._post_agent(dict(ok, skill="feature-pipeline"))
+        self._post_agent(dict(ok, step_id="ui-design"))
+        self.assertIsNone(SR.FE.origin(self.root, "forgeui", "UI-1", "ui-spec"))
+
+    def _native_stop(self, result):
+        payload = {"hook_event_name": "SubagentStop", "cwd": str(self.root), "agent_id": "native",
+                   "last_assistant_message": json.dumps(result)}
+        proc = subprocess.run([sys.executable, "-X", "utf8", str(Path(SR.__file__))], input=json.dumps(payload),
+                              encoding="utf-8", capture_output=True, check=True, timeout=30)
+        self.assertNotIn("ошибка обработки", proc.stderr)
+
+    def test_native_and_post_select_only_the_named_live_ui_step(self):
+        for key in ("UI-1", "UI-2"):
+            self._run("forgeui", key, [("ui-spec", "in_progress")], time.time())
+        other = (self.root, "forgeui", "UI-2")
+        doc = self.root / "docs/feature-pipeline/UI-2/ui-spec.md"
+        doc.parent.mkdir(parents=True)
+        doc.write_text("# UI-2", encoding="utf-8")
+        SR.FE.append_event(*other, "gate", step_id="ui-spec", passed=True)
+        SR.FE.append_approval(self.root, "ui-spec-approved-UI-2", approved_by="user", reason="test")
+        result = {"step_id": "ui-spec", "status": "completed"}
+        for answer in (result, dict(result, feature="UNKNOWN")):
+            self._native_stop(answer)
+            self._post_agent(answer)
+        self.assertIsNone(SR.FE.origin(self.root, "forgeui", "UI-1", "ui-spec"))
+        self._native_stop(dict(result, feature="UI-1"))
+        self.assertIsNotNone(SR.FE.origin(self.root, "forgeui", "UI-1", "ui-spec"))
+        self._post_agent(dict(result, feature="UI-1"))
+        self.assertIsNone(SR.FE.origin(*other, "ui-spec"))
+        manifest = json.loads((self.root / "ground/statements/forgeui/UI-2/manifest.json").read_bytes())
+        self.assertEqual(manifest["steps"][0]["status"], "in_progress")
+
+    def test_post_after_native_stop_does_not_duplicate_origin(self):
+        args = (self.root, "forgeui", "UI-1")
+        self._run("forgeui", "UI-1", [("ui-spec", "in_progress")], time.time())
+        result = {"step_id": "ui-spec", "status": "completed"}
+        self._native_stop(result)
+        self._post_agent(result)
+        origins = [e for e in SR.FE.read_events(*args) if e["kind"] == "origin"]
+        self.assertEqual([e.get("agent_id") for e in origins], ["native"])
+        SR.FE.append_event(*args, "reopen", step_id="ui-spec")
+        self._post_agent(result)
+        self._native_stop(result)
+        self.assertIsNone(SR.FE.origin(*args, "ui-spec"))
+
+    def test_native_after_post_updates_once_and_replay_cannot_restore_origin(self):
+        args = (self.root, "forgeui", "UI-1")
+        self._run("forgeui", "UI-1", [("ui-spec", "in_progress")], time.time())
+        doc = self.root / "docs/feature-pipeline/UI-1/ui-spec.md"
+        doc.parent.mkdir(parents=True)
+        doc.write_text("# UI-1", encoding="utf-8")
+        SR.FE.append_event(*args, "gate", step_id="ui-spec", passed=True)
+        SR.FE.append_approval(self.root, "ui-spec-approved-UI-1", approved_by="user", reason="test")
+        result = {"step_id": "ui-spec", "status": "completed"}
+        self._post_agent(result)
+        self._native_stop(result)
+        self.assertEqual(sum(e["kind"] == "origin" for e in SR.FE.read_events(*args)), 1)
+        manifest = json.loads((self.root / "ground/statements/forgeui/UI-1/manifest.json").read_bytes())
+        self.assertEqual(manifest["steps"][0]["status"], "completed")
+        SR.FE.append_event(*args, "reopen", step_id="ui-spec")
+        self._run("forgeui", "UI-1", [("ui-spec", "in_progress")], time.time())
+        self._native_stop(result)
+        self.assertIsNone(SR.FE.origin(*args, "ui-spec"))
+        self._post_agent(result, tool_use_id="call-2")
+        self.assertIsNotNone(SR.FE.origin(*args, "ui-spec"))
+
+    def test_post_tool_selects_story_and_respects_rollback(self):
+        for feature in ("UI-1", "UI-2"):
+            self._run("forgeui", feature, [("ui-spec", "pending")], time.time())
+        result = {"step_id": "ui-spec", "status": "completed"}
+        self._post_agent(result)
+        args = (self.root, "forgeui", "UI-1")
+        self.assertIsNone(SR.FE.origin(*args, "ui-spec"))
+        response = {"content": [{"type": "text", "text": json.dumps(dict(result, feature="UI-1"))}]}
+        self._post_agent(response, hook_event_name="postToolUse")
+        self.assertIsNotNone(SR.FE.origin(*args, "ui-spec"))
+        self.assertIsNone(SR.FE.origin(self.root, "forgeui", "UI-2", "ui-spec"))
+        SR.FE.append_event(*args, "reopen", step_id="ui-spec")
+        self._post_agent(response)
+        self.assertIsNone(SR.FE.origin(*args, "ui-spec"))
+        self._post_agent(response, tool_use_id="call-2")
+        self.assertIsNotNone(SR.FE.origin(*args, "ui-spec"))
+
     def test_empty_project_gets_no_phantom_namespace(self):
         payload = json.dumps({"hook_event_name": "SubagentStop", "cwd": str(self.root),
                               "last_assistant_message": '{"step_id": "01-grounding", '

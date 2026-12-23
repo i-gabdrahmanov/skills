@@ -5,7 +5,7 @@ QG-S3), первый запуск (forge_ui_init) и проверка аргум
 Пинит: дефолты спеки; битый YAML → дефолты без исключения; опечатка не становится значением;
 списанный ключ не работает; layout.infer выключают ровно off/false; источник библиотеки и
 buildCommand не угадываются (без них проект не инициализирован); init без ответов ничего не
-пишет, с ответами — пишет, существующий конфиг не перезаписывает; неизвестный аргумент
+пишет, с ответами — пишет, а в существующем конфиге меняет только подтверждённый путь моков. Неизвестный аргумент
 инструмента — отказ.
 """
 from __future__ import annotations
@@ -233,6 +233,92 @@ class Init(unittest.TestCase):
             self.assertEqual(s["libraryImport"][0]["value"], "@corp/ui")
             self.assertNotIn("librarySource", s, "источник библиотеки не выводится из зависимостей")
             self.assertFalse((root / ".forge-ui").exists(), "детект ничего не пишет")
+
+    def test_init_offers_global_mock_directories_and_stores_the_confirmed_choice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._repo(tmp)
+            for rel in ("mocks", "src/mocks", "src/modules/orders/mocks"):
+                (root / rel).mkdir(parents=True)
+            init = T.call("forge_ui_init", root, {})
+            self.assertIn("requestMocksDir", [q["id"] for q in init["questions"]])
+            choices = init["suggestions"]["requestMocksDir"]
+            self.assertEqual({c["value"] for c in choices}, {"mocks", "src/mocks"})
+            self.assertTrue(all(c["evidence"] for c in choices))
+            self.assertFalse((root / C.CONFIG_REL).exists())
+            answers = dict(ANSWERS, requestMocksDir="src/mocks/")
+            result = T.call("forge_ui_init", root, {"answers": answers})
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(C.load(root)["config"]["project"]["requestMocksDir"], "src/mocks")
+            again = T.call("forge_ui_init", root, {})
+            self.assertEqual(again["status"]["config"]["requestMocksDir"], "src/mocks")
+            self.assertEqual([c["value"] for c in again["suggestions"]["requestMocksDir"]], ["src/mocks", "mocks"])
+            self.assertIn("только answers.requestMocksDir", again["next"])
+
+    def test_init_can_add_and_change_only_the_mock_directory_in_a_legacy_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._repo(tmp)
+            self.assertTrue(I.init(root, ANSWERS)["ok"])
+            path = root / C.CONFIG_REL
+            original_map = (root / C.MAP_REL).read_bytes()
+            lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+            legacy = "".join(line for line in lines if "requestMocksDir:" not in line)
+            legacy = legacy.replace("project:\n", "project:  # мои настройки\n").replace("\n", "\r\n")
+            path.write_bytes(legacy.encode())
+            directory = "test data/#общие"
+            args = {"answers": {"requestMocksDir": directory}}
+            result = T.call("forge_ui_init", root, args)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["written"], [str(C.CONFIG_REL)])
+            self.assertFalse((root / directory).exists())
+            self.assertEqual(ST.status(root)["config"]["requestMocksDir"], directory)
+            added = f'  requestMocksDir: "{directory}"\r\n'
+            self.assertEqual(path.read_bytes().replace(added.encode(), b""), legacy.encode())
+            self.assertEqual(T.call("forge_ui_init", root, args)["written"], [])
+            annotated = path.read_bytes().replace(added.encode(), added.replace("\r", "  # оставить\r").encode())
+            path.write_bytes(annotated)
+            changed = I.init(root, {"requestMocksDir": "shared/handlers"})
+            self.assertTrue(changed["ok"], changed)
+            expected = annotated.replace(directory.encode(), b"shared/handlers")
+            self.assertEqual(path.read_bytes(), expected)
+            self.assertFalse(I.init(root, dict(ANSWERS, requestMocksDir="mocks"))["ok"])
+            self.assertEqual(path.read_bytes(), expected)
+            self.assertEqual((root / C.MAP_REL).read_bytes(), original_map)
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX file modes")
+    def test_mock_directory_update_preserves_private_config_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._repo(tmp)
+            self.assertTrue(I.init(root, ANSWERS)["ok"])
+            path = root / C.CONFIG_REL
+            path.chmod(0o600)
+            self.assertTrue(I.init(root, {"requestMocksDir": "src/mocks"})["ok"])
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_invalid_mock_paths_leave_new_and_existing_projects_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._repo(tmp)
+            path = root / C.CONFIG_REL
+            invalid = (None, [], "", ".", "/tmp/mocks", "../mocks", "src/../mocks", "C:/mocks",
+                       "src\\mocks", "mocks\nother", "package.json", "package.json/mocks")
+            for directory in invalid:
+                res = I.init(root, dict(ANSWERS, requestMocksDir=directory))
+                self.assertFalse(res["ok"], directory)
+                self.assertFalse(path.exists())
+            self.assertTrue(I.init(root, dict(ANSWERS, requestMocksDir="shared/handlers"))["ok"])
+            original = path.read_bytes()
+            for directory in invalid:
+                self.assertFalse(I.init(root, {"requestMocksDir": directory})["ok"], directory)
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_init_does_not_replace_a_damaged_config_while_updating_mock_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._repo(tmp)
+            path = root / C.CONFIG_REL
+            path.parent.mkdir()
+            for raw in (b"project: {oops\n", b"project:\n  framework: react\n  framework: vue\n"):
+                path.write_bytes(raw)
+                self.assertFalse(I.init(root, {"requestMocksDir": "src/mocks"})["ok"])
+                self.assertEqual(path.read_bytes(), raw)
 
     def test_init_writes_and_never_overwrites(self):
         with tempfile.TemporaryDirectory() as tmp:

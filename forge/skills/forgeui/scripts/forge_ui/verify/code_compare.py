@@ -262,7 +262,7 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
     iteration_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        measured = EV.measurement(root, manifest, fname, paths)
+        measured = EV.measurement(root, manifest, fname, paths, baseline=capturing, verify=cfg["verify"])
     except FileNotFoundError:
         measured = None  # отсутствующий output ниже даёт skipped, записать его как актуальный нельзя
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -295,6 +295,14 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
         return out
 
     if capturing:
+        if (iteration_dir / EV.CAPTURE_PENDING).exists():
+            raise CodeCompareError(EV.RETAKE)
+        if (iteration_dir / "snapshot.json").is_file():
+            snap, _, why = PB.load_snapshot(paths, manifest, fr)
+            if why:
+                raise CodeCompareError(why)
+            if "inputs" in snap and snap["inputs"] != measured:
+                raise CodeCompareError("Входы базы изменились — повтори forge_ui_screenshot и forge_ui_verify_compare")
         copied, warns = PB.snapshot_sources(root, fr, paths)
         warnings.extend(warns)
         if not copied:
@@ -349,7 +357,7 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
     problems = C.validate_node(model["root"])
     if problems:
         raise CodeCompareError("модель кода нарушает схему канона (баг адаптера): " + "; ".join(problems[:3]))
-    plan, _raw, _why = PL.read_plan(paths["plan"])
+    plan = None if capturing else PL.read_plan(paths["plan"])[0]
     dom = dom_input
     result = compare(design, model, dom, plan, cfg["verify"]["tolerances"], cfg["verify"]["editorUrlTemplate"], root)
     result["warnings"] = warnings

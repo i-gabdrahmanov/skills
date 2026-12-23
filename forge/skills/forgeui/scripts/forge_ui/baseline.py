@@ -135,6 +135,7 @@ def record(f: dict, ret: Retirement) -> None:
     """Запись версии и базы ревизии в кадр манифеста; растр и рамка кадра в растре ушли с версией."""
     f["versions"] = list(f.get("versions") or []) + [ret.record]
     f["baseline"] = {"kind": "version", "version": ret.n}
+    f.pop("baselineUrlChange", None)
     f.pop("raster", None)
     f.pop("frameBox", None)
 

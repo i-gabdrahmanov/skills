@@ -30,6 +30,16 @@ _ARGS: Dict[str, tuple] = {
 RECIPE_KEYS = ("actions", "clipSelector", "waitForSelector", "waitForGone")
 
 
+def capture_target(track: str, frame: dict) -> dict:
+    """Готовый селектор из рецепта или подсказка для разметки одного корня кадра."""
+    selector = (frame.get("open") or {}).get("clipSelector")
+    if selector:
+        return {"clipSelector": selector}
+    value = f'{track}:{frame["name"]}'
+    return {"attribute": "data-forge-ui-root", "value": value,
+            "clipSelector": f'[data-forge-ui-root="{value}"]'}
+
+
 def _is_num(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 

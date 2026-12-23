@@ -4,7 +4,7 @@
   • `forge_ui_e2e_plan(track)` — из разобранных спек (`forge_ui_spec`) список `{id, file, title, body, context, line, skip?}`. Имя файла детерминировано по id сценария
     (`ui-spec#2` → `ui-spec-2.e2e.spec.ts`), повторный прогон заменяет СВОИ файлы. Сценарий с контекстом REMOVED описывает удаляемое поведение: тест не пишется,
     в плане он есть с `skip` и причиной (чтобы агент сказал, что скипнуто). Нет сценариев (`hasE2e: false`) — гейт `skipped`, об этом говорится один раз.
-    Тела тестов пишет агент (ассерты — по текстам `mocks.ts`): код сценарии не «понимает», он решает, КАКИЕ файлы нужны и где они лежат.
+    Тела тестов пишет агент (ассерты — по общим мокам запросов и текстам макета): код сценарии не «понимает», он решает, КАКИЕ файлы нужны и где они лежат.
   • `forge_ui_e2e_run(track, iterationDir)` — прогон `playwright test <файлы> --reporter=junit` и разбор JUnit-отчёта в дефекты итерации. Пишет в папку итерации
     `e2e-summary.json` (статус гейта), `e2e-defects.json` (падения), `e2e-junit.xml`. Статус гейта в `forge_ui_verify_state_record` берётся из этих файлов, слова агента
     проигрывают (как у дифф-гейта и обзора).
@@ -13,7 +13,8 @@
 каталог внутри outputDir отклоняется поимённо (запасной — `e2e/`).
 
 Вердикт: `skipped` — нет сценариев; нет написанных файлов; нет `@playwright/test` (объявлен? установлен?) или node — ВСЕГДА с причиной, не блокирует clean (спека §14.9); ничего не
-ставится и не скачивается. `pass` — прогон завершился кодом 0. `fail` — есть падения (каждое — дефект `zone: e2e`, `severity: major`), прогон не дошёл до тестов (нет отчёта,
+ставится и не скачивается. Если пропущены все тесты, гейт тоже получает `skipped`. Для `pass` нужны код 0, хотя бы один прошедший тест и отсутствие падений.
+Сводка хранит отпечатки спецификаций, сценариев и тестовых файлов на момент запуска. `fail` — есть падения (каждое — дефект `zone: e2e`, `severity: major`), прогон не дошёл до тестов (нет отчёта,
 конфиг сломан) или не уложился во время: падения называются, не глушатся. Файлов, названных планом и не найденных, в прогон не берём — они в ответе `notWritten`.
 
 Не проверено данными (боевого playwright-проекта нет): формат JUnit разных версий playwright (разбираем `testsuite/testcase/failure|error|skipped`), `webServer` и `baseURL` репо (их
@@ -132,8 +133,8 @@ def plan(root: Any, track: str, spec: Dict[str, Any]) -> Dict[str, Any]:
                                                        else "все сценарии описывают удаляемое поведение (REMOVED) — тестов нет")}
         out["nextStep"] = "e2e-гейт: skipped — " + out["gate"]["reason"] + "; скажи об этом ОДИН раз и иди дальше (в gates e2e — skipped с этой причиной)"
     else:
-        out["nextStep"] = (f"напиши тесты playwright по сценариям в {directory}/ — по одному файлу на сценарий, имена из поля file; ассерты — по текстам mocks.ts (не по "
-                           f"выдуманным); повторный прогон заменяет эти файлы. Скипнутые (skipped) не пиши, но скажи, что они скипнуты и почему. Потом forge_ui_e2e_run")
+        out["nextStep"] = (f"напиши тесты playwright по сценариям в {directory}/ — по одному файлу на сценарий, имена из поля file; ассерты — по данным общих моков запросов "
+                           f"и текстам макета. Повторный прогон заменяет эти файлы. Скипнутые (skipped) не пиши, но скажи, что они скипнуты и почему. Потом forge_ui_e2e_run")
     return out
 
 
@@ -232,6 +233,30 @@ def _write(path: Path, data: Dict[str, Any]) -> None:
     CP._atomic_write(path, (json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8"))
 
 
+def plan_inputs(root: Path, spec: dict, planned: dict) -> dict:
+    """Фиксируем и отсутствующие тесты, чтобы их появление тоже требовало нового прогона."""
+    from . import evidence as EV
+    tests = {}
+    for rel in planned["files"]:
+        path = _inside(root, rel)
+        if path is None:
+            raise E2eError(f"Файл сценария вне проекта: {rel}")
+        tests[rel] = TR.sha256_file(path) if path.is_file() else None
+    return {"scenarios": [{"id": sc["id"], "file": sc["file"], "sha256": EV.digest(sc)} for sc in planned["scenarios"]],
+            "tests": tests,
+            "specs": {item["path"]: item["sha256"] for item in spec.get("files", [])}}
+
+
+def current_inputs(root: Path, track: str) -> dict:
+    # Тот же список зарегистрированных и автоматически найденных спек, что у forge_ui_e2e_run.
+    from .. import tools
+    try:
+        spec = tools.t_spec(root, {"feature": track})
+    except (tools.ToolError, ImportError) as exc:
+        raise E2eError(f"Не удалось проверить план E2E: {exc}") from exc
+    return plan_inputs(root, spec, plan(root, track, spec))
+
+
 def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, spec: Dict[str, Any], *, runner: Optional[Runner] = None,
         timeout: float = RUN_TIMEOUT) -> Dict[str, Any]:
     """`forge_ui_e2e_run`: гейт e2e итерации."""
@@ -248,6 +273,8 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, spec: 
     iteration_dir.mkdir(parents=True, exist_ok=True)
     try:
         measured = EV.measurement(root, manifest, f["name"], paths)
+        pl = plan(root, track, spec)
+        inputs = plan_inputs(root, spec, pl)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise E2eError(f"Не удалось проверить входы: {exc}") from exc
     marker = iteration_dir / "e2e.pending"
@@ -255,7 +282,7 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, spec: 
 
     def finish(out, defects):
         _write(iteration_dir / DEFECTS, {"defects": defects})
-        _write(iteration_dir / SUMMARY, dict(out, inputs=measured))
+        _write(iteration_dir / SUMMARY, dict(out, inputs=measured, planInputs=inputs))
         marker.unlink()
         return out
 
@@ -263,11 +290,10 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, spec: 
         return finish({"status": "skipped", "ran": False, "reason": reason,
                        "nextStep": "e2e-гейт: skipped — " + reason + "; в gates e2e — skipped с этой причиной, вслух", **extra}, [])
 
-    pl = plan(root, track, spec)
     if "gate" in pl:
         return skipped(pl["gate"]["reason"], files=[])
-    files = [s["file"] for s in pl["scenarios"] if "skip" not in s]
-    present = [x for x in files if (root / x).is_file()]
+    files = pl["files"]
+    present = [x for x in files if inputs["tests"][x] is not None]
     missing = [x for x in files if x not in present]
     if not present:
         return skipped("сценарии есть, а тестов нет: ни одного файла плана не написано — напиши их (forge_ui_e2e_plan) и повтори", files=[], notWritten=missing)
@@ -309,9 +335,13 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, spec: 
         elif parsed["tests"] == 0:
             out["status"] = "fail"
             out["reason"] = "в отчёте нет ни одного теста: файлы плана не содержат test() — прогон не засчитан"
+        elif not parsed["passed"]:
+            out.update(status="skipped", reason="все тесты пропущены, ни один не выполнен", defects=0,
+                       nextStep="E2E пропущен. Проверь условия skip в тестах и повтори forge_ui_e2e_run")
+            return finish(out, [])
         else:
             out["status"] = "pass"
     out["defects"] = len(defects)
-    out["nextStep"] = ("e2e: все тесты прошли" if out["status"] == "pass" else
+    out["nextStep"] = (f"e2e: прошли {parsed['passed']}, пропущены {parsed['skipped']}" if out["status"] == "pass" else
                        "e2e упал: падения — дефекты итерации (zone: e2e, у каждого file:line); чини код или тест по ТЕКСТУ падения, не глуши и не удаляй тесты")
     return finish(out, defects)

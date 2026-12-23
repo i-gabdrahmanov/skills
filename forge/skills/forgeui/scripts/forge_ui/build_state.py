@@ -71,9 +71,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import baseline as BL
+from . import build_conventions as BC
 from . import outline as OL
 from . import page_base as PB
 from . import plan as PL
+from . import recipe as RC
 from . import status as ST
 from . import track as TR
 
@@ -522,7 +524,8 @@ def run(root: Any, track: str, frame: Optional[str] = None) -> Dict[str, Any]:
     nxt = next_section(sections)
     out: Dict[str, Any] = {"track": track, "frame": fname, "created": old is None, "written": written,
                            "progress": f"{done}/{total}", "weightBudget": budget, "planMd": _rel(root, paths["planMd"]),
-                           "next": next_view(nxt)}
+                           "next": next_view(nxt), "captureTarget": RC.capture_target(track, f),
+                           "requestMocks": BC.request_mocks(root)}
     codeless = [s["id"] for s in sections if s.get("noCode")]
     if codeless:                                            # закрыты движком: корень решён ignore, их строить не нужно (docstring)
         out["noCode"] = codeless[:SHOWN]
@@ -690,6 +693,9 @@ def gate_problems(root: Any, track: str, frame: Optional[str] = None) -> List[st
     undone = [f"{s['id']} ({s['status']})" for s in sections if s["status"] != "done"]
     if undone:
         out.append(f"{who}: секций не готово {len(undone)} из {len(sections)}: {_listed(undone)}")
+    outputs = [o for section in sections for o in section.get("outputs", [])]
+    if outputs:
+        out.extend(f"{who}: {message}" for message in BC.output_problems(root, f, outputs))
     miss = missing_outputs(root, sections)
     if miss:
         out.append(f"{who}: outputs, которых нет на диске ({len(miss)}): {_listed([f'{sid}: {p}' for sid, p in miss])}")

@@ -258,6 +258,150 @@ class Manifest(unittest.TestCase):
 # ── захват базы ───────────────────────────────────────────────────────────────
 
 class Capture(World):
+    def test_plan_before_sources_does_not_block_the_first_baseline_or_replanning(self):
+        self.plan()
+        self.declare()
+        self.capture()
+        self.plan()
+        self.build()
+        self.assertTrue(TR.page_captured(TR.get_frame(self.manifest, "main")))
+
+    def test_wrong_baseline_target_is_rejected_before_write_and_before_acceptance(self):
+        self.declare()
+        url = "http://localhost/orders"
+        self.call("forge_ui_track_manifest", frame="main", set={"url": url, "open": {}})
+        base = self.paths["baseline"]
+        good = page()
+        good["capture"].update(url=url, recipe={})
+        self.capture(good)
+        saved = (base / "snapshot.json").read_bytes()
+        for target, recipe in ((url + "/other", {}), (url, {"actions": [{"verb": "click", "selector": "#change"}]})):
+            self.assertIn("манифест", self.refusal("forge_ui_screenshot", iterationDir=self.rel(base), url=target, waitMs=5000, **recipe))
+            self.assertEqual((base / "snapshot.json").read_bytes(), saved)
+            bad = page()
+            bad["capture"].update(url=target, recipe=recipe)
+            self.snap(base, bad)
+            self.assertIn("манифест", self.refusal("forge_ui_verify_compare", iterationDir=self.rel(base)))
+            self.assertFalse(PB.analyze(self.root, self.manifest, "main")["available"])
+            (base / "snapshot.json").write_bytes(saved)
+
+    def test_legacy_baseline_without_snapshot_hash_still_requires_the_right_url(self):
+        self.declare()
+        url = "http://localhost/orders"
+        self.call("forge_ui_track_manifest", frame="main", set={"url": url})
+        old = page()
+        old["capture"].update(url=url, recipe={}, fingerprint="legacy")
+        base = self.paths["baseline"]
+        self.snap(base, old)
+        (base / "compare-summary.json").write_text(json.dumps({"status": "defects"}), encoding="utf-8")
+        manifest = self.manifest
+        TR.get_frame(manifest, "main")["baseline"] = {"kind": "page"}
+        TR.save(self.root, manifest)
+        self.assertTrue(PB.analyze(self.root, self.manifest, "main")["available"])
+        old["capture"]["url"] = url + "/other"
+        self.snap(base, old)
+        self.assertFalse(PB.analyze(self.root, self.manifest, "main")["available"])
+        current = page(sub="Все заказы за месяц", banner=False, filt=True)
+        current["capture"].update(url=url, recipe={})
+        result, _ = self.verify("iter-1", current)
+        self.assertEqual(result["status"], "defects")
+        self.assertFalse(result["page"]["available"])
+
+    def test_same_url_requires_the_same_actual_selector_actions_and_viewport(self):
+        self.declare()
+        url = "http://localhost/orders"
+        self.call("forge_ui_track_manifest", frame="main", set={"url": url, "open": {}})
+        base = page()
+        size = {"width": 1280, "height": 900}
+        recipe = {"clipSelector": "#other"}
+        base["capture"].update(url=url, recipe=recipe, viewport=size)
+        self.capture(base)
+        self.plan()
+        self.build()
+        current = page(sub="Все заказы за месяц", banner=False, filt=True)
+        for key, actual, viewport in (
+                ("clipSelector", {"clipSelector": "#root"}, size),
+                ("actions", dict(recipe, actions=[{"verb": "click", "selector": "#switch"}]), size),
+                ("viewport", recipe, {"width": 390, "height": 844})):
+            current["capture"].update(url=url, recipe=actual, viewport=viewport)
+            with self.assertRaisesRegex(T.ToolError, key):
+                self.verify("iter-1", current)
+        current["capture"].update(recipe=dict(recipe, actions=[]), viewport=size)
+        result, _ = self.verify("iter-1", current)
+        self.assertEqual(result["page"]["standing"]["preExisting"], 1)
+
+    def test_changed_address_after_build_requires_return_or_exact_confirmation(self):
+        self.declare()
+        url = "http://localhost/orders"
+        moved = url + "?preview=1"
+        self.call("forge_ui_track_manifest", frame="main", set={"url": url, "open": {}})
+        old = page(title_color="rgb(17, 17, 17)")
+        old["capture"].update(url=url, recipe={"clipSelector": "#root"})
+        self.capture(old)
+        self.plan()
+        self.build()
+        base = self.paths["baseline"] / "snapshot.json"
+        original = base.read_bytes()
+        self.call("forge_ui_track_manifest", frame="main", set={"url": moved})
+        reason = self.refusal("forge_ui_outline")
+        self.assertIn(url, reason)
+        self.assertIn("baselineUrlChange", reason)
+        self.assertNotIn("baselineSkip", reason)
+        self.assertNotIn("forge_ui_screenshot", reason)
+        self.call("forge_ui_track_manifest", frame="main", set={"url": url})
+        self.assertTrue(PB.analyze(self.root, self.manifest, "main")["available"])
+        self.call("forge_ui_track_manifest", frame="main", set={"url": moved})
+        self.refusal("forge_ui_track_manifest", frame="main", set={"baselineUrlChange": {"from": url, "to": moved + "2"}})
+        self.call("forge_ui_track_manifest", frame="main", set={"baselineUrlChange": {"from": url, "to": moved}})
+        current = page(sub="Все заказы за месяц", banner=False, filt=True)
+        current["capture"].update(url=moved, recipe={"clipSelector": "#other"})
+        with self.assertRaisesRegex(T.ToolError, "clipSelector"):
+            self.verify("iter-1", current)
+        current["capture"]["recipe"] = {"clipSelector": "#root"}
+        result, _ = self.verify("iter-1", current)
+        self.assertEqual(result["page"]["standing"]["regression"], 1)
+        self.assertEqual(base.read_bytes(), original)
+        self.call("forge_ui_track_manifest", frame="main", set={"url": moved + "2"})
+        self.assertFalse(PB.analyze(self.root, self.manifest, "main")["available"])
+
+    def test_correct_url_does_not_hide_a_new_color_regression(self):
+        self.declare()
+        url = "http://localhost/orders"
+        self.call("forge_ui_track_manifest", frame="main", set={"url": url})
+        old = page(title_color="rgb(17, 17, 17)")
+        old["capture"].update(url=url, recipe={})
+        self.capture(old)
+        self.plan()
+        self.build()
+        current = page(sub="Все заказы за месяц", banner=False, filt=True)
+        current["capture"].update(url=url, recipe={})
+        result, _ = self.verify("iter-1", current)
+        self.assertIn(("COLOR", "regression"), [(d["code"], d.get("standing")) for d in result["defects"]])
+        self.assertEqual(result["status"], "defects")
+
+    def test_browser_page_after_plan_checks_sources_and_classifies_only_the_target(self):
+        from test_screenshot import Site, skip_without_browser
+        skip_without_browser(self)
+        site = Site()
+        self.addCleanup(site.close)
+        old = "<h1 style='color:#111'>Мои заказы</h1><p>Все заказы за год</p><ul><li>Заказ номер один</li><li>Заказ номер два</li></ul>"
+        url = site.put(old)
+        other = site.put(old.replace("#111", "red"))
+        self.plan()
+        self.declare()
+        self.call("forge_ui_track_manifest", frame="main", set={"url": url, "open": {}})
+        base = self.rel(self.paths["baseline"])
+        self.call("forge_ui_screenshot", iterationDir=base, url=url, waitMs=5000)
+        self.assertIn("манифест", self.refusal("forge_ui_screenshot", iterationDir=base, url=other, waitMs=5000))
+        self.put(PAGE, HAND + "// изменилось")
+        self.assertIn("Входы", self.refusal("forge_ui_verify_compare", iterationDir=base))
+        self.put(PAGE, HAND)
+        self.assertTrue(self.call("forge_ui_verify_compare", iterationDir=base)["pageBaseline"]["recorded"])
+        self.call("forge_ui_code_compare", iterationDir=base)
+        self.assertTrue(PB.analyze(self.root, self.manifest, "main")["available"])
+        self.call("forge_ui_track_manifest", frame="main", set={"url": other})
+        self.assertFalse(PB.analyze(self.root, self.manifest, "main")["available"])
+
     def test_only_a_frame_with_sources_captures_and_only_into_the_baseline_folder_itself(self):
         base = self.snap(self.paths["baseline"], page())
         self.assertIn("нет sources", self.refusal("forge_ui_verify_compare", iterationDir=base))

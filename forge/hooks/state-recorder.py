@@ -168,6 +168,72 @@ def _owner_run(root: Path, step_id: str) -> "tuple[str, str] | None":
     return skill, feature
 
 
+def _ui_spec_owner(root: Path, obj: dict) -> tuple[str, bool] | None:
+    """Оба хука выбирают одну задачу по ключу и статусу самого ui-spec."""
+    from _config_loader import run_is_live
+    from _project import iter_runs
+
+    if obj.get("skill", "forgeui") != "forgeui":
+        return None
+    owners = []
+    for _, _, key, path in iter_runs(root, skill="forgeui"):
+        if "feature" in obj and obj["feature"] != key:
+            continue
+        try:
+            manifest = json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            continue
+        steps = manifest.get("steps") if isinstance(manifest, dict) else None
+        if not isinstance(steps, list):
+            continue
+        for step in steps:
+            if isinstance(step, dict) and step.get("id") == "ui-spec":
+                owners.append((key, run_is_live({"steps": [step]})))
+    live = [owner for owner in owners if owner[1]]
+    # Если первый хук уже закрыл шаг, второй ещё может оставить идентификатор доставки.
+    candidates = live or owners
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _record_ui_spec_origin(root: Path, obj: dict, data: dict, *, post: bool = False) -> str | None:
+    """Вернуть ключ для update.py только при новой доставке в активный шаг."""
+    from _project import exclusive_lock
+
+    owner = _ui_spec_owner(root, obj)
+    if not owner:
+        print("[state-recorder] ui-spec: не найден единственный активный прогон для ответа agent", file=sys.stderr)
+        return None
+    feature, active = owner
+    run = (root, "forgeui", feature)
+    call_id = data.get("tool_use_id") or data.get("tool_call_id")
+    if post:
+        payload = dict(source="PostToolUse", tool_name=data["tool_name"], tool_use_id=call_id)
+        id_key = "tool_use_id"
+    else:
+        payload = dict(agent_id=data.get("agent_id"), agent_type=data.get("agent_type"),
+                       agent_transcript_path=data.get("agent_transcript_path"), tool_use_id=call_id)
+        id_key = "agent_id" if data.get("agent_id") else "tool_use_id"
+    with exclusive_lock(FE.events_path(*run).with_name("manifest.lock")):
+        events = FE.read_events(*run)
+        origin = FE.origin(*run, "ui-spec", events)
+        delivery = payload[id_key]
+        for event in events:
+            if event.get("step_id") != "ui-spec" or event.get("kind") not in ("origin", "origin-delivery"):
+                continue
+            if delivery and event.get(id_key) == delivery and event.get("source") == payload.get("source"):
+                return None
+            if origin is None and call_id and event.get("tool_use_id") == call_id:
+                return None  # вызов до reopen не может снова подтвердить шаг через другой хук
+        if origin is not None:
+            if delivery:
+                FE.append_event(*run, "origin-delivery", step_id="ui-spec", **payload)
+        elif active:
+            FE.append_event(*run, "origin", step_id="ui-spec", **payload)
+            if post:
+                print(f"[state-recorder] ui-spec ({feature}): origin записан по ответу agent", file=sys.stderr)
+        return feature if active else None
+
+
 def main() -> int:
     try:
         raw = sys.stdin.read()
@@ -211,6 +277,11 @@ def main() -> int:
             # отчитывается о своей части, а шаг закрывает оркестратор по гейту. Origin пишем —
             # шаг прошёл через субагентов, — но update.py не зовём: закрывать шаг нечем.
             unit = str(obj.get("status") or "").strip().lower() in _UNIT_STATUSES
+            if step_id == "ui-spec":
+                feature = _record_ui_spec_origin(root, obj, data)
+                if feature and not unit:
+                    _direct_update(root, "forgeui", feature, step_id, status, obj)
+                return 0
             run = _owner_run(root, str(step_id))
             if run is None:
                 # Шага нет ни в одном читаемом манифесте: писать некуда. Раньше запись уходила

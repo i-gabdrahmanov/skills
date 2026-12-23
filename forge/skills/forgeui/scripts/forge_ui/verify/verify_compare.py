@@ -5,8 +5,8 @@
 `impl-model.json`, `findings.json`, `defects.json`, `compare-summary.json` (в сводке — пары для код-гейта 4.7 и `defectIds` для дедупа).
 
 Честность и порядок:
-  • перезахват ДО показа: снимок не `ready` или недорисован (`elements` < половины узлов макета) — `status: recapture`, находок нет (дефекты
-    захвата, который ещё грузился, фальшивые), nextStep называет, что поднять;
+  • перезахват ДО показа: снимок не `ready`, недорисован (`elements` < половины узлов макета) или DOM усечён по глубине/числу узлов.
+    При `status: recapture` находок нет, nextStep называет причину и способ восстановления.
   • hard gate (`matchRate < MIN_MATCH_RATE`): страница — не этот кадр; дефектов нет, находки лежат уликами в findings.json, визуальные гейты
     записываются `skipped`, код-гейт идёт своим вызовом;
   • `matchRate` (сколько макета нашлось вообще) и `fidelity` (доля найденных элементов — узлов с содержимым или дефектом — без блокирующих неправильностей) — обе; unmatched > 0
@@ -303,14 +303,17 @@ LC_ORDER["ds"] = 2
 # ---------------------------------------------------------------------------------------------------------------- диск
 
 def _page_inputs(root: Path, manifest: dict, f: dict, paths: Dict[str, Path], design: Any, plan: Any, cfg: Dict[str, Any],
-                 ds_inputs: Dict[str, Any], template: Optional[str]) -> Dict[str, Any]:
+                 ds_inputs: Dict[str, Any], template: Optional[str], capture: dict) -> Dict[str, Any]:
     """Регионы правки страницы и ключи её базы: снимок базы против того же канона, плана и правил (без истории и шума)."""
     res = PB.analyze(root, manifest, f["name"], design)
     if not res.get("available"):
         return {"res": res}
-    snap, model, why = PB.load_snapshot(paths)
+    snap, model, why = PB.load_snapshot(paths, manifest, f)
     if model is None:
         return {"res": res, "reason": why}
+    why = PB.scope_problem(snap.get("capture", {}), capture, f)
+    if why:
+        raise VerifyCompareError(why)
     base = build_report(design, model, plan, cfg["verify"]["tolerances"], _flags(snap), ds_inputs, [], set(), template)
     if not base["hardGate"]["pass"]:
         return {"res": res, "reason": f"сравнение базы с макетом не прошло жёсткий гейт (matchRate {base['matchRate']})"}
@@ -321,10 +324,11 @@ def _record_capture(root: Path, track: str, frame: str) -> Dict[str, Any]:
     """`baseline {kind: page}` в манифест (пропуск базы, если был, снимается: база есть)."""
     m = TR.load(root, track)
     f = TR.get_frame(m, frame)
-    changed = not TR.page_captured(f) or "baselineSkip" in f
+    changed = not TR.page_captured(f) or "baselineSkip" in f or "baselineUrlChange" in f
     if changed:
         f["baseline"] = {"kind": "page"}
         f.pop("baselineSkip", None)
+        f.pop("baselineUrlChange", None)
         TR.save(root, m)
     return {"recorded": True, "written": changed, "baseline": {"kind": "page"}}
 
@@ -369,8 +373,11 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
         design = C.read_canonical(paths["canonical"])
     except C.CanonError as e:
         raise VerifyCompareError(f"канон кадра не читается: {e}")
+    if (iteration_dir / EV.CAPTURE_PENDING).exists():
+        raise VerifyCompareError(EV.RETAKE)
+    cfg = CFG.load(root)["config"]
     try:
-        measured = EV.measurement(root, manifest, frame, paths)
+        measured = EV.measurement(root, manifest, frame, paths, baseline=capturing, verify=cfg["verify"])
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise VerifyCompareError(f"Не удалось проверить входы: {exc}") from exc
     snap_path = iteration_dir / "snapshot.json"
@@ -381,8 +388,13 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
         impl = IM.to_model(snapshot)
     except (OSError, ValueError, UnicodeDecodeError, IM.ImplModelError, C.CanonError) as e:
         raise VerifyCompareError(f"snapshot.json не читается как снимок страницы: {e}")
-    cfg = CFG.load(root)["config"]
     capture = snapshot.get("capture") or {}
+    if not isinstance(capture, dict):
+        raise VerifyCompareError("snapshot.json содержит неверные метаданные захвата — повтори forge_ui_screenshot")
+    if capturing:
+        why = EV.target_problem(measured["url"], f, capture)
+        if why:
+            raise VerifyCompareError(why)
     if ("inputs" in snapshot or capture.get("fingerprint")) and snapshot.get("inputs") != measured:
         raise VerifyCompareError("Входы изменились — повтори forge_ui_screenshot")
     design_nodes = CP._design_count(design) or 0
@@ -395,15 +407,17 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
     cap = {"ready": ready, "elements": elements, "designNodes": design_nodes, "underRendered": under,
            "domSettled": (capture.get("readiness") or {}).get("ready") if isinstance(capture.get("readiness"), dict) else None}
     _write(iteration_dir / "impl-model.json", impl)
-    if not ready or under:
+    truncated = EV.truncation_problem(snapshot)
+    if truncated or not ready or under:
         why = "снимок не готов (страница ещё грузилась)" if not ready else f"страница недорисована: {elements} элементов при {design_nodes} узлах макета"
-        summary = {"track": track, "frame": f["name"], "status": "recapture", "reason": why, "capture": cap, "defects": [], "defectIds": [], "pairs": [],
-                   "nextStep": _next_step("recapture", 0.0, None, 0, {}, False, None), "files": out_files}
+        summary = {"track": track, "frame": f["name"], "status": "recapture", "reason": truncated or why, "capture": cap, "defects": [], "defectIds": [], "pairs": [],
+                   "nextStep": truncated or _next_step("recapture", 0.0, None, 0, {}, False, None), "files": out_files}
+        CP.request_screenshot(summary, root, track, f["name"])
         _write(iteration_dir / "findings.json", {"findings": [], "dismissals": []})
         _write(iteration_dir / "defects.json", {"defects": [], "fixed": []})
         _write(iteration_dir / "compare-summary.json", dict(summary, inputs=measured, snapshotSha256=EV.digest(snapshot)))
-        return {k: summary[k] for k in ("status", "reason", "capture", "nextStep", "files")}
-    plan, _raw, _why = PL.read_plan(paths["plan"])
+        return {k: summary[k] for k in ("status", "reason", "capture", "nextStep", "files", "screenshotRequest") if k in summary}
+    plan = None if capturing else PL.read_plan(paths["plan"])[0]
     try:
         ds_inputs = DS.gather(root, track, frame)
     except (DS.DsGateError, OSError, ValueError) as e:
@@ -419,7 +433,7 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
     base_res = BL.analyze(root, manifest, f["name"]) if BL.version_of(f) is not None else None
     page_in = None
     if TR.is_page(f) and not capturing:
-        page_in = _page_inputs(root, manifest, f, paths, design, plan, cfg, ds_inputs, template)
+        page_in = _page_inputs(root, manifest, f, paths, design, plan, cfg, ds_inputs, template, capture)
     rep = build_report(design, impl, plan, cfg["verify"]["tolerances"], _flags(snapshot), ds_inputs, history, noise, template, decisions, state_res, base_res,
                        page_in)
     summary = {k: rep[k] for k in ("status", "matchRate", "fidelity", "unmatched", "lowMatchRate", "hardGate", "counts", "layers", "lifecycle", "fixed",
@@ -446,6 +460,8 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
         out["nextStep"] = (("база страницы снята (baseline {kind: page} записан): дальше forge_ui_code_compare в ЭТУ же папку — копии файлов страницы и "
                             "место регионов в коде; потом forge_ui_frame_baseline покажет регионы изменения") if captured else
                            ("база НЕ записана — " + rep["nextStep"]))
+    if rep["status"] == "hard-gate-fail":
+        CP.request_screenshot(out, root, track, f["name"])
     out["defects"] = rep["defects"][:20] if rep["status"] != "hard-gate-fail" else []
     if rep["unverified"]["summary"]:
         out["unverified"] = rep["unverified"]["summary"]

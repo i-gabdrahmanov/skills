@@ -6,12 +6,17 @@ import json
 import re
 from pathlib import Path
 
+from .. import config as CFG
 from .. import track as TR
+
+CAPTURE_PENDING = "capture.pending"
+REFERENCE_PENDING = "reference.pending"
+RETAKE = "Захват не завершён — повтори forge_ui_screenshot и forge_ui_verify_compare в этой папке"
 
 
 def executed(directory):
     return any((directory / name).is_file() for name in
-               ("snapshot.json", "compare-summary.json", "code-summary.json", "actual.png",
+               (CAPTURE_PENDING, "snapshot.json", "compare-summary.json", "code-summary.json", "actual.png",
                 "code-defects.json", "e2e-summary.json", "e2e-defects.json", "e2e-junit.xml", "e2e.pending"))
 
 
@@ -75,23 +80,69 @@ def problem(root, manifest, name, paths, history):
     except ValueError as exc:
         return str(exc)
     if waiting:
+        if (paths["verify"] / f"iter-{waiting[0]}" / CAPTURE_PENDING).exists():
+            return f"итерация {waiting[0]}. {RETAKE}"
         return f"итерация {waiting[0]} исполнена, но не записана — нужен forge_ui_verify_state_record"
     return changed(root, manifest, name, paths, last)
 
 
+def recipe_digest(frame):
+    # Раньше отсутствие open имело отпечаток {}. Сохраняем его для уже закреплённых рецептов.
+    recipe = frame.get("open")
+    return digest({} if recipe is None else {"actions": [], **recipe})
+
+
 def inputs(manifest, name):
     frame = TR.get_frame(manifest, name)
-    return {"scope": frame.get("scope") or "change", "open": digest(frame.get("open") or {}),
+    return {"scope": frame.get("scope") or "change", "open": recipe_digest(frame),
             "requirement": (frame.get("requirement") or {}).get("sha256"),
             "frameUrl": frame.get("frameUrl"), "url": TR.implementation_url(manifest, name)}
 
 
+def target_problem(url, frame, capture):
+    problem = "URL или рецепт снимка не соответствует манифесту — повтори forge_ui_screenshot и forge_ui_verify_compare"
+    if not isinstance(capture, dict) or capture.get("target", "implementation") != "implementation":
+        return problem
+    actual = capture.get("recipe", {})
+    if not isinstance(actual, dict) or (url and capture.get("url") != url):
+        return problem
+    expected = frame.get("open")
+    if expected is not None:
+        # Отсутствие open позволяет подобрать рецепт. Явный {} запрещает дополнительные действия.
+        if actual.get("actions", []) != expected.get("actions", []):
+            return problem
+        if any(actual.get(k) != v for k, v in expected.items() if k != "actions"):
+            return problem
+    return None
+
+
+def truncation_problem(snapshot):
+    # Ограничение длины строки сохраняет узел. Потеря целых веток делает сравнение неполным.
+    cut = snapshot.get("truncated") or {}
+    if not isinstance(cut, dict):
+        return "Некорректный признак усечения DOM в snapshot.json. Повтори захват"
+    if cut.get("depth") or cut.get("nodes"):
+        limit = "глубине" if cut.get("depth") else "числу узлов"
+        return (f"DOM усечён по {limit}. Проверь clipSelector и выбери корень всего проверяемого блока. "
+                "Если область верна, остановись и сообщи об ограничении. Увеличение waitMs не восстановит пропущенные узлы.")
+    return None
+
+
+def viewport_problem(checked, configured):
+    if isinstance(checked, dict) and checked != configured:
+        return (f"проверен viewport {checked.get('width')}×{checked.get('height')}, в verify.viewport сейчас "
+                f"{configured['width']}×{configured['height']}. Верни закреплённый размер для этого цикла "
+                "или начни проверку в отдельном кадре с новым размером")
+    return None
+
+
 def source_paths(root: Path, outputs: list) -> list:
+    from .tsx_scan import JS_SUFFIXES
     found = []
     dirs = sorted({str(Path(o).parent) for o in outputs} | {str(Path(o).parent.parent) for o in outputs})
     for d in dirs:
-        for name in ("mocks.ts", "mocks.tsx", "mocks.js"):
-            rel = (Path(d) / name).as_posix()
+        for suffix in JS_SUFFIXES:
+            rel = (Path(d) / ("mocks" + suffix)).as_posix()
             if rel not in outputs and rel not in found and (root / rel).is_file():
                 found.append(rel)
     return outputs + found
@@ -128,34 +179,58 @@ def digest(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def measurement(root, manifest, name, paths):
+def measurement(root, manifest, name, paths, *, baseline=False, verify=None):
     from .. import build_state as BS
     reuse = []
     frame = TR.get_frame(manifest, name)
-    if paths["plan"].is_file():
+    if verify is None:
+        verify = CFG.load(root)["config"]["verify"]
+    # До съёмки базы ещё нет регионов правки, по которым строится новый план.
+    if not baseline and paths["plan"].is_file():
         from .. import outline
         plan = json.loads(paths["plan"].read_bytes())
         if paths["canonical"].is_file() or plan.get("projectReuse"):
             _, _, _, env, _ = outline._load(root, manifest["track"], frame["name"])
             reuse = BS.checked_reuse(root, paths, plan, env["root"])
-    return dict(inputs(manifest, name), build=build_digest(root, paths, manifest, frame), projectReuse=digest(reuse))
+    result = dict(inputs(manifest, name), build=build_digest(root, paths, manifest, frame), projectReuse=digest(reuse),
+                  tolerances=verify["tolerances"], viewport=verify["viewport"])
+    if not baseline and TR.page_captured(frame):
+        if frame.get("baselineUrlChange"):
+            result["baselineUrlChange"] = frame["baselineUrlChange"]
+        base = paths["baseline"]
+        if (base / CAPTURE_PENDING).exists():
+            raise ValueError("baseline: " + RETAKE)
+        snapshot = base / "snapshot.json"
+        result["pageSnapshot"] = TR.sha256_file(snapshot) if snapshot.is_file() else None
+    return result
 
 
-def stamp(root, manifest, name, paths, loaded=None):
+def stamp(root, manifest, name, paths, loaded=None, *, with_e2e=False):
     from . import decisions
     if loaded is None:
         loaded = decisions.load(root, manifest, name)
-    return dict(measurement(root, manifest, name, paths),
-                decisions=digest([loaded["decisions"], loaded["marks"]]))
+    result = dict(measurement(root, manifest, name, paths),
+                  decisions=digest([loaded["decisions"], loaded["marks"]]))
+    if with_e2e:
+        from . import e2e
+        result["e2e"] = digest(e2e.current_inputs(root, manifest["track"]))
+    return result
 
 
 def changed(root, manifest, name, paths, last):
     try:
         if TR.requirement_status(root, manifest, name) != "ok":
             return "требование отсутствует или изменено"
-        now = stamp(root, manifest, name, paths)
+        previous = last.get("inputs")
+        now = stamp(root, manifest, name, paths, with_e2e=isinstance(previous, dict) and "e2e" in previous)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return f"не удалось проверить входы: {exc}"
-    if last.get("inputs") != now:
+    if isinstance(previous, dict):
+        if previous.get("e2e") != now.get("e2e"):
+            return "Изменились спецификация, план или тесты E2E — повтори forge_ui_e2e_run в новой итерации"
+        why = viewport_problem(previous.get("viewport"), now["viewport"])
+        if why:
+            return why
+    if previous != now:
         return "нет актуального отпечатка входов проверки — нужна новая итерация"
     return None

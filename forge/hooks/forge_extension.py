@@ -107,6 +107,12 @@ def _cmd_path(p) -> str:
 def build_hooks(template: dict, ext: Path, project_root: str, python_cmd: str) -> dict:
     """Блок hooks эталона → `<python> <ext>/hooks/_run_hook.py <ext>/hooks/<хук>.py`."""
     hooks = json.loads(json.dumps(template))
+    if ext.name == "forge-ui":
+        hooks.setdefault("PostToolUse", []).append({
+            "matcher": "^(agent|Agent|Task)$",
+            "hooks": [{"type": "command", "name": "ui-spec-origin",
+                       "command": "${PYTHON} ${PROJECT_ROOT}/.gigacode/hooks/ui-spec-origin.py"}],
+        })
     for event, groups in hooks.items():
         for group in groups:
             for hook in group["hooks"]:

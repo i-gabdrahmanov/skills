@@ -5,12 +5,13 @@ forge_ui_init работает в два хода (спека §1.4, INV-A5, INV
      файлы конвенций) и список вопросов. Ничего не пишет и ничего не решает;
   2. с ответами — пишет `.forge-ui/config.yaml` (и `component-map.yaml`, если его нет).
      Ответы проверяются тем же строгим читателем, что и готовый конфиг: недостающее или
-     недопустимое называется списком одним сообщением. Существующий config.yaml не
-     перезаписывается никогда — правка дальше руками; карта компонентов — тем более.
+     недопустимое называется списком одним сообщением. Повторный запуск с единственным
+     ответом requestMocksDir меняет только этот путь. Карта компонентов сохраняется.
 """
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import tempfile
 from contextlib import ExitStack
@@ -21,6 +22,7 @@ from . import config as C
 from . import yamlite
 from . import location
 from . import code_style
+from . import build_conventions
 
 LOCKFILES = (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("package-lock.json", "npm"))
 OUTPUT_DIR_CANDIDATES = ("src/modules", "src/features", "src/pages", "src/screens", "src/widgets",
@@ -47,6 +49,8 @@ QUESTIONS = [
     {"id": "libraryImport", "ask": "Пакет импорта компонентов библиотеки, например @your/ui."},
     {"id": "conventions", "ask": "Файлы конвенций проекта (архитектура, нейминг, стили) — "
                                  "сборка читает их перед первой строкой. Нет — пустой список."},
+    {"id": "requestMocksDir", "ask": "В какой общей папке проекта живут моки запросов? Подтверди найденный каталог "
+                                     "или укажи путь от корня, например src/mocks."},
     {"id": "vision", "ask": "Модель видит картинки (визуальный обзор включать)? on | off"},
 ]
 
@@ -123,6 +127,12 @@ def detect(root: Path, context: Optional[dict] = None) -> Dict[str, Any]:
     for d in OUTPUT_DIR_CANDIDATES:
         if (root / d).is_dir():
             add("outputDir", d, f"каталог {d} существует")
+    configured = C.load(root)["config"]["project"].get("requestMocksDir")
+    if configured:
+        add("requestMocksDir", configured, ".forge-ui/config.yaml → project.requestMocksDir")
+    for rel in build_conventions.mock_candidates(root):
+        if rel != configured:
+            add("requestMocksDir", rel, f"в проекте есть каталог {rel}, проверь его импорт из общего реестра моков")
     for f in CONVENTION_FILES:
         if (root / f).is_file():
             add("conventions", f, f"файл {f} в репо")
@@ -167,7 +177,7 @@ def render_config(a: Dict[str, Any]) -> str:
     scan = a.get("scanPaths") or []
     vision = a.get("vision", "on")
     vision = "on" if vision in (True, "on", "true", None) else "off" if vision in (False, "off", "false") else vision
-    return f"""# forge-ui: настройки проекта. Записан forge_ui_init по ответам; дальше правится руками.
+    return f"""# forge-ui: настройки проекта. Записан forge_ui_init по ответам пользователя.
 # Схема и правила чтения — skills/forgeui (docs/forge-ui/forge_ui spec.md §5.1).
 project:
   framework: {_yaml_str(a.get("framework"))}        # react | vue
@@ -176,6 +186,7 @@ project:
     mode: {_yaml_str(a.get("styling"))}             # less | css-modules | tailwind | styled
     colorsFile: {_yaml_str(a.get("colorsFile"))}    # цвета макета → переменные ТОЛЬКО по точному значению
   outputDir: {_yaml_str(a.get("outputDir"))}
+  requestMocksDir: {_yaml_str(a.get("requestMocksDir"))}  # общий каталог обработчиков запросов
   buildCommand: {_yaml_str(a.get("buildCommand"))}  # гейт ui-build запускает её как есть
   conventions:{_yaml_list(conv, "    ")}             # читаются сборкой перед первой строкой
 
@@ -236,18 +247,64 @@ def _publish(root: Path, files: Dict[Path, str]) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=directory) as tmp, ExitStack() as undo:
         for path, text in files.items():
-            (Path(tmp) / path.name).write_text(text, encoding="utf-8")
+            (Path(tmp) / path.name).write_bytes(text.encode("utf-8"))
         for path in files:
             exists = path.exists()
             if exists:
                 backup = Path(tmp) / (path.name + ".bak")
                 shutil.copy2(path, backup)
+                shutil.copymode(path, Path(tmp) / path.name)
             (Path(tmp) / path.name).replace(path)
             if exists:
                 undo.callback(backup.replace, path)
             else:
                 undo.callback(path.unlink, missing_ok=True)
         undo.pop_all()
+
+
+def _update_request_mocks(root: Path, directory: str) -> dict:
+    """Меняет единственное поле блочного project и проверяет весь YAML до публикации."""
+    path = root / C.CONFIG_REL
+    if path.is_symlink() or root.resolve() not in path.resolve().parents:
+        raise ValueError("config.yaml должен быть обычным файлом проекта")
+    text = path.read_bytes().decode("utf-8")
+    data = yamlite.loads(text)
+    project = data.get("project") if isinstance(data, dict) else None
+    if not isinstance(project, dict):
+        raise ValueError("В config.yaml отсутствует раздел project")
+    if project.get("requestMocksDir") == directory:
+        return {"ok": True, "written": [], "config": C.normalize(data)[0], "notes": ["Папка моков уже указана"]}
+    lines = text.splitlines(keepends=True)
+    header = next((i for i, line in enumerate(lines)
+                   if re.fullmatch(r"project *:", yamlite.strip_comment(line))), None)
+    if header is None:
+        raise ValueError("Не удалось изменить project.requestMocksDir. Нужен блочный раздел project в config.yaml")
+    end = header + 1
+    indent = None
+    key = "requestMocksDir"
+    while end < len(lines):
+        line = lines[end]
+        code = yamlite.strip_comment(line)
+        if code:
+            spaces = len(code) - len(code.lstrip(" "))
+            if not spaces:
+                break
+            if indent is None:
+                indent = spaces
+            if spaces == indent and re.match(r"requestMocksDir *:", code.lstrip()):
+                lines[end] = " " * indent + key + ": " + _yaml_str(directory) + line[len(code):]
+                break
+        end += 1
+    if key not in project:
+        newline = "\r\n" if "\r\n" in text else "\n"
+        lines.insert(header + 1, " " * (indent or 2) + key + ": " + _yaml_str(directory) + newline)
+    updated = "".join(lines)
+    project[key] = directory
+    if yamlite.loads(updated) != data:
+        raise ValueError("Нельзя обновить только project.requestMocksDir в этом формате YAML. Конфиг сохранён без изменений")
+    _publish(root, {path: updated})
+    return {"ok": True, "written": [str(C.CONFIG_REL)], "config": C.normalize(data)[0],
+            "notes": ["Обновлён только project.requestMocksDir"]}
 
 
 def init(root: Path, answers: Dict[str, Any]) -> Dict[str, Any]:
@@ -258,6 +315,14 @@ def init(root: Path, answers: Dict[str, Any]) -> Dict[str, Any]:
     if why:
         return {"ok": False, "problems": [why]}
     cfg_path = root / C.CONFIG_REL
+    if isinstance(answers, dict) and "requestMocksDir" in answers:
+        try:
+            directory = C.request_mocks_path(answers["requestMocksDir"], root)
+            if cfg_path.exists() and set(answers) == {"requestMocksDir"}:
+                return _update_request_mocks(root, directory)
+            answers = dict(answers, requestMocksDir=directory)
+        except (ValueError, OSError, RuntimeError) as exc:
+            return {"ok": False, "problems": [f"Не удалось настроить моки запросов. {exc}"]}
     if isinstance(answers, dict) and set(answers) == {"codeStyle"} and cfg_path.exists():
         try:
             profile = code_style.render(root, answers["codeStyle"])
@@ -271,7 +336,7 @@ def init(root: Path, answers: Dict[str, Any]) -> Dict[str, Any]:
                 "notes": ["профиль стиля обновлён; существующий конфиг сохранён"]}
     if cfg_path.exists():
         return {"ok": False, "problems": [
-            f"{C.CONFIG_REL} уже есть — init его не перезаписывает; правка конфига — руками"]}
+            f"{C.CONFIG_REL} уже есть — init его не перезаписывает. Для смены папки моков передай только requestMocksDir"]}
     if not isinstance(answers, dict):
         return {"ok": False, "problems": ["answers: ожидается объект с ответами пользователя"]}
     output_problem = location.output_problem(root, answers.get("outputDir"))
@@ -308,6 +373,8 @@ def init(root: Path, answers: Dict[str, Any]) -> Dict[str, Any]:
         written.append(code_style.PROFILE)
     map_path = root / C.MAP_REL
     notes: List[str] = []
+    if "requestMocksDir" not in answers:
+        notes.append("Папка глобальных моков не задана. Согласуй путь и передай только answers.requestMocksDir в forge_ui_init.")
     if profile is None:
         notes.append("профиль стиля отсутствует: заверши анализ через forge_ui_init(answers: {codeStyle: "
                      "{rules: [...], references: [...]}}) перед разработкой")

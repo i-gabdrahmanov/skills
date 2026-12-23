@@ -177,12 +177,53 @@ def read_copies(paths: Dict[str, Path]) -> Tuple[Dict[str, str], List[str]]:
     return out, warnings
 
 
-def load_snapshot(paths: Dict[str, Path]) -> Tuple[Optional[dict], Optional[dict], Optional[str]]:
+def scope_problem(base: dict, current: dict, frame: dict) -> Optional[str]:
+    """Сверяем фактическую область, даже если в open она не зафиксирована."""
+    before, after = base.get("recipe", {}), current.get("recipe", {})
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return "Не удалось проверить рецепт снимка"
+    fields = [key for key, default in (("clipSelector", None), ("actions", []))
+              if before.get(key, default) != after.get(key, default)]
+    if base.get("viewport") != current.get("viewport"):
+        fields.append("viewport")
+    if (base.get("url") != current.get("url")
+            and frame.get("baselineUrlChange") != {"from": base.get("url"), "to": current.get("url")}):
+        fields.append("URL")
+    if fields:
+        return f"База и реализация сняты с разными параметрами ({', '.join(fields)}). Сними реализацию с параметрами базы"
+    return None
+
+
+def load_snapshot(paths: Dict[str, Path], manifest: dict, frame: dict) -> Tuple[Optional[dict], Optional[dict], Optional[str]]:
     """(снимок базы, модель страницы, причина)."""
     from .verify import impl_model as IM
+    from .verify import evidence as EV
+    if (paths["baseline"] / EV.CAPTURE_PENDING).exists():
+        return None, None, EV.RETAKE
     snap, why = _read_json(paths["baseline"] / SNAPSHOT)
     if snap is None:
         return None, None, f"снимка страницы в базе нет ({SNAPSHOT}: {why}) — forge_ui_screenshot в baseline"
+    capture = snap.get("capture", {}) if isinstance(snap, dict) else {}
+    url = TR.implementation_url(manifest, frame["name"])
+    original = capture.get("url") if isinstance(capture, dict) else None
+    if url and original and original != url:
+        if frame.get("baselineUrlChange") != {"from": original, "to": url}:
+            return snap, None, (f"URL базы отличается от манифеста. Верни адрес {original} в forge_ui_track_manifest. "
+                                "При постоянном переезде подтверди у пользователя, что это та же страница, и передай для кадра "
+                                f"set={{baselineUrlChange: {{from: {original!r}, to: {url!r}}}}}. Сохрани базу до правок.")
+        url = original
+    why = EV.target_problem(url, frame, capture)
+    if why:
+        if build_started(paths):
+            return snap, None, "Верни URL и рецепт манифеста, с которыми снята база до правок. См. baseline/snapshot.json → capture"
+        return snap, None, "База страницы: " + why
+    if cut := EV.truncation_problem(snap):
+        return snap, None, "База страницы: " + cut
+    if capture.get("fingerprint"):
+        summary, _ = _read_json(paths["baseline"] / "compare-summary.json")
+        if (not isinstance(summary, dict) or summary.get("status") not in ("clean", "defects")
+                or (("inputs" in snap or "snapshotSha256" in summary) and summary.get("snapshotSha256") != EV.digest(snap))):
+            return snap, None, "Снимок базы не подтверждён сравнением — повтори forge_ui_verify_compare в baseline"
     try:
         return snap, IM.to_model(snap), None
     except (IM.ImplModelError, C.CanonError) as e:
@@ -263,7 +304,7 @@ def analyze(root: Any, manifest: dict, frame_name: str, design_env: Optional[dic
             env = C.read_canonical(paths["canonical"])
         except (C.CanonError, OSError, RecursionError) as e:
             return _unavailable(out, f"канона кадра нет или он не читается ({str(e)[:120]}) — forge_ui_normalize")
-    snap, model, why = load_snapshot(paths)
+    snap, model, why = load_snapshot(paths, manifest, f)
     if model is None:
         return _unavailable(out, str(why))
     d_root, i_root = env["root"], model["root"]
