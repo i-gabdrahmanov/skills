@@ -37,6 +37,10 @@
 FORGE_PY_MIN_MAJOR=3
 FORGE_PY_MIN_MINOR=9
 
+# All Python descendants inherit UTF-8, including manually launched gates on Windows.
+export PYTHONUTF8=1
+export PYTHONIOENCODING=utf-8
+
 # Проба кандидата. Коды: 0 здоров; 3 старый; 4 битый stdlib; иначе — не запускается.
 _forge_probe_python() {
   "$@" -c "

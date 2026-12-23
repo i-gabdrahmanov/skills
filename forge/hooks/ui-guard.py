@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""ui-guard.py — PreToolUse: запреты daiver (слой F спеки, §18.6) кодом, а не текстом брифа (forgeui).
+"""ui-guard.py — PreToolUse: запреты forge_ui (слой F спеки, §18.6) кодом, а не текстом брифа (forgeui).
 
-В daiver эти запреты — абзац GIGACODE.md, который слабая модель может пропустить. В forge-ui они —
+В forge_ui эти запреты — абзац GIGACODE.md, который слабая модель может пропустить. В forge-ui они —
 exit 2. Четыре запрета (задача 3.3; INV F1, F2, F5, F12, C8, C9; QG N1, N3, N6, N9, N12):
 
   1. ЧТЕНИЕ канона и сырых экспортов макета (INV-F1/F2; N3, N12). `read_file`, `grep_search`,
@@ -9,16 +9,16 @@ exit 2. Четыре запрета (задача 3.3; INV F1, F2, F5, F12, C8, 
      `python -c …open` — любая команда, кроме перечисления и измерения: ls, stat, wc, file, du,
      контрольные суммы) не пускаются к `*.canonical.json`, `visual-requirements.pixso*.json`,
      `visual-requirements.json|html` и к ЛЮБОМУ файлу, чья голова — сигнатура Pixso DSL
-     (`{"dsl":{"converterVersion"`), где бы он ни лежал: экспорт до `daiver_pixso_pull` называется как
-     угодно. Поиск по каталогу ВНУТРИ `.daiver/` отказывает, если в поддереве (с учётом glob-фильтра)
-     есть такой файл. Отказ называет замену: daiver_outline / daiver_section / daiver_source_nodes.
-  2. ЗАПИСЬ КОДА МОДУЛЯ — любая запись в `project.outputDir` (`.daiver/config.yaml`; удаление и перенос
+     (`{"dsl":{"converterVersion"`), где бы он ни лежал: экспорт до `forge_ui_pixso_pull` называется как
+     угодно. Поиск по каталогу ВНУТРИ `.forge-ui/` отказывает, если в поддереве (с учётом glob-фильтра)
+     есть такой файл. Отказ называет замену: forge_ui_outline / forge_ui_section / forge_ui_source_nodes.
+  2. ЗАПИСЬ КОДА МОДУЛЯ — любая запись в `project.outputDir` (`.forge-ui/config.yaml`; удаление и перенос
      `rm`/`mv`/`touch` — тоже правка) — только на шаге `ui-build` (C8). На `ui-verify` правка кода = переоткрытие `ui-build` (INV-F12, N9: между открытием
      итерации и решением человека код не правится); подсказка — как у sod-enforcer. Файлы СУЩЕСТВУЮЩЕЙ
      страницы, которую правит кадр трека (`sources` в track.yaml, задача 6.4), — тот же код: правила 2–4
      к ним применяются так же, как к outputDir (манифест не читается — список пуст, как без страниц).
   3. ПОДПИСЬ ПЛАНА (C9): запись на `ui-build` — только при действительной подписи. Её проверяет
-     `daiver.plan_contract.signature_state`, а НЕ хеш файла `plan.lock.json`: lock — производный
+     `forge_ui.plan_contract.signature_state`, а НЕ хеш файла `plan.lock.json`: lock — производный
      артефакт, правка plan.json руками его не пересобирает; верна проверка по lock'у, СОБРАННОМУ из
      текущих артефактов (согласие `ui-plan-<KEY>` с `bound_sha256` = sha256 этого lock'а). Резолвер
      `ui-spec.md` стори обязан быть тем же, что у гейта и инструмента (`tools._story_specs`): без него
@@ -28,28 +28,30 @@ exit 2. Четыре запрета (задача 3.3; INV F1, F2, F5, F12, C8, 
      `<svg` (или data-URI svg), — отказ. Исключение — ПОМЕЧЕННЫЙ плейсхолдер арта: `<svg>` с атрибутом
      `data-art-placeholder="<slug>"`, подписью `ART MISSING: <slug>.svg` и без нарисованного
      содержимого (допустимы лишь title/text/tspan/desc). Маркер — из `svg_assets.placeholder()`; тест
-     сверяет его с живой функцией. Сам `daiver_svg_assets(moduleDir)` выдаёт плейсхолдер как `<div
+     сверяет его с живой функцией. Сам `forge_ui_svg_assets(moduleDir)` выдаёт плейсхолдер как `<div
      data-art-placeholder=…>`, то есть в штатном потоке `<svg` в коде не бывает вовсе.
 
-Вне прогона forgeui хук — noop (как tech-guard вне forgetech). Внутри прогона — fail-CLOSED: крэш
+Вне прогона в установленном forge-ui проверяется доступ к DSL и создание/запуск probe-скриптов
+(аналитика); проверки записи кода модуля требуют активного прогона. В других поставках вне
+прогона хук — noop. Внутри проверки — fail-CLOSED: крэш
 хука отдал бы exit 1, а рантайм читает его как «возражений нет». Непредвиденная ошибка проверки и
 ядро forge-ui, которое не грузится, — отказ с причиной.
 
 Кеш подписи. Каждый хук — отдельный процесс, поэтому кеш — файл `ui-guard-cache.json` в каталоге
 прогона (`ground/statements/forgeui/<KEY>/`; его пишет только этот хук, state-write-guard закрывает
 запись моделью). Ключ — sha256 снимка stat'ов (размер, mtime, ctime, inode) всех входов подписи: файлов
-`.daiver/**`, журнала согласий, ui-spec.md стори, зарегистрированных спек и файлов страницы, кода движка
+`.forge-ui/**`, журнала согласий, ui-spec.md стори, зарегистрированных спек и файлов страницы, кода движка
 и самого хука. ctime в ключе — чтобы подгонка mtime (`touch -r`) не выдавала старый вердикт за новый.
 
-Данные. Сигнатура экспорта — голова образца «Modal» (`docs/daiver/dsl.json`, минифицирован, ОДНА строка:
+Данные. Сигнатура экспорта — голова образца «Modal» (`docs/forge-ui/dsl.json`, минифицирован, ОДНА строка:
 `{"dsl":{"converterVersion":"2.2.13","dslVersion":"2.1.15",…`); имена файлов трека — `track.CANONICAL_FILE` /
 `REQUIREMENT_FILE` / `RAW_FILE`; подпись, резолвер спеки и кеш проверены на подписанном плане «Modal»
-(`test_plan_contract.ModalWorld`: сырой экспорт лежит в `.daiver/inbox/main.dsl.json`, как велит бриф
+(`test_plan_contract.ModalWorld`: сырой экспорт лежит в `.forge-ui/inbox/main.dsl.json`, как велит бриф
 ui-design); `signature_state` на «Modal» занимает 4 мс (на большом экране не измерено — для него и кеш).
 Не проверено данными: боевой прогон на GigaCode (как слабая модель читает отказы, настоящие имена параметров
 читающих инструментов форка), Windows.
 
-Не покрыто (best-effort по природе shell): поиск по каталогу, который СОДЕРЖИТ `.daiver/` (репозиторий
+Не покрыто (best-effort по природе shell): поиск по каталогу, который СОДЕРЖИТ `.forge-ui/` (репозиторий
 целиком) не отказывает — иначе недоступен любой grep по репо; файл с сигнатурой DSL внутри такого
 поиска не ловится; `cd dir && …` не отслеживается; цель записи, собранная из переменных, не видна;
 рукописный `.svg`-файл и CSS data-URI не проверяются (правило — про кодовые файлы).
@@ -80,7 +82,7 @@ try:
     import _shell_targets as ST
     import _branches as BR
     import forge_events as FE
-    from _project import docs_base
+    from _project import docs_base, feature_docs_dir
     SKILL = "forgeui"
     _BRANCH = BR.BRANCHES[SKILL]
     # Шаг, на котором пишется код, и «шаг проверки → шаг, который надо переоткрыть» — из реестра веток
@@ -125,7 +127,7 @@ _PROTECTED_IN_TEXT = re.compile(
 _DSL_PREFIXES = (b'{"dsl":{"converterVersion"', b'{"converterVersion"')
 _SNIFF_BYTES = 512
 _SNIFF_SUFFIXES = (".json", ".dsl", ".txt", "")      # при обходе каталога; прямой путь — любой файл
-_DIR_SCAN_CAP = 3000                                 # файлов на обход каталога внутри .daiver (скриншоты verify/)
+_DIR_SCAN_CAP = 3000                                 # файлов на обход каталога внутри .forge-ui (скриншоты verify/)
 _SNIFF_CAP = 200                                     # голов на обход каталога
 _CAND_CAP = 80                                       # кандидатов-путей на сегмент shell-команды
 
@@ -139,9 +141,9 @@ _QUOTED = re.compile(r"""['"]([^'"\n]{1,300})['"]""")
 _GLOB_MAGIC = re.compile(r"[*?\[]")
 
 READ_DENY = ("канон экрана и сырые экспорты макета читать нельзя (INV-F1, F2): это сотни КБ, а значения "
-             "берутся только у движка. Чем заменить: daiver_outline(track, frame) — карта экрана; "
-             "daiver_section(track, sectionId, weightBudget) — поддерево секции с измеренными значениями; "
-             "daiver_source_nodes(track, frame, nodeIds) — layout-декларации названных узлов сырого "
+             "берутся только у движка. Чем заменить: forge_ui_outline(track, frame) — карта экрана; "
+             "forge_ui_section(track, sectionId, weightBudget) — поддерево секции с измеренными значениями; "
+             "forge_ui_source_nodes(track, frame, nodeIds) — layout-декларации названных узлов сырого "
              "экспорта. Нужного нет в ответах инструментов — это вопрос пользователю, а не повод обходить.")
 READ_DENY_SHELL = (READ_DENY + " В shell такие файлы можно только перечислять и мерить (ls, stat, wc, "
                    "file, shasum): читать, копировать и разбирать их нельзя.")
@@ -150,6 +152,166 @@ READ_DENY_SEARCH = (READ_DENY + " Нужен поиск по документа�
 
 # ── код модуля и инлайн-svg ───────────────────────────────────────────────────
 _CODE_SUFFIXES = (".tsx", ".jsx", ".vue", ".svelte", ".ts", ".js", ".mjs", ".cjs", ".html", ".htm")
+
+# Best-effort detection, not an arbitrary-code sandbox: inspect scripts too, since
+# `node probe.cjs` need not mention the hardcoded DSL path in the shell command.
+_PROBE_SUFFIXES = (".js", ".cjs", ".mjs", ".ts", ".py", ".sh", ".ps1")
+_DSL_CODE = re.compile(r"pixTreeDslNodes|pixComponentTreeDslNodes|pixso[-_]probe|"
+                       r"visual-requirements\.(?:pixso|canonical)|\.forge-ui[/\\]+inbox|\.dsl\.json\b", re.I)
+_PROBE_LIMIT = 512 * 1024
+_SCRIPT_RUNNER = re.compile(r"^(?:node|nodejs|python(?:\d+(?:\.\d+)*)?|py|bash|sh|pwsh|powershell)(?:\.exe)?$", re.I)
+
+
+def _stock_dsl_segment(root: Path, cwd: str, tokens: List[str]) -> bool:
+    """Stock tools may hash or package a DSL without permission for custom analysis."""
+    if not tokens or not re.fullmatch(r"(?:python(?:\d+(?:\.\d+)*)?|py)(?:\.exe)?",
+                                      posixpath.basename(tokens[0]), re.I):
+        return False
+    index = 1
+    while index < len(tokens) and tokens[index] in ("-B", "-u", "-3"):
+        index += 1
+    if tokens[index:index + 2] == ["-X", "utf8"]:
+        index += 2
+    if index >= len(tokens):
+        return False
+    skills = Path(__file__).resolve().parents[1] / "skills"
+    script = _real(_abs(cwd, root, tokens[index]))
+    return (script == (skills / "pipeline-state/scripts/record_approval.py").resolve()
+            or (script == (skills / "design-analyst/scripts/design_package.py").resolve()
+                and tokens[index + 1:index + 2] in (["build"], ["check"], ["stage"])))
+
+
+def _dsl_approved(root: Path, feature: Optional[str], inputs: List[Path]) -> bool:
+    if not feature or not inputs:
+        return False
+    record = FE.approval(root, "ui-dsl-scripts-" + feature)
+    if not record or record.get("approved_by") != "user":
+        return False
+    evidence = str(record.get("evidence") or "").strip()
+    if len(evidence) < 8 or FE.consent_quote_problem(evidence) is not None:
+        return False
+    try:
+        bound = (root / record["bound_file"]).resolve()
+        bound.relative_to(root.resolve())
+        if not bound.is_file():
+            return False
+        data = bound.read_bytes()
+        if hashlib.sha256(data).hexdigest() != record["bound_sha256"]:
+            return False
+        if bound.name != "manifest.json":
+            return all(path.resolve() == bound for path in inputs)
+        manifest = json.loads(data)
+        if manifest["task"] != feature or manifest["schemaVersion"] != 1:
+            return False
+        revision = (bound.parent / "revisions" / f"{int(manifest['revision']):04d}").resolve()
+        revision.relative_to(bound.parent)
+        sources = {}
+        for frame in manifest["frames"]:
+            source = frame["source"]
+            if source:
+                path = (bound.parent / source["path"]).resolve()
+                path.relative_to(revision)
+                sources[path] = source["sha256"]
+        return all(p in sources and p.is_file() and FE.file_sha256(p) == sources[p]
+                   for p in (path.resolve() for path in inputs))
+    except (KeyError, ValueError, TypeError, OSError, RuntimeError):
+        return False
+
+
+def _dsl_denial(feature: Optional[str]) -> str:
+    key = "ui-dsl-scripts-" + (feature or "<KEY>")
+    return ("разбор макета произвольным скриптом запрещён. Используй штатные инструменты: forge_ui_pixso_pull, "
+            "forge_ui_normalize, forge_ui_outline, forge_ui_section, forge_ui_source_nodes. "
+            "Если данных не хватает — останови этот разбор и сообщи пользователю: нужные данные, "
+            "вызванный инструмент, его ошибку/ограничение. Пользователь может направить или явно "
+            "разрешить обходной путь скриптами. Только после такого разрешения зафиксируй "
+            f"record_approval.py --key {key} --approved-by user --reason <причина> "
+            '--bind-file <исходный DSL или manifest пакета> '
+            '--evidence "<дословное разрешение пользователя>". Не меняй хук или настройки ради обхода.')
+
+
+def _probe_text(path: Path) -> str:
+    if path.suffix.lower() not in _PROBE_SUFFIXES or not _isfile(path):
+        return ""
+    if path.stat().st_size > _PROBE_LIMIT:
+        # Do not read an unbounded script into a hook process.
+        with path.open("rb") as stream:
+            return stream.read(_PROBE_LIMIT).decode("utf-8", errors="replace")
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def _segment_scripts(root: Path, cwd: str, tokens: List[str]) -> List[Path]:
+    return [_abs(cwd, root, token) for token in tokens
+            if len(token) < 400 and "\n" not in token and token.lower().endswith(_PROBE_SUFFIXES)]
+
+
+def _script_candidates(root: Path, cwd: str, tool_name: str, tool_input: Dict[str, Any]) -> List[Path]:
+    if tool_name not in _BASH_TOOLS:
+        raw = _tool_path(tool_input)
+        return [_abs(cwd, root, raw)] if raw else []
+    return [p for tokens in ST._segments(str(tool_input.get("command") or ""))
+            for p in _segment_scripts(root, cwd, tokens)]
+
+
+def _analysis_script_feature(root: Path, candidates: List[Path]) -> Optional[str]:
+    """Without a run, scope an exception by <storydir>/design/scripts/<script>."""
+    base = feature_docs_dir(root).resolve()
+    features = set()
+    for path in candidates:
+        try:
+            parts = path.resolve().relative_to(base).parts
+        except ValueError:
+            continue
+        if len(parts) >= 4 and parts[1:3] == ("design", "scripts"):
+            features.add(parts[0])
+    return next(iter(features)) if len(features) == 1 else None
+
+
+def _inbox_mkdir(tokens: List[str]) -> bool:
+    return (posixpath.basename(tokens[0]) == "mkdir" and tokens[1:-1] in ([], ["-p"], ["--parents"])
+            and tokens[-1].replace("\\", "/").rstrip("/") in (".forge-ui/inbox", "./.forge-ui/inbox"))
+
+
+def _script_inputs(root: Path, cwd: str, tokens: List[str], code: str) -> List[Path]:
+    paths = []
+    for raw in _shell_candidates(tokens) + _QUOTED.findall(code):
+        value = raw.lstrip("<>").strip()
+        if not value or value.startswith("-") or _QUOTED.search(value):
+            continue
+        if "\n" in value or "\0" in value or len(value) > 400 or "$" in value or _GLOB_MAGIC.search(value):
+            return []
+        path = _abs(cwd, root, value)
+        if (path.suffix.lower() in (".json", ".dsl") or _is_protected_file(path)
+                or (".forge-ui/inbox" in value.replace("\\", "/") and path.suffix.lower() not in _PROBE_SUFFIXES)):
+            paths.append(path)
+    return paths
+
+
+def _judge_custom_dsl(root: Path, cwd: str, feature: Optional[str], tool_name: str,
+                      tool_input: Dict[str, Any]) -> Optional[str]:
+    if tool_name not in _WRITE_TOOLS + _BASH_TOOLS:
+        return None
+    if tool_name in _WRITE_TOOLS:
+        candidates = _script_candidates(root, cwd, tool_name, tool_input)
+        if not any(p.suffix.lower() in _PROBE_SUFFIXES for p in candidates):
+            return None
+        code = _written_text(tool_input) + "\n" + "\n".join(_probe_text(p) for p in candidates)
+        if (_DSL_CODE.search(code) or any(_DSL_CODE.search(p.name) for p in candidates)) and not _dsl_approved(
+                root, feature, _script_inputs(root, cwd, [], code)):
+            return _dsl_denial(feature)
+        return None
+    # A named input in one command cannot authorize another command in the chain.
+    for tokens in ST._segments(str(tool_input.get("command") or "")):
+        if _inbox_mkdir(tokens) or _stock_dsl_segment(root, cwd, tokens) or (
+                posixpath.basename(tokens[0]) in _META_CMDS and not (_FIND_EXEC & set(tokens))):
+            continue
+        code = "\n".join(_probe_text(p) for p in _segment_scripts(root, cwd, tokens))
+        if (_DSL_CODE.search(" ".join(tokens)) or _DSL_CODE.search(code)) and not _dsl_approved(
+                root, feature, _script_inputs(root, cwd, tokens, code)):
+            return _dsl_denial(feature)
+    return None
+
+
 _SVG_OPEN = re.compile(r"<(?:svg|SVG)(?=[\s/>])")
 _SVG_DATA = re.compile(r"(?i)data:image/svg\+xml")
 # Маркер плейсхолдера — из svg_assets.placeholder(): атрибут data-art-placeholder="<slug>" и подпись
@@ -160,12 +322,23 @@ _SVG_CLOSE = re.compile(r"</(?:svg|SVG)\s*>")
 _PLACEHOLDER_CHILDREN = frozenset({"title", "text", "tspan", "desc"})
 _TAG_SCAN = 4000                                     # дальше такого тег открытия не ищем
 
-_EXEMPT_TOP = ("ground", ".daiver", ".gigacode", ".qwen", ".git")
+_EXEMPT_TOP = ("ground", ".forge-ui", ".gigacode", ".qwen", ".git")
 
 
 def _block(reason: str) -> int:
     print(f"[ui-guard] DENY: {reason}", file=sys.stderr)
     return 2
+
+
+def _log_guard(root: Path, feature: Optional[str], tool: str, reason: str, error=None, role=None) -> None:
+    try:
+        import forge_ui_log as LOG
+        rule = "dsl_access" if "экспорт" in reason or "скрипт" in reason else "policy"
+        LOG.record(root, "ui-guard", "denied", operation=rule, task=feature, outcome="blocked",
+                   argument_keys=[tool], reason=reason, error=error, role=role)
+    except Exception:
+        # Diagnostics never change the original denial.
+        pass
 
 
 def _active_ui_run(root: Path) -> Optional[Tuple[str, Path]]:
@@ -293,8 +466,8 @@ def _protected_in_dir(d: Path, flt: Any = None) -> bool:
     return False
 
 
-def _daiver_real(root: Path) -> Path:
-    return _real(root / ".daiver")
+def _forge_ui_real(root: Path) -> Path:
+    return _real(root / ".forge-ui")
 
 
 def _judge_file_read(root: Path, cwd: str, tool_input: Dict[str, Any]) -> Optional[str]:
@@ -305,14 +478,14 @@ def _judge_file_read(root: Path, cwd: str, tool_input: Dict[str, Any]) -> Option
 
 
 def _judge_search(root: Path, cwd: str, tool_input: Dict[str, Any]) -> Optional[str]:
-    """grep_search: файл-цель; каталог ВНУТРИ .daiver/ — если в его поддереве (под glob-фильтром) есть
-    защищённый файл. Поиск от корня репо (каталог, содержащий .daiver) не отказывает — см. «Не покрыто»."""
+    """grep_search: файл-цель; каталог ВНУТРИ .forge-ui/ — если в его поддереве (под glob-фильтром) есть
+    защищённый файл. Поиск от корня репо (каталог, содержащий .forge-ui) не отказывает — см. «Не покрыто»."""
     raw = _tool_path(tool_input) or cwd or str(root)
     target = _abs(cwd, root, raw)
     if _is_protected_file(target):
         return READ_DENY
     real = _real(target)
-    if _isdir(real) and _inside(real, _daiver_real(root)):
+    if _isdir(real) and _inside(real, _forge_ui_real(root)):
         flt = tool_input.get("glob") or tool_input.get("include")
         if _protected_in_dir(real, flt):
             return READ_DENY_SEARCH
@@ -353,7 +526,8 @@ def _glob_to_re(pat: str):
 
 def _real_prefix(pat: str) -> str:
     """Абсолютный шаблон с раскрытыми ссылками в статической части (`/var/…` → `/private/var/…` на macOS):
-    файлы `.daiver/` обходятся по реальным путям, шаблон должен быть записан так же."""
+    файлы `.forge-ui/` обходятся по реальным путям, шаблон должен быть записан так же."""
+    pat = pat.replace("\\", "/")
     if not os.path.isabs(pat):
         return pat
     m = _GLOB_MAGIC.search(pat)
@@ -365,11 +539,11 @@ def _real_prefix(pat: str) -> str:
 
 
 def _globs_reach_protected(root: Path, base: Path, globs: List[str]) -> bool:
-    """Шаблоны read_many_files против файлов `.daiver/`. Рантайм раскрывает шаблоны с точкой в именах
-    (`**/*.json` заходит и в `.daiver/`), а Python glob и оболочка — нет, поэтому раскрывать шаблон по диску
-    нельзя: сверяем его с файлами `.daiver/`, остальной репозиторий (node_modules) не обходим."""
+    """Шаблоны read_many_files против файлов `.forge-ui/`. Рантайм раскрывает шаблоны с точкой в именах
+    (`**/*.json` заходит и в `.forge-ui/`), а Python glob и оболочка — нет, поэтому раскрывать шаблон по диску
+    нельзя: сверяем его с файлами `.forge-ui/`, остальной репозиторий (node_modules) не обходим."""
     regs = [_glob_to_re(_real_prefix(a)) for g in globs for a in _glob_alternatives(g, strip_globstar=False)]
-    d = _daiver_real(root)
+    d = _forge_ui_real(root)
     if not regs or not _isdir(d):
         return False
     base = _real(base)
@@ -391,7 +565,7 @@ def _globs_reach_protected(root: Path, base: Path, globs: List[str]) -> bool:
 
 
 def _judge_many(root: Path, cwd: str, tool_input: Dict[str, Any]) -> Optional[str]:
-    """read_many_files(paths|include): путь — файл или каталог внутри `.daiver/`; шаблон — против файлов `.daiver/`."""
+    """read_many_files(paths|include): путь — файл или каталог внутри `.forge-ui/`; шаблон — против файлов `.forge-ui/`."""
     pats: List[str] = []
     for key in ("paths", "include", "path", "pattern"):
         v = tool_input.get(key)
@@ -407,7 +581,7 @@ def _judge_many(root: Path, cwd: str, tool_input: Dict[str, Any]) -> Optional[st
         if _is_protected_file(p, any_suffix=False):
             return READ_DENY
         rp = _real(p)
-        if _isdir(rp) and _inside(rp, _daiver_real(root)) and _protected_in_dir(rp):
+        if _isdir(rp) and _inside(rp, _forge_ui_real(root)) and _protected_in_dir(rp):
             return READ_DENY
     if globs and _globs_reach_protected(root, Path(cwd or root), globs):
         return READ_DENY
@@ -454,21 +628,26 @@ def _segment_touches_protected(root: Path, cwd: str, toks: List[str]) -> bool:
             if _is_protected_file(p):
                 return True
             rp = _real(p)
-            if _isdir(rp) and _inside(rp, _daiver_real(root)) and _protected_in_dir(rp):
+            if _isdir(rp) and _inside(rp, _forge_ui_real(root)) and _protected_in_dir(rp):
                 return True
     return False
 
 
-def _judge_shell_reads(root: Path, cwd: str, command: str) -> Optional[str]:
+def _judge_shell_reads(root: Path, cwd: str, command: str, feature: Optional[str] = None) -> Optional[str]:
     """Сегмент команды, называющий канон/сырой экспорт (по имени, шаблону или голове файла), — отказ,
     если команда не из «перечисляют и мерят». Обёртки сняты, `sh -c` раскрыт — общим разбором хуков."""
     if not command.strip():
         return None
     for toks in ST._segments(command):
         name = posixpath.basename(toks[0])
+        if _stock_dsl_segment(root, cwd, toks) or _inbox_mkdir(toks):
+            continue
         if name in _META_CMDS and not (name == "find" and _FIND_EXEC & set(toks)):
             continue
         if _segment_touches_protected(root, cwd, toks):
+            if (_SCRIPT_RUNNER.fullmatch(name) or name.lower().endswith(_PROBE_SUFFIXES)) and _dsl_approved(
+                    root, feature, _script_inputs(root, cwd, toks, "")):
+                continue
             return READ_DENY_SHELL
     return None
 
@@ -476,17 +655,17 @@ def _judge_shell_reads(root: Path, cwd: str, command: str) -> Optional[str]:
 # ── 2–4. запись кода модуля: шаг, подпись плана, инлайн-svg ───────────────────
 
 class EngineError(Exception):
-    """Движок forge-ui (skills/forgeui/scripts/daiver) не грузится."""
+    """Движок forge-ui (skills/forgeui/scripts/forge_ui) не грузится."""
 
 
 def _engine(*names: str) -> List[Any]:
-    """Модули движка по именам (`daiver.<имя>`). Не грузится — EngineError: в прогоне forgeui запись
+    """Модули движка по именам (`forge_ui.<имя>`). Не грузится — EngineError: в прогоне forgeui запись
     без проверки не пропускается."""
     if str(_ENGINE_DIR) not in sys.path:
         sys.path.insert(0, str(_ENGINE_DIR))
     try:
         import importlib
-        return [importlib.import_module(f"daiver.{n}") for n in names]
+        return [importlib.import_module(f"forge_ui.{n}") for n in names]
     except Exception as e:  # noqa: BLE001 — любой сбой загрузки = ядра нет
         raise EngineError(f"{type(e).__name__}: {str(e)[:160]}")
 
@@ -561,7 +740,7 @@ def _signature_denial(feature: str, state: str, detail: str) -> str:
 
 
 SVG_DENY = ("инлайн-SVG в коде модуля запрещён (INV-F5): иконка — только компонент библиотеки (нет уверенного "
-            "маппинга — icons.fallback по плану), иллюстрация — файл через daiver_svg_assets(track, moduleDir): "
+            "маппинга — icons.fallback по плану), иллюстрация — файл через forge_ui_svg_assets(track, moduleDir): "
             "он даёт import .svg и JSX, а без файла — ПОМЕЧЕННЫЙ плейсхолдер (data-art-placeholder, подпись "
             "«ART MISSING: <slug>.svg»); вставь его дословно. Рисовать иллюстрацию кодом нельзя.")
 
@@ -627,7 +806,12 @@ def _stat_line(p: Path) -> str:
         st = p.stat()
     except (OSError, ValueError):
         return "-"
-    return f"{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}:{st.st_ino}"
+    result = f"{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}:{st.st_ino}"
+    # On Windows ctime is creation time: include content so restored mtime cannot
+    # hide an edited plan or project component API from the signature cache.
+    if os.name == "nt" and _isfile(p):
+        result += ":" + FE.file_sha256(p)
+    return result
 
 
 def _fingerprint(root: Path, extras: Iterable[str]) -> str:
@@ -637,9 +821,11 @@ def _fingerprint(root: Path, extras: Iterable[str]) -> str:
     def feed(label: str, p: Path) -> None:
         h.update(f"{label}\0{_stat_line(p)}\n".encode("utf-8", "surrogateescape"))
 
-    base = root / ".daiver"
+    base = root / ".forge-ui"
     if _isdir(base):
         for dirpath, dirnames, filenames in os.walk(str(base)):
+            if Path(dirpath) == base:
+                dirnames[:] = [name for name in dirnames if name != "logs"]
             dirnames.sort()
             for fn in sorted(filenames):
                 p = Path(dirpath) / fn
@@ -648,7 +834,7 @@ def _fingerprint(root: Path, extras: Iterable[str]) -> str:
     feed("approvals-dir", FE.approvals_dir(root))
     for e in extras:
         feed("x:" + e, root / e)
-    code = _ENGINE_DIR / "daiver"
+    code = _ENGINE_DIR / "forge_ui"
     if _isdir(code):
         for p in sorted(code.rglob("*.py")):
             feed("c:" + p.relative_to(_ENGINE_DIR).as_posix(), p)
@@ -679,7 +865,7 @@ def _cache_write(path: Path, entry: Dict[str, Any]) -> None:
 
 
 def _extras(root: Path, feature: str, resolver: Any, TR: Any) -> List[str]:
-    """Входы подписи вне `.daiver/`: ui-spec.md стори, зарегистрированные спеки и файлы страницы."""
+    """Входы подписи вне `.forge-ui/`: ui-spec.md стори, зарегистрированные спеки и файлы страницы."""
     out: List[str] = []
     story = resolver(feature)
     if story is not None:
@@ -697,6 +883,12 @@ def _extras(root: Path, feature: str, resolver: Any, TR: Any) -> List[str]:
         for f in m.get("frames") or []:
             if isinstance(f, dict):
                 out += [s for s in (f.get("sources") or []) if isinstance(s, str)]
+                try:
+                    plan = json.loads(TR.frame_paths(root, m, f["name"])["plan"].read_text(encoding="utf-8"))
+                    for choice in plan.get("projectReuse", []):
+                        out += [source for source in choice.get("sourceSha256", {}) if isinstance(source, str)]
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    pass  # invalid plan is rejected by signature_state itself
     return out
 
 
@@ -774,9 +966,12 @@ def _judge_write(root: Path, cwd: str, feature: str, run_dir: Path, tool_name: s
     return None
 
 
-def _judge(root: Path, cwd: str, feature: str, run_dir: Path, tool_name: str,
+def _judge(root: Path, cwd: str, feature: Optional[str], run_dir: Optional[Path], tool_name: str,
            tool_input: Dict[str, Any]) -> Optional[str]:
     """Причина отказа или None."""
+    custom = _judge_custom_dsl(root, cwd, feature, tool_name, tool_input)
+    if custom:
+        return custom
     if tool_name in _READ_TOOLS:
         return _judge_file_read(root, cwd, tool_input)
     if tool_name in _SEARCH_TOOLS:
@@ -784,9 +979,11 @@ def _judge(root: Path, cwd: str, feature: str, run_dir: Path, tool_name: str,
     if tool_name in _MANY_TOOLS:
         return _judge_many(root, cwd, tool_input)
     if tool_name in _BASH_TOOLS:
-        reason = _judge_shell_reads(root, cwd, str(tool_input.get("command") or ""))
-        return reason or _judge_write(root, cwd, feature, run_dir, tool_name, tool_input)
-    return _judge_write(root, cwd, feature, run_dir, tool_name, tool_input)
+        reason = _judge_shell_reads(root, cwd, str(tool_input.get("command") or ""), feature)
+        if reason:
+            return reason + " " + _dsl_denial(feature)
+        return _judge_write(root, cwd, feature, run_dir, tool_name, tool_input) if run_dir else None
+    return _judge_write(root, cwd, feature, run_dir, tool_name, tool_input) if run_dir else None
 
 
 def main() -> int:
@@ -810,17 +1007,31 @@ def main() -> int:
     except Exception:  # noqa: BLE001 — «есть ли прогон forgeui» не определить: хук вне прогона — noop
         return 0
     if run is None:
-        return 0
-    feature, run_dir = run
+        # Analytics has no pipeline run. Enforce DSL access in installed UI workspaces
+        # too, while leaving other Forge distributions unchanged.
+        if not _isdir(root / ".gigacode" / "extensions" / "forge-ui"):
+            return 0
+        feature = None
+        run_dir = None
+    else:
+        feature, run_dir = run
     # Внутри прогона forgeui — fail-CLOSED: крэш хука отдал бы exit 1, а его рантайм читает как
     # «возражений нет». Непредвиденная ошибка проверки = отказ с причиной.
     try:
+        if run_dir is None:
+            feature = _analysis_script_feature(root, _script_candidates(root, cwd, tool_name, tool_input))
         reason = _judge(root, cwd, feature, run_dir, tool_name, tool_input)
     except EngineError as e:
+        _log_guard(root, feature, tool_name, "ядро forge-ui не грузится", error=e,
+                   role="developer" if run_dir else "analyst")
         return _block(f"ядро forge-ui не грузится ({e}) — в прогоне forgeui действие без проверки не пропускается")
     except Exception as e:  # noqa: BLE001
+        _log_guard(root, feature, tool_name, "ошибка проверки", error=e,
+                   role="developer" if run_dir else "analyst")
         return _block(f"ошибка проверки ({type(e).__name__}: {str(e)[:160]}) — в прогоне forgeui действие без "
                       f"проверки не пропускается")
+    if reason:
+        _log_guard(root, feature, tool_name, reason, role="developer" if run_dir else "analyst")
     return _block(reason) if reason else 0
 
 

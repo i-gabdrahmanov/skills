@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_color_tokens.py — daiver_color_tokens: карта «цвет макета → переменная проекта» (задача 3.2; спека §13.2 п.2, §13.5 п.9; INV-B18, A1).
+"""test_color_tokens.py — forge_ui_color_tokens: карта «цвет макета → переменная проекта» (задача 3.2; спека §13.2 п.2, §13.5 п.9; INV-B18, A1).
 
 Пинит как свойства КОДА (не текста брифа):
   • цвет приводится к виду канона `rgba(R, G, B, A)` (`canon.fmt_rgba`): регистр hex, короткая форма (#FFF), запятые или пробелы и «/ альфа»,
@@ -36,10 +36,10 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[2] / "hooks"))
 
-from daiver import canon as C  # noqa: E402
-from daiver import color_tokens as CT  # noqa: E402
-from daiver import init as I  # noqa: E402
-from daiver import tools as T  # noqa: E402
+from forge_ui import canon as C  # noqa: E402
+from forge_ui import color_tokens as CT  # noqa: E402
+from forge_ui import init as I  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
 
 FIXTURE = HERE.parent / "fixtures" / "pixso-modal" / "dsl.json"
 TRACK = "STOR-100"
@@ -74,15 +74,16 @@ def put(root: Path, rel: str, text: str) -> None:
 
 
 def snapshot(root: Path) -> Dict[str, Any]:
-    return {p.relative_to(root).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns) for p in sorted(root.rglob("*")) if p.is_file()}
+    return {p.relative_to(root).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns) for p in sorted(root.rglob("*"))
+            if p.is_file() and p.relative_to(root).parts[:2] != (".forge-ui", "logs")}
 
 
 def pull_modal(root: Path) -> None:
-    inbox = root / ".daiver" / "inbox"
+    inbox = root / ".forge-ui" / "inbox"
     inbox.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(str(FIXTURE), str(inbox / "main.dsl.json"))
-    T.call("daiver_pixso_pull", root, {"track": TRACK, "dslPath": ".daiver/inbox/main.dsl.json", "frameUrl": URL, "frame": "main"})
-    T.call("daiver_normalize", root, {"track": TRACK})
+    T.call("forge_ui_pixso_pull", root, {"track": TRACK, "dslPath": ".forge-ui/inbox/main.dsl.json", "frameUrl": URL, "frame": "main"})
+    T.call("forge_ui_normalize", root, {"track": TRACK})
 
 
 def node(i: str, kind: str = "frame", children=(), **kw) -> dict:
@@ -101,11 +102,11 @@ class Repo(unittest.TestCase):
         self.root.mkdir()
 
     def call(self, **args):
-        return T.call("daiver_color_tokens", self.root, args)
+        return T.call("forge_ui_color_tokens", self.root, args)
 
     def refusal(self, **args) -> str:
         with self.assertRaises(T.ToolError) as cm:
-            T.call("daiver_color_tokens", self.root, args)
+            T.call("forge_ui_color_tokens", self.root, args)
         return str(cm.exception)
 
 
@@ -343,7 +344,7 @@ class ColorsFile(Repo):
         put(self.root, "src/vars.scss", "$white: #FFF;\n")
         out = self.call()
         self.assertEqual((out["format"], out["variables"], out["map"]), ("scss", 1, [f"{WHITE} → $white"]))
-        put(self.root, ".daiver/config.yaml", (self.root / ".daiver" / "config.yaml").read_text(encoding="utf-8")
+        put(self.root, ".forge-ui/config.yaml", (self.root / ".forge-ui" / "config.yaml").read_text(encoding="utf-8")
             .replace("src/vars.scss", "src/vars.css"))
         put(self.root, "src/vars.css", ":root { --white: #fff; }\n")
         out = self.call()
@@ -394,7 +395,7 @@ class ModalSample(Repo):
         init_repo(other, colorsFile="src/styles/colors.less")
         put(other, "src/styles/colors.less", LESS)
         pull_modal(other)
-        self.assertEqual(json.dumps(T.call("daiver_color_tokens", other, {"track": TRACK}), sort_keys=True),
+        self.assertEqual(json.dumps(T.call("forge_ui_color_tokens", other, {"track": TRACK}), sort_keys=True),
                          json.dumps(first, sort_keys=True), "один вход — побайтно один ответ в любом репо")
 
     def test_the_answer_stays_short_however_many_variables_the_file_has(self):
@@ -415,15 +416,15 @@ class ModalSample(Repo):
         self.assertIn("нет", self.refusal(track="STOR-999"))
         self.assertIn("frame называется вместе с track", self.refusal(frame="main"))
         self.assertIn("nope", self.refusal(track=TRACK, frame="nope"))
-        shutil.rmtree(str(self.root / ".daiver" / "tracks"))
-        self.assertIn("сначала daiver_pixso_pull", self.refusal(track=TRACK))
+        shutil.rmtree(str(self.root / ".forge-ui" / "tracks"))
+        self.assertIn("restoreBackup: true", self.refusal(track=TRACK))
 
 
 # ── реестр, схема, гигиена ───────────────────────────────────────────────────
 
 class Registry(unittest.TestCase):
     def test_the_tool_is_registered_with_a_closed_schema_and_no_paths(self):
-        tool = T.TOOLS["daiver_color_tokens"]
+        tool = T.TOOLS["forge_ui_color_tokens"]
         schema = tool["schema"]
         self.assertEqual(sorted(schema["properties"]), ["frame", "track"])
         self.assertNotIn("required", schema, "вызов без аргументов — карта файла: так он и называется в задаче")
@@ -432,24 +433,24 @@ class Registry(unittest.TestCase):
             self.assertNotIn(forbidden, schema["properties"], "файл цветов выбирает конфиг, а не модель")
 
     def test_the_description_carries_the_rules_the_model_must_follow(self):
-        d = T.TOOLS["daiver_color_tokens"]["description"]
+        d = T.TOOLS["forge_ui_color_tokens"]["description"]
         for part in ("точном совпадении", "не подбирай", "matched", "raw", "conflicts", "ambiguous", "ОДИН вызов"):
             self.assertIn(part, d)
 
     def test_the_hook_inventory_lists_it(self):
-        text = (HERE.parents[2] / "hooks" / "test_daiver_mcp.py").read_text(encoding="utf-8")
-        self.assertIn('"daiver_color_tokens"', text)
+        text = (HERE.parents[2] / "hooks" / "test_forge_ui_mcp.py").read_text(encoding="utf-8")
+        self.assertIn('"forge_ui_color_tokens"', text)
 
     def test_argument_errors_are_tool_errors_not_crashes(self):
         with tempfile.TemporaryDirectory() as tmp:
             for args in ({"bogus": 1}, {"track": 5}, {"track": "A", "frame": 5}, {"track": "../x"}, {"frame": "main"}):
                 with self.subTest(args=args):
                     with self.assertRaises(T.ToolError):
-                        T.call("daiver_color_tokens", Path(tmp), args)
+                        T.call("forge_ui_color_tokens", Path(tmp), args)
 
 
 class Hygiene(unittest.TestCase):
-    PATH = HERE / "daiver" / "color_tokens.py"
+    PATH = HERE / "forge_ui" / "color_tokens.py"
 
     def test_the_module_only_reads_has_no_time_or_randomness_and_keeps_the_python_floor(self):
         text = self.PATH.read_text(encoding="utf-8")

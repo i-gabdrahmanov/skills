@@ -5,7 +5,7 @@
 → pending; evidence этих шагов (_origins/gates/judges/step-overrides/doc-approvals)
 архивируется в rollbacks/<ts>/ — повторное закрытие не пройдёт по старым доказательствам;
 код восстанавливается на git-чекпойнт последнего ОСТАЮЩЕГОСЯ completed-шага
-(fallback-цепочка назад до 00-baseline), точечным `git restore --source=<ref>` по скоупу
+(00-baseline только если завершённых шагов не остаётся), точечным `git restore --source=<ref>` по скоупу
 журнала file-journal (ручные правки человека вне пайплайна не затираются). Динамические
 шаги (04-test-*/04-build-*) при откате фазы дизайна удаляются из манифеста
 (add_steps.py пересоздаст по новому task-plan). Jira-задачи НЕ трогаются — печатается
@@ -113,7 +113,7 @@ def _parse_ts(ts: str) -> datetime | None:
 
 def _git(project: Path, *args: str, timeout: int = 120) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(project), *args],
-                          capture_output=True, text=True, timeout=timeout)
+                          capture_output=True, text=True, encoding="utf-8", timeout=timeout)
 
 
 # ── план отката ────────────────────────────────────────────────────────────────────────
@@ -139,17 +139,16 @@ def compute_reset_set(steps: list[dict], to_step: str) -> list[str]:
 
 def _restore_ref_for(project: Path, feature: str, steps: list[dict],
                      reset_ids: set[str]) -> tuple[str | None, str | None]:
-    """(step_id, ref) чекпойнта последнего остающегося completed-шага перед X;
-    fallback назад по цепочке, затем 00-baseline. (None, None) — чекпойнтов нет вообще."""
-    survivors = [s for s in steps
-                 if s.get("id") not in reset_ids and s.get("status") == "completed"]
-    for s in reversed(survivors):
-        sid = s.get("id")
-        if checkpoint.checkpoint_for(project, feature, sid):
-            return sid, checkpoint.checkpoint_ref(feature, sid)
-    if checkpoint.checkpoint_for(project, feature, BASELINE_STEP):
-        return BASELINE_STEP, checkpoint.checkpoint_ref(feature, BASELINE_STEP)
-    return None, None
+    """Возвращает только точную границу отката. Более ранний снимок затронет сохраняемый код."""
+    last = next((s for s in reversed(steps)
+                 if s.get("id") not in reset_ids and s.get("status") == "completed"), None)
+    sid = last["id"] if last else BASELINE_STEP
+    if last and last.get("checkpoint_status") == "unavailable":
+        return sid, None
+    sha = checkpoint.checkpoint_for(project, feature, sid)
+    if not sha or (last and last.get("checkpoint") and not sha.startswith(last["checkpoint"])):
+        return sid, None
+    return sid, checkpoint.checkpoint_ref(feature, sid)
 
 
 def _journal_scope(project: Path, skill: str, feature: str,
@@ -211,8 +210,8 @@ def build_code_plan(project: Path, skill: str, feature: str, steps: list[dict],
     anchor_step, ref = _restore_ref_for(project, feature, steps, reset_ids)
     if ref is None:
         return {"ref": None, "anchor_step": None, "restore": [], "delete": [], "skipped": 0,
-                "warnings": ["чекпойнтов нет (фича старше механизма?) — код не трогаю; "
-                             "откати state с --no-code и разбери код руками"]}
+                "warnings": [f"Для шага {anchor_step} точных чекпойнтов нет. Автоматический откат кода "
+                             "отключён, проверь изменения вручную."]}
     warnings: list[str] = []
     meta = checkpoint.checkpoint_meta(project, feature, anchor_step) or {}
     after_ts = _parse_ts(meta.get("ts", ""))
@@ -516,7 +515,7 @@ def main() -> int:
                                   "failures": step.get("failures", 0)}
         step["status"] = "pending"
         for f in ("completed_at", "started_at", "duration_ms", "closed_by", "output_file",
-                  "artifacts", "error", "override_warnings", "checkpoint",
+                  "artifacts", "error", "override_warnings", "checkpoint", "checkpoint_status", "checkpoint_warning",
                   "reopens", "failures"):
             step.pop(f, None)
         kept_steps.append(step)

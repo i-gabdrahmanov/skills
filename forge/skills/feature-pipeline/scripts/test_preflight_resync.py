@@ -126,7 +126,7 @@ class TestPreflightResync(unittest.TestCase):
         manifest.write_text(json.dumps({"steps": [
             {"id": "02-sdd", "status": "completed", "required_judges": ["sdd-judge"]},
             {"id": "02-design", "status": "pending", "depends_on": ["02-sdd"]},
-        ]}))
+        ]}), encoding="utf-8")
         scope = (self.proj, "feature-pipeline", self.feature)
         FE.append_event(*scope, "judge", judge="sdd-judge", layer="llm", passed=True)
         self.assertEqual(self._preflight("02-design"), 1)

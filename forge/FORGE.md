@@ -39,7 +39,7 @@ git-история и `tasks/`.
    `approvals.jsonl`, `events.jsonl`, `evals.json`, `task-plan.json`, `ground/inventory/`,
    `_origins`, `gates`, `overrides`, `judges/`) пишется только
    санкционированным скриптом с `produced_by:<script>`. Прямая запись моделью (Write/Edit,
-   shell-редирект, `python -c open()`) запрещена (`state-write-guard.py`); во фронт-репо то же для `.daiver/`
+   shell-редирект, `python -c open()`) запрещена (`state-write-guard.py`); во фронт-репо то же для `.forge-ui/`
    (конфиг, карта компонентов, трек, канон, резолв, план, прогресс сборки и проверки — их пишет только движок
    forge-ui). Approval-маркеры пишет только `record_approval.py` (исключение — `pause.py pause
    --evidence`: та же проверка цитаты в gate-guard и скрипте, запись с `recorded_by:"pause"`).
@@ -127,15 +127,15 @@ approval-маркером (см. §Approval markers). **R5** — деструк�
   макету (канон, компоненты библиотеки, план секций) → сборка по секциям → проверка против макета.
   Шаги плоские `ui-*`, четыре решения человека: утверждение спеки (`ui-spec-approved-<KEY>`),
   подпись плана (согласие `ui-plan-<KEY>`), «чинить/стоп» по итерациям (`ui-accept-<KEY>`).
-  Детерминированное ядро — движок по спеке daiver (Python stdlib, MCP `forge-ui`). Ставится в
+  Детерминированное ядро — движок по спеке forge_ui (Python stdlib, MCP `forge-ui`). Ставится в
   ФРОНТ-репо поставкой `install.sh forge-ui`; в бэк-репо ветки нет. Стори из двух частей —
   два прогона с одним ключом, связь — поля `**Фронт-часть:**` (`sdd.md`) / `**Бэк-часть:**`
   (`ui-spec.md`). Состояние (2026-10-19): `ui-design` исполняется целиком — до подписи плана (гейт
   `ui_gate.py design`: exit 0 только при готовом контракте плана и валидной подписи); `ui-build` —
   сборка по секциям плана и `project.buildCommand` (гейт `ui_gate.py build`: секции готовы И проект
-  собирается); запреты daiver держит хук `ui-guard`: канон и сырые экспорты макета не читаются, код
+  собирается); запреты forge_ui держит хук `ui-guard`: канон и сырые экспорты макета не читаются, код
   модуля пишется только на `ui-build` при действительной подписи плана (`signature_state`), инлайн-`<svg`
-  в модуле запрещён; общий control-plane обобщён под фронт (3.4): `.daiver/` охраняет `state-write-guard`, мок-данные макета
+  в модуле запрещён; общий control-plane обобщён под фронт (3.4): `.forge-ui/` охраняет `state-write-guard`, мок-данные макета
   проходят `pii-boundary` только дословно из канона, фронтовый прод-код — R2, `npm`/`tsc`/`vite`/`playwright` — сборка для SoD,
   продуктивные инструменты шага `forge-ui` главный агент не вызывает (`phase_tools`); проверка строится, её гейт честно
   отвечает exit 3. Дизайн — `tasks/019-forge-ui.md`.
@@ -179,17 +179,18 @@ resolve_phases; копий кортежей `fix-*`/`tech-*` по коду не�
 | `gate-guard.py` | PreToolUse | permission gateway + risk ladder + deny-first |
 | `tdd-guard.py` | PreToolUse (Write/Edit + Bash) | блок `src/main` пока RED pending |
 | `tech-guard.py` | PreToolUse (Write/Edit + Bash) | tech-ветка: правка проекта только на `tech-apply`, по согласию на текущий план, после снимка «до», в `targets` |
-| `ui-guard.py` | PreToolUse (Write/Edit + Bash + read) | ui-ветка (forge-ui): запреты daiver кодом — канон и сырые экспорты макета не читаются (read_file/grep_search/shell), код модуля (`project.outputDir`) пишется только на `ui-build` при действительной подписи плана, инлайн-`<svg` в модуле запрещён; правка на `ui-verify` = переоткрытие `ui-build` |
+| `ui-guard.py` | PreToolUse (Write/Edit + Bash + read) | ui-ветка (forge-ui): запреты forge_ui кодом — канон и сырые экспорты макета не читаются (read_file/grep_search/shell), код модуля (`project.outputDir`) пишется только на `ui-build` при действительной подписи плана, инлайн-`<svg` в модуле запрещён; правка на `ui-verify` = переоткрытие `ui-build` |
 | `graph-guard.py` | PreToolUse (Write/Edit + Bash) | репо спеки (spec-graph): frontmatter и маркеры `graph:*` заметок vault пишут только инструменты `graph_*`; новая заметка vault, запись в `_graph/` и `.spec-graph/` (в т.ч. shell), их удаление/перенос и Edit с недословным `old_string` (рантайм применил бы его нечётко) моделью — отказ; проза вне маркеров — можно; вне проекта spec-graph — noop |
 | `eval-guard.py` | PreToolUse (Write/Edit + Bash) | блок `src/main` пока eval'ы задачи не passed |
 | `sod-enforcer.py` | PreToolUse | separation of duties по id активного шага (сборка/тесты: gradle, mvn, npm/pnpm/yarn/npx, tsc, vite, playwright) |
 | `inline-phase-guard.py` | PreToolUse | actor-guard: ГЛАВНЫЙ не производит subagent-фазу inline (артефакты, сборка и продуктивные MCP-инструменты шага — `phase_tools`) |
-| `state-write-guard.py` | PreToolUse | deny прямой записи в control-plane + каталог харнеса + `.daiver/` (состояние движка forge-ui) |
+| `state-write-guard.py` | PreToolUse | deny прямой записи в control-plane + каталог харнеса + `.forge-ui/` (состояние движка forge-ui) |
 | `destructive-blocker.py` | PreToolUse | чёрный список деструктивных команд |
 | `fork-syntax-guard.py` | PreToolUse | блок синтаксиса, который режет нативный сейфти |
 | `pii-boundary.py` | PreToolUse | блок записи PII/секретов вне scope (мок-данные макета в `mocks.ts` модуля — только дословно из канона трека) |
 | `grounding-evidence.py` | PreToolUse (read) | evidence `kind:"grounding"` при чтении excerpt |
 | `prompt-guard.py` | UserPromptSubmit + PostToolUse | детект prompt-injection → additionalContext |
+| `forge-ui-attempt-log.py` | PostToolUse | локальная диагностика неудачных вызовов инструментов в установленном forge-ui |
 | `file-journal.py` | PostToolUse | журнал изменённых файлов активной фичи |
 | `state-recorder.py` | SubagentStop | авто-запись шага по `step_id` |
 | `context-injector.py` | SubagentStart | инъекция grounding-excerpt/conventions |

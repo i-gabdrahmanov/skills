@@ -14,8 +14,8 @@ NB: при внутренней ошибке хук fail-OPEN (не может �
 Мок-данные макета (forge-ui, фронт-репо; задача 3.4). Макет несёт реалистичные тексты (имена, телефоны, почты), а
 бриф `ui-build` велит класть их в `mocks.ts` модуля. Без исключения хук резал бы ровно ту запись, которую требует
 пайплайн. Исключение узкое: запись только в `<project.outputDir>/**/mocks.ts` и `<project.outputDir>/**/__mocks__/`,
-активный прогон — `forgeui` (трек = ключ стори), `.daiver/config.yaml` на месте и проходит проверку, и КАЖДАЯ PII-подобная строка записи
-дословно есть в текстах канона трека (`daiver.texts.mockup_texts`). Любое «нет» — движка нет (бэк-профиль), трека, конфига
+активный прогон — `forgeui` (трек = ключ стори), `.forge-ui/config.yaml` на месте и проходит проверку, и КАЖДАЯ PII-подобная строка записи
+дословно есть в текстах канона трека (`forge_ui.texts.mockup_texts`). Любое «нет» — движка нет (бэк-профиль), трека, конфига
 или канона, мок-файл с чужой строкой, цель не мок-файл — хук ведёт себя ровно как раньше. FAIL-CLOSED на самом исключении:
 сбой сверки (ошибка движка, нечитаемый канон) исключения не даёт — запись блокируется, а не пропускается молча
 (общий `except` хука fail-OPEN, поэтому вся сверка спрятана в `_mockup_verdict`, который сбой превращает в отказ).
@@ -190,7 +190,7 @@ def _mockup_verdict(data: dict, guarded: list, content: str, policy: dict):
     """Исключение для мок-данных макета. True — действует (запись пропускается); False — не применимо (хук ведёт себя как
     раньше, без пояснений); строка — применимо, но не действует (отказ с этой причиной в тексте).
 
-    Действует только если: есть движок forge-ui; активный прогон — `forgeui` (трек = ключ стори); `.daiver/config.yaml` на
+    Действует только если: есть движок forge-ui; активный прогон — `forgeui` (трек = ключ стори); `.forge-ui/config.yaml` на
     месте; КАЖДАЯ охраняемая цель — `mocks.ts` или файл в `__mocks__/` под `project.outputDir`; КАЖДАЯ PII-подобная строка
     записи дословно есть в текстах канона трека. Любой сбой (движок, конфиг, нечитаемый канон) — не пропуск: False или
     причина, и запись блокируется."""
@@ -206,8 +206,8 @@ def _mockup_verdict(data: dict, guarded: list, content: str, policy: dict):
         if str(_ENGINE_DIR) not in sys.path:
             sys.path.insert(0, str(_ENGINE_DIR))
         import importlib
-        CFG = importlib.import_module("daiver.config")
-        TX = importlib.import_module("daiver.texts")
+        CFG = importlib.import_module("forge_ui.config")
+        TX = importlib.import_module("forge_ui.texts")
         cfg = CFG.load(root)
         if not cfg.get("initialized"):
             return False                      # конфига нет или он не проходит проверку: outputDir в нём — дефолт, а не слово команды

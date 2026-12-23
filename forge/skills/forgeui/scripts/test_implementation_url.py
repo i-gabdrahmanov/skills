@@ -4,13 +4,14 @@
 (interactive: нужное называется один раз и после записи в манифест вопроса нет; autonomous: именованный `blocked` с именем кадра и `supply`); dev-сервер на
 настоящей команде `python -m http.server` (старт, ожидание адреса, гарантированное завершение ВСЕЙ группы вместе с потомками, повтор остановки, чужой работающий
 сервер не стартует и не глушится, сервер не поднялся / умер — `implementation-unreachable` с хвостом вывода, interactive отказывает до запуска любого процесса);
-рецепт открытия: записан `daiver_track_manifest`, переиспользован `daiver_verify_state`; пин рецепта, clip и viewport: первая записанная итерация закрепляет,
-`daiver_screenshot` отказывает на отличающиеся, waitMs и адрес не пинятся.
+рецепт открытия: записан `forge_ui_track_manifest`, переиспользован `forge_ui_verify_state`; пин рецепта, clip и viewport: первая записанная итерация закрепляет,
+`forge_ui_screenshot` отказывает на отличающиеся, waitMs и адрес не пинятся.
 """
 from __future__ import annotations
 
 import json
 import os
+import subprocess
 import socket
 import sys
 import tempfile
@@ -20,10 +21,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver.verify import devserver as DS  # noqa: E402
-from daiver.verify import implementation as IMPL  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui.verify import devserver as DS  # noqa: E402
+from forge_ui.verify import implementation as IMPL  # noqa: E402
 from test_verify_state import World, defect  # noqa: E402
 
 OPEN = {"actions": [{"verb": "click", "selector": "#open-modal"}], "clipSelector": ".modal"}
@@ -74,7 +75,7 @@ class Resolution(unittest.TestCase):
         r = IMPL.resolve(m, None, "interactive")
         self.assertEqual(len(r["ask"]), 1)
         self.assertIn("ОДИН раз", r["need"][0])
-        self.assertIn("daiver_track_manifest", r["need"][0])
+        self.assertIn("forge_ui_track_manifest", r["need"][0])
         self.assertNotIn("blocked", r)
 
     def test_autonomous_blocks_by_name_with_the_frame_and_supply(self):
@@ -131,8 +132,11 @@ class DevServerCases(unittest.TestCase):
             pid = srv.proc.pid
         self.assertFalse(DS.reachable(self.url), "после выхода из with адрес не отвечает")
         self.assertTrue(srv.stopped)
-        with self.assertRaises(ProcessLookupError):
-            os.killpg(pid, 0)                                           # группа убрана целиком
+        if os.name == "posix":
+            with self.assertRaises(ProcessLookupError):
+                os.killpg(pid, 0)                                       # группа убрана целиком
+        else:
+            self.assertIsNotNone(srv.proc.poll())
 
     def test_stop_is_idempotent_and_removes_the_log(self):
         srv = DS.start(self.cmd, self.dir, self.url, "autonomous", ready_timeout=30)
@@ -145,12 +149,22 @@ class DevServerCases(unittest.TestCase):
     def test_the_shell_gives_env_and_children_leave_with_the_leader(self):
         marker = self.dir / "child.pid"
         cmd = f'FORGE_PORT={self.port} sh -c \'echo $$ > "{marker}"; exec "{sys.executable}" -m http.server $FORGE_PORT --bind 127.0.0.1\''
+        if os.name == "nt":
+            cmd = (f'set "FORGE_PORT={self.port}"&& "{sys.executable}" -c "import os,http.server; '
+                   "from pathlib import Path; Path('child.pid').write_text(str(os.getpid())); "
+                   "http.server.test(port=int(os.environ['FORGE_PORT']),bind='127.0.0.1')\"")
         with DS.start(cmd, self.dir, self.url, "autonomous", ready_timeout=30):
             self.assertTrue(DS.reachable(self.url))
             child = int(marker.read_text(encoding="utf-8").strip())
         time.sleep(0.2)
-        with self.assertRaises(ProcessLookupError):
-            os.kill(child, 0)
+        if os.name == "posix":
+            with self.assertRaises(ProcessLookupError):
+                os.kill(child, 0)
+        else:
+            listing = subprocess.run(["tasklist", "/FI", f"PID eq {child}", "/FO", "CSV", "/NH"],
+                                     capture_output=True, text=True)
+            self.assertEqual(listing.returncode, 0)
+            self.assertNotIn(f'"{child}"', listing.stdout, "потомок сервера завершён вместе с группой")
 
     def test_an_already_running_server_is_neither_started_nor_killed(self):
         with DS.start(self.cmd, self.dir, self.url, "autonomous", ready_timeout=30) as first:
@@ -185,17 +199,19 @@ class DevServerCases(unittest.TestCase):
             self.assertEqual(b["url"], self.url)
 
     def test_a_server_that_dies_early_reports_its_output(self):
+        command = f'"{Path(sys.executable).as_posix()}" -c "import sys; print(\'EADDRINUSE\'); sys.exit(3)"'
         with self.assertRaises(DS.DevServerFailed) as cm:
-            DS.start('echo "порт занят: EADDRINUSE"; exit 3', self.dir, self.url, "autonomous", ready_timeout=20)
+            DS.start(command, self.dir, self.url, "autonomous", ready_timeout=20)
         b = cm.exception.blocked
         self.assertIn("кодом 3", b["reason"])
         self.assertIn("EADDRINUSE", b["serverOutput"])
-        self.assertEqual(b["devCommand"], 'echo "порт занят: EADDRINUSE"; exit 3')
+        self.assertEqual(b["devCommand"], command)
 
     def test_a_server_that_never_answers_is_stopped_after_the_timeout(self):
         t0 = time.monotonic()
         with self.assertRaises(DS.DevServerFailed) as cm:
-            DS.start("sleep 60", self.dir, self.url, "autonomous", ready_timeout=1.0, poll=0.1)
+            DS.start(f'"{Path(sys.executable).as_posix()}" -c "import time; time.sleep(60)"',
+                     self.dir, self.url, "autonomous", ready_timeout=1.0, poll=0.1)
         self.assertLess(time.monotonic() - t0, 15)
         self.assertIn("не поднялся", cm.exception.blocked["reason"])
 
@@ -224,9 +240,9 @@ class Recipes(World):
         (d / "snapshot.json").write_text(json.dumps(self.snap(recipe, viewport)), encoding="utf-8")
 
     def shot(self, n, **kw):
-        args = {"track": self.TB.TRACK, "url": "http://127.0.0.1:1/", "iterationDir": f".daiver/tracks/{self.TB.TRACK}/verify/iter-{n}", "waitMs": 2000}
+        args = {"track": self.TB.TRACK, "url": "http://127.0.0.1:1/", "iterationDir": f".forge-ui/tracks/{self.TB.TRACK}/verify/iter-{n}", "waitMs": 2000}
         args.update(kw)
-        return T.call("daiver_screenshot", self.root, args)
+        return T.call("forge_ui_screenshot", self.root, args)
 
     def test_the_open_recipe_is_saved_once_and_reused(self):
         m = TR.load(self.root, self.TB.TRACK)
@@ -234,7 +250,7 @@ class Recipes(World):
         TR.save(self.root, m)
         a = self.opened(frame="popup")
         self.assertEqual(len(a["implementation"]["ask"]), 2, "адрес и рецепт спрошены")
-        T.call("daiver_track_manifest", self.root, {"track": self.TB.TRACK, "frame": "popup", "set": {"url": "https://app/page", "open": OPEN}})
+        T.call("forge_ui_track_manifest", self.root, {"track": self.TB.TRACK, "frame": "popup", "set": {"url": "https://app/page", "open": OPEN}})
         b = self.opened(frame="popup")
         self.assertEqual((b["implementation"]["url"], b["implementation"]["open"]), ("https://app/page", OPEN))
         self.assertNotIn("need", b["implementation"], "вопроса больше нет")
@@ -242,7 +258,7 @@ class Recipes(World):
         self.assertIn("iter-1", b["iterationDir"])
 
     def test_the_state_tool_names_the_blocker_in_autonomous_mode(self):
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace("mode: interactive", "mode: autonomous", 1), encoding="utf-8")
         a = self.opened()
         self.assertEqual((a["mode"], a["blocked"], a["implementation"]["frame"]), ("autonomous", "no-implementation", "main"))
@@ -252,12 +268,81 @@ class Recipes(World):
         a = self.opened()
         self.assertTrue(a["nextStep"].startswith("СНАЧАЛА недостающее"))
 
+    def test_legacy_empty_open_preserves_discovered_selector(self):
+        from forge_ui.verify import evidence
+        manifest = TR.load(self.root, self.TB.TRACK)
+        TR.upsert_frame(manifest, "main", open={})
+        TR.save(self.root, manifest)
+        recipe = {"clipSelector": "#root"}
+        self.fake(1, recipe)
+        self.rec(1)
+        state = self.state()
+        previous = state["history"][0]["inputs"]
+        previous["open"] = evidence.digest({})
+        previous.pop("viewport")
+        self.state_path().write_text(json.dumps(state), encoding="utf-8")
+        self.assertEqual(self.opened()["pinned"]["recipe"], recipe)
+        self.fake(2, recipe)
+        self.rec(2)
+        self.assertEqual(self.opened()["pinned"]["recipe"], recipe)
+
+    def test_prepared_second_iteration_cannot_replace_the_pinned_viewport(self):
+        self.fake(1, {})
+        self.fake(2, {}, viewport=(390, 844))
+        self.rec(1)
+        cfg = self.root / ".forge-ui" / "config.yaml"
+        cfg.write_text("verify:\n  viewport: {width: 390, height: 844}\n", encoding="utf-8")
+        with self.assertRaisesRegex(T.ToolError, "viewport"):
+            self.rec(2)
+        self.assertEqual(len(self.state()["history"]), 1)
+        self.assertEqual(self.opened()["unrecordedIterations"], [2])
+
+    def test_legacy_recipe_yields_to_explicit_manifest(self):
+        self.fake(1, OPEN)
+        self.rec(1)
+        state = self.state()
+        del state["history"][0]["inputs"]["open"]
+        self.state_path().write_text(json.dumps(state), encoding="utf-8")
+        manifest = TR.load(self.root, self.TB.TRACK)
+        TR.upsert_frame(manifest, "main", open={"clipSelector": "main"})
+        TR.save(self.root, manifest)
+        pin = self.opened()["pinned"]
+        self.assertEqual(pin["recipe"], {"clipSelector": "main"})
+        self.assertEqual(pin["viewport"], state["capture"]["viewport"])
+
+    def test_explicit_empty_recipe_drops_discovered_clicks_even_on_an_old_pin(self):
+        self.fake(1, OPEN)
+        self.rec(1)
+        self.assertEqual(self.opened()["pinned"]["recipe"], OPEN)
+        manifest = TR.load(self.root, self.TB.TRACK)
+        TR.upsert_frame(manifest, "main", open={})
+        TR.save(self.root, manifest)
+        pin = self.opened()["pinned"]
+        self.assertEqual(pin["recipe"], {})
+        self.assertFalse(IMPL.pin_problems(pin, {"actions": []}, pin["viewport"]))
+        self.assertTrue(IMPL.pin_problems(pin, OPEN, pin["viewport"]))
+
+    def test_manifest_recipe_change_replaces_the_old_pin(self):
+        manifest = TR.load(self.root, self.TB.TRACK)
+        TR.upsert_frame(manifest, "main", open=OPEN)
+        TR.save(self.root, manifest)
+        self.fake(1, OPEN)
+        self.rec(1)
+        changed = dict(OPEN, actions=[{"verb": "click", "selector": "#other"}])
+        TR.upsert_frame(manifest, "main", open=changed)
+        TR.save(self.root, manifest)
+        self.assertEqual(self.opened()["pinned"]["recipe"], changed)
+        self.fake(2, changed)
+        self.rec(2)
+        self.assertEqual(self.opened()["pinned"]["recipe"], changed)
+
     def test_the_first_recorded_iteration_pins_the_recipe_and_the_viewport(self):
         self.assertIsNone(self.opened()["pinned"])
         self.fake(1, OPEN)
         self.rec(1)
         self.assertEqual(self.state()["capture"], {"recipe": OPEN, "viewport": {"width": 1280, "height": 900}})
         self.assertEqual(self.opened()["pinned"]["recipe"], OPEN)
+        self.assertEqual(self.opened()["captureTarget"], {"clipSelector": OPEN["clipSelector"]})
         self.assertIn("pinned", self.opened()["nextStep"])
 
     def test_a_different_clip_recipe_or_viewport_on_the_next_iteration_is_refused(self):
@@ -278,7 +363,7 @@ class Recipes(World):
     def test_viewport_drift_is_refused(self):
         self.fake(1, {})
         self.rec(1)
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         text = cfg.read_text(encoding="utf-8")
         self.assertIn("viewport: { width: 1280, height: 900 }", text)
         cfg.write_text(text.replace("viewport: { width: 1280, height: 900 }", "viewport: { width: 1024, height: 900 }"), encoding="utf-8")

@@ -3,13 +3,13 @@
 INV A1, A11, B12, C8, C9, D1, F6; QG U12).
 
 Пинит как свойства КОДА (не текста брифа):
-  • `daiver_plan_write`: план пишет валидация и арифметика, а не файл модели — секции и их хеши из канона (при том же weightBudget,
+  • `forge_ui_plan_write`: план пишет валидация и арифметика, а не файл модели — секции и их хеши из канона (при том же weightBudget,
     что у outline), решения по узлам из ПОДТВЕРЖДЁННОГО резолва, buildOrder из реальных id секций с хешами (создатели общих
     local-компонентов → потребители → остальное в порядке документа; occluded не строится; пролог не секция), решения по раскладке
     `unproven` (§11.4: apply и group без свидетельства не принимаются, группа считает gap и бокс по боксам канона); неверный
     buildOrder (чужой id, не тот хеш, пропущенная секция, не тот порядок) — отказ одним списком, ничего не записано; детерминизм
     (те же данные — те же байты); `plan.json` — JSON-объект, как требует лестница статуса 1.10;
-  • `daiver_plan_contract`: ровно 16 проверок `initialized, library-source, browser, requirement, canonical, plan, resolutions, assets,
+  • `forge_ui_plan_contract`: ровно 16 проверок `initialized, library-source, browser, requirement, canonical, plan, resolutions, assets,
     goal-image, specs, state, baseline, sources, implementation, dev-command, signature` — каждая нарушается по отдельности и называется
     (id, кадр, состояние, blocking, blockedReason, owner, detail, ask, record, degradesTo); `ready` / `complete` / `signed`;
     неразбираемый или устаревший план не проходит; упавшая проверка — блокирующий пункт, а не «прошла»; planUncertainty считает узел один раз;
@@ -44,17 +44,17 @@ sys.path.insert(0, str(HERE.parents[2] / "hooks"))
 
 import _testkit as K  # noqa: E402
 import forge_events as FE  # noqa: E402
-from daiver import canon as C  # noqa: E402
-from daiver import config as CFG  # noqa: E402
-from daiver import ds_requirements as DR  # noqa: E402
-from daiver import init as I  # noqa: E402
-from daiver import outline as OL  # noqa: E402
-from daiver import plan as PL  # noqa: E402
-from daiver import plan_contract as PC  # noqa: E402
-from daiver import plan_digest as PD  # noqa: E402
-from daiver import status as ST  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
+from forge_ui import canon as C  # noqa: E402
+from forge_ui import config as CFG  # noqa: E402
+from forge_ui import ds_requirements as DR  # noqa: E402
+from forge_ui import init as I  # noqa: E402
+from forge_ui import outline as OL  # noqa: E402
+from forge_ui import plan as PL  # noqa: E402
+from forge_ui import plan_contract as PC  # noqa: E402
+from forge_ui import plan_digest as PD  # noqa: E402
+from forge_ui import status as ST  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
 
 FIXTURE = HERE.parent / "fixtures" / "pixso-modal" / "dsl.json"
 RECORD_APPROVAL = HERE.parents[1] / "pipeline-state" / "scripts" / "record_approval.py"
@@ -62,7 +62,7 @@ UI_GATE = HERE / "ui_gate.py"
 TRACK = "STOR-100"
 URL = "https://pixso.example/a?item-id=2:153702"
 SHA = "a" * 64
-TRACK_DIR = f".daiver/tracks/{TRACK}"
+TRACK_DIR = f".forge-ui/tracks/{TRACK}"
 LOCK_REL = f"{TRACK_DIR}/plan.lock.json"
 UI_PLAN_REL = f"{TRACK_DIR}/ui-plan.md"
 PAGE = "http://localhost:3000/orders"
@@ -181,11 +181,11 @@ def write_ds(root: Path, names: List[str], source: str = "stories", scan_paths=(
     comps = {n: {"title": None, "taxonomy": [], "props": {}, "propsClosed": False, "usedValues": {},
                  "import": {"path": "@t/ui", "named": n.split(".")[0]}, "stories": 1} for n in names}
     env = lambda d: {"version": "0.1.0", "role": "ds-requirements", "doc": d, "schema": 1}      # noqa: E731
-    contract = {"daiver": env("contract"),
+    contract = {"forge_ui": env("contract"),
                 "source": {"librarySource": source, "scanPaths": list(scan_paths), "scanner": "py/1", "sha256": SHA,
                            "files": 1, "skipped": []},
                 "components": comps}
-    details = {"daiver": env("details"), "source": {"sha256": SHA}, "components": {}}
+    details = {"forge_ui": env("details"), "source": {"sha256": SHA}, "components": {}}
     bad = DR.validate_contract(contract) + DR.validate_details(details) + DR.validate_pair(contract, details)
     assert not bad, bad
     for rel, doc in ((DR.CONTRACT_REL, contract), (DR.DETAILS_REL, details)):
@@ -227,7 +227,8 @@ def comp_verdict(node_id, component, confidence="high", **kw):
 
 
 def snapshot(root: Path) -> Dict[str, bytes]:
-    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*"))
+            if p.is_file() and not p.relative_to(root).as_posix().startswith(".forge-ui/logs/")}
 
 
 UI_SPEC = """# STOR-100 — заказы
@@ -298,7 +299,7 @@ class Base(unittest.TestCase):
         return str(cm.exception)
 
     def fin(self, v, **kw):
-        return self.call("daiver_resolve_finalize", track=TRACK, verdict=v, **kw)
+        return self.call("forge_ui_resolve_finalize", track=TRACK, verdict=v, **kw)
 
     def resolve_screen(self):
         self.fin(comp_verdict("h1", "ModalHeader"))
@@ -306,7 +307,7 @@ class Base(unittest.TestCase):
         self.fin(verdict("Page", "local", rationale="оболочка экрана"))
 
     def report(self):
-        return self.call("daiver_resolve_report", track=TRACK)
+        return self.call("forge_ui_resolve_report", track=TRACK)
 
     def write_plan(self, plan=None, frame=None, **kw):
         args: Dict[str, Any] = {"track": TRACK}
@@ -315,13 +316,13 @@ class Base(unittest.TestCase):
         if frame is not None:
             args["frame"] = frame
         args.update(kw)
-        return self.call("daiver_plan_write", **args)
+        return self.call("forge_ui_plan_write", **args)
 
     def set_url(self, url=PAGE, frame="main"):
-        return self.call("daiver_track_manifest", track=TRACK, frame=frame, set={"url": url})
+        return self.call("forge_ui_track_manifest", track=TRACK, frame=frame, set={"url": url})
 
     def contract(self):
-        return self.call("daiver_plan_contract", track=TRACK)
+        return self.call("forge_ui_plan_contract", track=TRACK)
 
     def ready_world(self, root_node=None, **kw):
         """Резолв закончен и подтверждён, план записан, адрес страницы назван: ready без подписи."""
@@ -414,7 +415,7 @@ class Flow(Base):
         ask = self.one(out, "implementation")
         self.assertEqual((ask["owner"], ask["blockedReason"]), ("human", "no-implementation"))
         self.assertIn("/orders", ask["ask"], "маршрут из таблицы «Кадры» ui-spec.md подсказан в вопросе")
-        self.assertIn("daiver_track_manifest", ask["record"])
+        self.assertIn("forge_ui_track_manifest", ask["record"])
         self.assertNotIn("written", out, "пока не готов — ui-plan.md и lock не пишутся")
         self.assertFalse((self.root / UI_PLAN_REL).exists())
         self.set_url()
@@ -444,8 +445,8 @@ class Flow(Base):
         # закрываем все деградации: картинка макета и команда запуска
         png = self.root / "goal.png"
         png.write_bytes(K.png_bytes(8, 8))
-        self.call("daiver_track_manifest", track=TRACK, frame="main", rasterPath="goal.png")
-        self.call("daiver_track_manifest", track=TRACK, set={"implementation": {"url": PAGE, "devCommand": "npm run dev"}})
+        self.call("forge_ui_track_manifest", track=TRACK, frame="main", rasterPath="goal.png")
+        self.call("forge_ui_track_manifest", track=TRACK, set={"implementation": {"url": PAGE, "devCommand": "npm run dev"}})
         out = self.contract()
         self.assertTrue(out["complete"], out["open"])
         self.assertEqual([i["id"] for i in out["open"]], ["signature"])
@@ -468,12 +469,12 @@ class Matrix(Base):
     # initialized
     def test_initialized_open_without_a_config(self):
         self.repo()
-        (self.root / ".daiver" / "config.yaml").unlink()
+        (self.root / ".forge-ui" / "config.yaml").unlink()
         out = self.contract()
         it = self.one(out, "initialized")
         self.assertEqual((it["state"], it["blocking"], it["owner"], it["blockedReason"]), ("open", True, "plan", "not-initialized"))
         self.assertIn("buildCommand", it["ask"])
-        self.assertIn("daiver_init", it["record"])
+        self.assertIn("forge_ui_init", it["record"])
         self.assertIn("initialized", out["blocks"])
         self.assertFalse(out["ready"])
         self.assertTrue(self.check_line(out, "initialized").endswith("open"))
@@ -490,11 +491,11 @@ class Matrix(Base):
         self.assertEqual((it["state"], it["blocking"], it["owner"], it["blockedReason"]),
                          ("open", True, "human", "library-source-unreachable"))
         self.assertIn("scanPaths", it["ask"])
-        self.assertIn("daiver_ds_requirements", it["record"])
+        self.assertIn("forge_ui_ds_requirements", it["record"])
 
     def test_library_source_stale_when_the_requirements_belong_to_another_library(self):
         self.repo()
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace('- "lib"', '- "other-lib"'), encoding="utf-8")
         it = self.one(self.contract(), "library-source")
         self.assertEqual((it["state"], it["blockedReason"]), ("stale", "library-source-unreachable"))
@@ -540,14 +541,14 @@ class Matrix(Base):
         self.paths()["requirement"].write_text('{"dsl": "changed"}', encoding="utf-8")
         it = self.one(self.contract(), "requirement", "main")
         self.assertEqual((it["state"], it["blocking"], it["owner"], it["blockedReason"]), ("stale", True, "plan", "track-conflict"))
-        self.assertIn("daiver_pixso_pull", it["record"])
+        self.assertIn("forge_ui_pixso_pull", it["record"])
 
     def test_requirement_open_when_the_frame_has_none_or_the_file_is_gone(self):
         self.repo()
         self.paths()["requirement"].unlink()
         it = self.one(self.contract(), "requirement", "main")
         self.assertEqual((it["state"], it["blockedReason"]), ("open", "no-requirement"))
-        self.assertIn(".daiver/inbox/main.dsl.json", it["ask"], "просят выгрузку файлом, а не вставку DSL в контекст")
+        self.assertIn(".forge-ui/inbox/main.dsl.json", it["ask"], "просят выгрузку файлом, а не вставку DSL в контекст")
         m = TR.load(self.root, TRACK)
         del TR.get_frame(m, "main")["requirement"]
         TR.save(self.root, m)
@@ -571,7 +572,7 @@ class Matrix(Base):
         self.assertEqual(len(lost), 1, out["open"])
         self.assertEqual((lost[0]["blocking"], lost[0]["blockedReason"]), (True, "no-requirement"))
         self.assertIn("Подробности", lost[0]["detail"])
-        self.assertIn("daiver_pixso_pull", lost[0]["record"])
+        self.assertIn("forge_ui_pixso_pull", lost[0]["record"])
 
     # canonical
     def test_canonical_open_when_missing_or_unreadable_and_stale_when_built_from_another_export(self):
@@ -579,7 +580,7 @@ class Matrix(Base):
         self.edit_canon(lambda env: env["stats"].update(sourceSha256="b" * 64))
         it = self.one(self.contract(), "canonical", "main")
         self.assertEqual((it["state"], it["blocking"], it["blockedReason"]), ("stale", True, "plan-incomplete"))
-        self.assertIn("daiver_normalize", it["record"])
+        self.assertIn("forge_ui_normalize", it["record"])
         self.paths()["canonical"].write_text("{не json", encoding="utf-8")
         it = self.one(self.contract(), "canonical", "main")
         self.assertEqual(it["state"], "open")
@@ -597,7 +598,7 @@ class Matrix(Base):
         it = self.one(out, "plan", "main")
         self.assertEqual((it["state"], it["blocking"], it["blockedReason"], it["owner"]), ("open", True, "plan-incomplete", "plan"))
         self.assertIn("не читается", it["detail"])
-        self.assertIn("daiver_plan_write", it["record"])
+        self.assertIn("forge_ui_plan_write", it["record"])
         self.assertFalse(out["ready"])
         for body in ("[]", "null", '"строка"', "42", ""):               # парсится или пусто, но это не JSON-объект плана
             p.write_text(body, encoding="utf-8")
@@ -632,7 +633,7 @@ class Matrix(Base):
         it = self.one(self.contract(), "plan", "main")
         self.assertEqual((it["state"], it["blocking"]), ("stale", True))
         self.assertIn("вердикты резолва или карта", it["detail"])
-        p.write_text(good, encoding="utf-8")
+        p.write_bytes(good.encode("utf-8"))
         self.assertEqual(self.check_line(self.contract(), "plan"), "plan: ok")
         md = self.paths()["planMd"]
         md.write_text(md.read_text(encoding="utf-8") + "\nприписка руками\n", encoding="utf-8")
@@ -662,7 +663,7 @@ class Matrix(Base):
 
     def test_plan_unknown_when_the_data_it_is_checked_against_cannot_be_read_and_it_still_blocks(self):
         self.ready_world()
-        (self.root / ".daiver" / "component-map.yaml").write_text("rules: [oops\n", encoding="utf-8")
+        (self.root / ".forge-ui" / "component-map.yaml").write_text("rules: [oops\n", encoding="utf-8")
         out = self.contract()
         it = self.one(out, "plan", "main")
         self.assertEqual((it["state"], it["blocking"]), ("unknown", True))
@@ -686,7 +687,7 @@ class Matrix(Base):
         stale = [i for i in self.find(out, "resolutions") if "устарел" in i["detail"]]
         self.assertTrue(stale, out["open"])
         self.assertEqual((stale[0]["blocking"], stale[0]["blockedReason"], stale[0]["owner"]), (True, "plan-incomplete", "plan"))
-        self.assertIn("daiver_resolve_report", stale[0]["record"])
+        self.assertIn("forge_ui_resolve_report", stale[0]["record"])
 
     def test_resolutions_open_until_the_human_confirmed_the_low_verdicts(self):
         self.repo()
@@ -712,7 +713,7 @@ class Matrix(Base):
         self.assertEqual((it["state"], it["blocking"], it["owner"]), ("open", False, "human"))
         self.assertIn("hero", it["detail"])
         self.assertIn("hero", it["ask"])
-        self.assertIn("daiver_svg_assets", it["record"])
+        self.assertIn("forge_ui_svg_assets", it["record"])
         self.assertIn("placeholder", it["degradesTo"])
         self.assertNotIn("assets", out["blocks"])
         assets = self.paths()["assets"]
@@ -736,7 +737,7 @@ class Matrix(Base):
         self.assertIn("эталонному рендеру", it["degradesTo"])
         png = self.root / "goal.png"
         png.write_bytes(K.png_bytes(8, 8))
-        self.call("daiver_track_manifest", track=TRACK, frame="main", rasterPath="goal.png")
+        self.call("forge_ui_track_manifest", track=TRACK, frame="main", rasterPath="goal.png")
         self.assertEqual(self.check_line(self.contract(), "goal-image"), "goal-image: ok")
         self.paths()["raster"].write_bytes(b"not an image")
         self.assertIn("PNG/JPEG", self.one(self.contract(), "goal-image", "main")["detail"])
@@ -757,10 +758,10 @@ class Matrix(Base):
 
     def test_specs_open_for_a_registered_file_that_is_gone(self):
         self.repo()
-        self.call("daiver_track_manifest", track=TRACK, set={"specs": ["docs/specs/orders.spec.md"]})
+        self.call("forge_ui_track_manifest", track=TRACK, set={"specs": ["docs/specs/orders.spec.md"]})
         it = self.one(self.contract(), "specs")
         self.assertIn("orders.spec.md", it["detail"])
-        self.assertIn("daiver_track_manifest", it["record"])
+        self.assertIn("forge_ui_track_manifest", it["record"])
 
     # state
     def test_state_frame_without_its_screen_degrades_to_a_second_screen(self):
@@ -770,7 +771,7 @@ class Matrix(Base):
         self.assertIn("второй экран", it["degradesTo"])
         self.assertIn("stateOf", it["record"])
         self.assertEqual(self.check_line(self.contract(), "state"), "state: main н/п, err open")
-        self.call("daiver_track_manifest", track=TRACK, frame="err", set={"stateOf": "main"})
+        self.call("forge_ui_track_manifest", track=TRACK, frame="err", set={"stateOf": "main"})
         self.assertEqual(self.check_line(self.contract(), "state"), "state: main н/п, err ok")
 
     # baseline и sources — кадр, который правит существующую страницу
@@ -782,7 +783,7 @@ class Matrix(Base):
 
     def test_sources_need_existing_files_and_a_scope(self):
         self.repo()
-        self.call("daiver_track_manifest", track=TRACK, frame="main", set={"sources": ["src/pages/Orders.tsx"], "scope": "change"})
+        self.call("forge_ui_track_manifest", track=TRACK, frame="main", set={"sources": ["src/pages/Orders.tsx"], "scope": "change"})
         it = self.one(self.contract(), "sources", "main")
         self.assertEqual((it["state"], it["blocking"], it["owner"], it["blockedReason"]), ("open", True, "plan", "no-sources"))
         self.assertIn("src/pages/Orders.tsx", it["detail"])
@@ -791,14 +792,14 @@ class Matrix(Base):
         page.parent.mkdir(parents=True)
         page.write_text("export default function Orders() { return null }\n", encoding="utf-8")
         self.assertEqual(self.check_line(self.contract(), "sources"), "sources: ok")
-        self.call("daiver_track_manifest", track=TRACK, frame="main", set={"scope": None})
+        self.call("forge_ui_track_manifest", track=TRACK, frame="main", set={"scope": None})
         it = self.one(self.contract(), "sources", "main")
         self.assertIn("не задан scope", it["detail"])
         self.assertIn("change", it["ask"])
 
     def test_baseline_of_a_page_base_frame_blocks_until_the_capture_is_in_the_baseline_folder(self):
         self.repo()
-        self.call("daiver_track_manifest", track=TRACK, frame="main", set={"sources": ["src/pages/Orders.tsx"], "scope": "page"})
+        self.call("forge_ui_track_manifest", track=TRACK, frame="main", set={"sources": ["src/pages/Orders.tsx"], "scope": "page"})
         it = self.one(self.contract(), "baseline", "main")
         self.assertEqual((it["state"], it["blocking"], it["owner"], it["blockedReason"]), ("open", True, "human", "plan-incomplete"))
         self.assertIn("ДО правок", it["ask"])
@@ -808,8 +809,8 @@ class Matrix(Base):
         self.assertEqual(self.one(self.contract(), "baseline", "main")["state"], "open", "пустая папка — не база")
         (base / "actual.png").write_bytes(K.png_bytes(4, 4))
         self.assertEqual(self.one(self.contract(), "baseline", "main")["state"], "open",
-                         "файлы в baseline/ — не база: её записывает daiver_verify_compare (baseline {kind: page}), 6.4 — test_page_baseline")
-        self.call("daiver_track_manifest", track=TRACK, frame="main", set={"baselineSkip": "страница не запускается без стенда"})
+                         "файлы в baseline/ — не база: её записывает forge_ui_verify_compare (baseline {kind: page}), 6.4 — test_page_baseline")
+        self.call("forge_ui_track_manifest", track=TRACK, frame="main", set={"baselineSkip": "страница не запускается без стенда"})
         it = self.one(self.contract(), "baseline", "main")
         self.assertEqual((it["state"], it["blocking"]), ("open", False), "пропуск базы — принятая деградация, записанная открыто")
         self.assertIn("неотличимы", it["degradesTo"])
@@ -817,7 +818,7 @@ class Matrix(Base):
     # implementation
     def test_implementation_url_blocks_and_a_dialog_does_not_inherit_the_page_address(self):
         self.repo(screen(), {"dlg": frame("Dlg", [leaf("x")])}, roles={"dlg": "dialog"})
-        self.call("daiver_track_manifest", track=TRACK, set={"implementation": {"url": PAGE}})
+        self.call("forge_ui_track_manifest", track=TRACK, set={"implementation": {"url": PAGE}})
         out = self.contract()
         self.assertEqual(self.check_line(out, "implementation"), "implementation: main ok, dlg open, dlg open")
         url = [i for i in self.find(out, "implementation", "dlg") if i["blocking"]]
@@ -828,14 +829,14 @@ class Matrix(Base):
         self.assertEqual((recipe[0]["blockedReason"], recipe[0]["owner"]), ("no-open-recipe", "human"))
         self.assertIn("no-open-recipe", recipe[0]["degradesTo"])
         self.assertIn("{open}", recipe[0]["record"])
-        self.call("daiver_track_manifest", track=TRACK, frame="dlg", set={
+        self.call("forge_ui_track_manifest", track=TRACK, frame="dlg", set={
             "url": PAGE + "/details", "open": {"actions": [{"verb": "click", "selector": "#open"}], "clipSelector": ".modal"}})
         self.assertEqual(self.check_line(self.contract(), "implementation"), "implementation: main ok, dlg ok")
 
     def test_a_state_frame_takes_the_address_of_its_screen_but_still_wants_an_open_recipe(self):
         self.repo(screen(), {"err": frame("Err", [leaf("x")])}, roles={"err": "state"})
-        self.call("daiver_track_manifest", track=TRACK, frame="err", set={"stateOf": "main"})
-        self.call("daiver_track_manifest", track=TRACK, set={"implementation": {"url": PAGE}})
+        self.call("forge_ui_track_manifest", track=TRACK, frame="err", set={"stateOf": "main"})
+        self.call("forge_ui_track_manifest", track=TRACK, set={"implementation": {"url": PAGE}})
         out = self.contract()
         self.assertEqual(self.check_line(out, "implementation"), "implementation: main ok, err ok, err open")
         self.assertEqual([i["blocking"] for i in self.find(out, "implementation", "err")], [False])
@@ -849,7 +850,7 @@ class Matrix(Base):
         self.assertIn("целиком", it["record"])
         self.assertIn("no-dev-command", it["degradesTo"])
         self.assertNotIn("dev-command", out["blocks"])
-        self.call("daiver_track_manifest", track=TRACK, set={"implementation": {"url": PAGE, "devCommand": "npm run dev"}})
+        self.call("forge_ui_track_manifest", track=TRACK, set={"implementation": {"url": PAGE, "devCommand": "npm run dev"}})
         self.assertEqual(self.check_line(self.contract(), "dev-command"), "dev-command: ok")
 
     # упавшая проверка не «проходит»
@@ -899,7 +900,7 @@ class Matrix(Base):
 
 class Signature(Base):
     def test_there_is_no_tool_that_signs_and_the_consent_needs_the_quote_of_the_user(self):
-        self.assertNotIn("daiver_plan_sign", T.TOOLS, "подпись плана — решение человека, не инструмент модели")
+        self.assertNotIn("forge_ui_plan_sign", T.TOOLS, "подпись плана — решение человека, не инструмент модели")
         self.assertEqual(PC.consent_key("STOR-100"), "ui-plan-STOR-100", "ключ подписи — класс + ключ стори, как в risk-policy")
         self.assertIn(PC.CONSENT_PREFIX, FE.CONSENT_PREFIXES)
         self.assertTrue(FE.consent_required(PC.consent_key(TRACK)))
@@ -933,7 +934,7 @@ class Signature(Base):
         out = self.contract()
         self.assertIn("signatureRevoked", out)
         self.assertIsNone(FE.approval(self.root, PC.consent_key(TRACK)), "писатель снял согласие: иначе новое не записать")
-        self.assertEqual(self.sign(bind=".daiver/config.yaml").returncode, 0)
+        self.assertEqual(self.sign(bind=".forge-ui/config.yaml").returncode, 0)
         c = self.evaluate(write=False)
         self.assertFalse(c.signed, "привязка к другому файлу — не подпись плана даже для читателя")
         self.assertIn("изменились после подписи", c.signature["detail"])
@@ -1061,7 +1062,7 @@ class Signature(Base):
 
     def test_signature_blocks_always_even_when_the_config_says_confirm_plan_false(self):
         self.ready_world()
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace("confirmPlan: true", "confirmPlan: false"), encoding="utf-8")
         out = self.contract()
         it = self.one(out, "signature")
@@ -1090,11 +1091,11 @@ class ModalWorld(Base):
         init_repo(self.root)
         write_ds(self.root, ["ModalHeader", "ModalAction"])
         self.write_spec(UI_SPEC)
-        inbox = self.root / ".daiver" / "inbox"
+        inbox = self.root / ".forge-ui" / "inbox"
         inbox.mkdir(parents=True)
         shutil.copyfile(str(FIXTURE), str(inbox / "main.dsl.json"))
-        self.call("daiver_pixso_pull", track=TRACK, dslPath=".daiver/inbox/main.dsl.json", frameUrl=URL, frame="main")
-        self.call("daiver_normalize", track=TRACK)
+        self.call("forge_ui_pixso_pull", track=TRACK, dslPath=".forge-ui/inbox/main.dsl.json", frameUrl=URL, frame="main")
+        self.call("forge_ui_normalize", track=TRACK)
         self.fin(verdict("2:153702", "local", rationale="оболочка экрана"))
         self.fin(comp_verdict("2:153703", "ModalHeader"))
         self.fin(comp_verdict("2:153704", "ModalAction"))
@@ -1109,8 +1110,8 @@ class ModalWorld(Base):
         raw = FIXTURE.read_text(encoding="utf-8")
         marker = "Текст9 слово - 20"
         self.assertIn(marker, raw)
-        (self.root / ".daiver" / "inbox" / "main2.dsl.json").write_text(raw.replace(marker, marker + " (правка)", 1), encoding="utf-8")
-        return self.call("daiver_pixso_pull", track=TRACK, dslPath=".daiver/inbox/main2.dsl.json", frameUrl=URL, frame="main")
+        (self.root / ".forge-ui" / "inbox" / "main2.dsl.json").write_text(raw.replace(marker, marker + " (правка)", 1), encoding="utf-8")
+        return self.call("forge_ui_pixso_pull", track=TRACK, dslPath=".forge-ui/inbox/main2.dsl.json", frameUrl=URL, frame="main")
 
 
 
@@ -1139,7 +1140,7 @@ class RealModal(ModalWorld):
         self.assertFalse(out["ready"], "канон удалён перетяжкой, план устарел")
         self.assertIn("canonical", out["blocks"])
         self.assertIn("plan", out["blocks"])
-        self.call("daiver_normalize", track=TRACK)
+        self.call("forge_ui_normalize", track=TRACK)
         out = self.contract()
         plan_item = self.one(out, "plan", "main")
         self.assertEqual(plan_item["state"], "stale")
@@ -1156,7 +1157,7 @@ class RealModal(ModalWorld):
     def test_repulling_the_same_export_changes_nothing(self):
         self.modal()
         before = snapshot(self.root)
-        out = self.call("daiver_pixso_pull", track=TRACK, dslPath=".daiver/inbox/main.dsl.json", frameUrl=URL, frame="main")
+        out = self.call("forge_ui_pixso_pull", track=TRACK, dslPath=".forge-ui/inbox/main.dsl.json", frameUrl=URL, frame="main")
         self.assertTrue(out["unchanged"])
         self.assertEqual(snapshot(self.root), before)
         self.assertTrue(self.contract()["signed"])
@@ -1197,7 +1198,7 @@ class Gate(Base):
 
     def test_the_signature_alone_is_not_enough_when_the_plan_stopped_being_ready(self):
         self.signed_world()
-        self.call("daiver_track_manifest", track=TRACK, frame="main", set={"url": None})
+        self.call("forge_ui_track_manifest", track=TRACK, frame="main", set={"url": None})
         r = self.gate()
         self.assertEqual(r.returncode, 1)
         self.assertIn("implementation", r.stderr)
@@ -1213,7 +1214,7 @@ class Gate(Base):
         self.assertEqual(r.returncode, 1)
         for line in ("plan[main]", "plan[detail]", "implementation[main]", "implementation[detail]"):
             self.assertIn(line, r.stderr)
-        self.assertIn("daiver_plan_contract", r.stderr)
+        self.assertIn("forge_ui_plan_contract", r.stderr)
 
     def test_the_resolution_problems_of_2_5_stay_in_the_output(self):
         self.repo()
@@ -1221,7 +1222,7 @@ class Gate(Base):
         r = self.gate()
         self.assertEqual(r.returncode, 1)
         self.assertIn("не решено кандидатов 2", r.stderr)
-        self.assertIn("daiver_resolve_finalize", r.stderr)
+        self.assertIn("forge_ui_resolve_finalize", r.stderr)
 
     def test_other_steps_are_untouched_and_arguments_are_checked(self):
         r = self.gate("verify")                         # ui-verify реализован (4.8): цикла проверки здесь не было — «не готово», а не «не реализовано»
@@ -1243,7 +1244,7 @@ class Gate(Base):
         self.sign()
         cmd = [sys.executable, "-X", "utf8", str(HERE.parents[1] / "pipeline-state" / "scripts" / "record_gate.py"),
                "--project", str(self.root), "--skill", "forgeui", "--feature", TRACK, "--step-id", "ui-design", "--cmd",
-               f"{sys.executable} -X utf8 {UI_GATE} design --project {self.root} --feature {TRACK}"]
+               f'"{Path(sys.executable).as_posix()}" -X utf8 "{UI_GATE.as_posix()}" design --project "{self.root.as_posix()}" --feature {TRACK}']
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=120, env=dict(os.environ))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("ui-design: PASSED", r.stdout)
@@ -1262,7 +1263,7 @@ def uncertain_screen():
 class Uncertainty(Base):
     def world(self):
         self.repo(uncertain_screen())
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace("confirmResolutions: medium", "confirmResolutions: low"), encoding="utf-8")
         self.fin(verdict("Page", "local"))
         self.fin(verdict("Toolbar", "local", "medium", rationale="панель инструментов без аналога"))
@@ -1304,7 +1305,7 @@ class Uncertainty(Base):
 
     def test_multi_frame_nodes_carry_the_frame_and_the_same_id_in_two_frames_is_two_nodes(self):
         self.repo(uncertain_screen(), {"detail": uncertain_screen()})
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace("confirmResolutions: medium", "confirmResolutions: low"), encoding="utf-8")
         out = self.contract()
         unc = out["planUncertainty"]
@@ -1313,7 +1314,7 @@ class Uncertainty(Base):
         self.assertIn("detail:plain", unc["nodes"])
 
 
-# ── daiver_plan_write: план пишет код ────────────────────────────────────────
+# ── forge_ui_plan_write: план пишет код ────────────────────────────────────────
 
 class PlanWrite(Base):
     def prepared(self, root_node=None, **kw):
@@ -1355,7 +1356,7 @@ class PlanWrite(Base):
 
     def test_medium_and_low_verdicts_are_listed_as_uncertain_in_the_plan_and_in_its_header_but_not_high_or_map(self):
         self.repo()
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace("confirmResolutions: medium", "confirmResolutions: low"), encoding="utf-8")
         self.fin(comp_verdict("h1", "ModalHeader", "medium", rationale="имя совпало"))
         self.fin(comp_verdict("a", "ModalAction", "high"))
@@ -1439,8 +1440,8 @@ class PlanWrite(Base):
         self.assertEqual([(s["id"], s["hash"], s["weight"]) for s in plan["sections"]], [(s["id"], s["hash"], s["weight"]) for s in want])
         self.assertEqual(sorted(b["id"] for b in plan["buildOrder"]), sorted(s["id"] for s in want))
         for b in plan["buildOrder"]:
-            sec = self.call("daiver_section", track=TRACK, sectionId=b["id"], weightBudget=plan["weightBudget"])
-            self.assertEqual(sec["section"]["hash"], b["hash"], "хеш секции в плане равен хешу, который отдаст сборке daiver_section")
+            sec = self.call("forge_ui_section", track=TRACK, sectionId=b["id"], weightBudget=plan["weightBudget"])
+            self.assertEqual(sec["section"]["hash"], b["hash"], "хеш секции в плане равен хешу, который отдаст сборке forge_ui_section")
         self.assertEqual(out["sections"], 5)
         self.assertNotIn("Page", [b["id"] for b in plan["buildOrder"]], "оболочка над секциями — не секция сборки")
 
@@ -1470,10 +1471,10 @@ class PlanWrite(Base):
         self.assertEqual((self.read()["weightBudget"], self.read()["stats"]["sections"]), (24000, 1))
         self.write_plan(weightBudget=tall_budget(tall))
         self.assertEqual(self.read()["stats"]["sections"], 5)
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace("weightBudget: 24000", "weightBudget: 100000"), encoding="utf-8")
         self.assertEqual(self.check_line(self.contract(), "plan"), "plan: ok", "бюджет записан в плане: конфиг после плана его не ломает")
-        self.assertIn("положительное число", self.refusal("daiver_plan_write", track=TRACK, weightBudget=-5))
+        self.assertIn("положительное число", self.refusal("forge_ui_plan_write", track=TRACK, weightBudget=-5))
 
     # — порядок сборки —
     def test_build_order_creators_of_shared_locals_first_then_their_users_then_document_order(self):
@@ -1530,25 +1531,43 @@ class PlanWrite(Base):
                               panel("p4", [inst("d1", "Promo Box"), inst("d2", "Promo Box"), inst("d3", "Promo Box")])],
                      layout={"direction": "column", "gap": 8})
         self.repo(root, ds=("Unused",))
-        (self.root / ".daiver" / "component-map.yaml").write_text(
+        (self.root / ".forge-ui" / "component-map.yaml").write_text(
             "rules:\n  - match: Promo Box\n    outcome: local\n    component: PromoTile\n", encoding="utf-8")
         for v in (verdict("Page"), verdict("a1"), verdict("b1"), verdict("c1"), verdict("d1")):
             self.fin(v)
         self.report()
-        self.write_plan(weightBudget=tall_budget(root))
+        for choices in ({}, {"b1": "CompactInfoCard", "c1": "Local1"}, {"b1": "InfoCard", "c1": "OrderCard"},
+                        {"b1": "CompactInfoCard", "c1": "OrderCard", "c2": "OtherCard"}):
+            with self.assertRaisesRegex(T.ToolError, "localNames"):
+                self.write_plan(plan={"localNames": choices}, weightBudget=tall_budget(root))
+        self.write_plan(plan={"localNames": {"b1": "CompactInfoCard", "c1": "OrderCard"}}, weightBudget=tall_budget(root))
         plan = self.read()
         got = {x["name"]: x for x in plan["locals"]}
-        self.assertEqual(sorted(got), ["InfoCard", "InfoCard2", "Local1", "PromoTile"],
-                         "карта называет PromoTile; «Info Card» и «info-card» с разными вариантами — одно PascalCase-имя, второму суффикс; "
-                         "кириллица — Local1 (транслитерировать = выдумывать)")
+        self.assertEqual(sorted(got), ["CompactInfoCard", "InfoCard", "OrderCard", "PromoTile"])
+        self.assertEqual((got["OrderCard"]["origin"], got["OrderCard"]["nodes"]), ("plan", 2))
+        self.assertIn("`OrderCard` | plan.localNames", self.paths()["planMd"].read_text(encoding="utf-8"))
+        self.set_url()
+        self.assertTrue(self.contract()["ready"])
         self.assertEqual((got["PromoTile"]["origin"], got["InfoCard"]["origin"]), ("map", "derived"))
         self.assertEqual(got["PromoTile"]["nodes"], 3)
         valid = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
         self.assertTrue(all(valid.match(n) for n in got), "имя — допустимый идентификатор JSX")
 
+    def test_placeholder_in_local_map_rule_is_rejected_before_signing(self):
+        self.repo(screen(), ds=("ModalHeader",))
+        (self.root / ".forge-ui" / "component-map.yaml").write_text(
+            "rules:\n  - match: Modal Action\n    outcome: local\n    component: Frame123\n", encoding="utf-8")
+        self.fin(comp_verdict("h1", "ModalHeader"))
+        self.fin(verdict("a"))
+        self.fin(verdict("Page"))
+        self.report()
+        with self.assertRaisesRegex(T.ToolError, "component-map.yaml.*Modal Action.*Frame123"):
+            self.write_plan()
+        self.assertFalse(self.paths()["plan"].exists())
+
     def test_a_map_named_local_gets_its_name_even_when_it_occurs_once(self):
         self.repo(screen(), ds=("ModalHeader",))
-        (self.root / ".daiver" / "component-map.yaml").write_text(
+        (self.root / ".forge-ui" / "component-map.yaml").write_text(
             "rules:\n  - match: Modal Action\n    outcome: local\n    component: ActionBar\n", encoding="utf-8")
         self.fin(comp_verdict("h1", "ModalHeader"))
         self.fin(verdict("a"))
@@ -1603,12 +1622,12 @@ class PlanWrite(Base):
         }
         for title, (bad, phrase) in cases.items():
             before = snapshot(self.root)
-            msg = self.refusal("daiver_plan_write", track=TRACK, plan={"buildOrder": bad}, weightBudget=budget)
+            msg = self.refusal("forge_ui_plan_write", track=TRACK, plan={"buildOrder": bad}, weightBudget=budget)
             self.assertIn(phrase, msg, title)
             self.assertIn("Запись не изменена", msg, title)
             self.assertEqual(snapshot(self.root), before, f"{title}: отказ ничего не пишет")
             self.assertFalse(self.paths()["plan"].exists(), title)
-        msg = self.refusal("daiver_plan_write", track=TRACK, weightBudget=budget, plan={"buildOrder": [
+        msg = self.refusal("forge_ui_plan_write", track=TRACK, weightBudget=budget, plan={"buildOrder": [
             {"id": "zzz", "hash": "abc"}, dict(order[1], hash="000000000000")] + order[2:]})
         for phrase in ("не секция кадра", "хеш секции", "нет секций"):
             self.assertIn(phrase, msg)
@@ -1618,54 +1637,54 @@ class PlanWrite(Base):
         """Секции зависят от бюджета: порядок, снятый при одном бюджете, при другом — чужие id."""
         budget = self.tall_world()
         order = self.real_order(budget)
-        msg = self.refusal("daiver_plan_write", track=TRACK, plan={"buildOrder": order})
+        msg = self.refusal("forge_ui_plan_write", track=TRACK, plan={"buildOrder": order})
         self.assertIn("не секция кадра при weightBudget=24000", msg)
 
     # — форма входа —
     def test_the_input_shape_is_strict_and_says_what_the_code_builds_itself(self):
         self.prepared()
         before = snapshot(self.root)
-        msg = self.refusal("daiver_plan_write", track=TRACK, plan={"sections": [], "tree": {}, "layoutRest": "drop"})
+        msg = self.refusal("forge_ui_plan_write", track=TRACK, plan={"sections": [], "tree": {}, "layoutRest": "drop"})
         self.assertIn("plan.sections", msg)
         self.assertIn("plan.tree", msg)
         self.assertIn("код строит сам", msg)
         self.assertIn("plan.layoutRest", msg)
-        msg = self.refusal("daiver_plan_write", track=TRACK, plan={"layout": "bar", "buildOrder": ["p1"]})
+        msg = self.refusal("forge_ui_plan_write", track=TRACK, plan={"layout": "bar", "buildOrder": ["p1"]})
         self.assertIn("plan.layout: ожидается список", msg)
         self.assertIn("plan.buildOrder: ожидается список", msg)
-        self.assertIn("ожидается object", self.refusal("daiver_plan_write", track=TRACK, plan="x"))
+        self.assertIn("ожидается object", self.refusal("forge_ui_plan_write", track=TRACK, plan="x"))
         self.assertEqual(snapshot(self.root), before)
 
     # — предусловия: резолв закончен и подтверждён —
     def test_no_plan_until_the_resolution_is_finished_and_confirmed(self):
         self.repo()
         self.fin(verdict("Page", "local"))
-        msg = self.refusal("daiver_plan_write", track=TRACK)
+        msg = self.refusal("forge_ui_plan_write", track=TRACK)
         self.assertIn("план строится по подтверждённому резолву", msg)
         self.assertIn("не решено кандидатов 2", msg)
         self.assertFalse(self.paths()["plan"].exists())
         self.fin(comp_verdict("h1", "ModalHeader"))
         self.fin(comp_verdict("a", "ModalAction", "low", rationale="догадка по слотам"))
         self.report()
-        msg = self.refusal("daiver_plan_write", track=TRACK)
+        msg = self.refusal("forge_ui_plan_write", track=TRACK)
         self.assertIn("не подтверждены", msg, "low увидит человек, и без его «да» план не строится")
         self.assertFalse(self.paths()["plan"].exists())
 
     def test_unknown_things_are_named_and_the_tool_checks_its_arguments(self):
         self.prepared()
-        self.assertIn("кадра «nope» в треке нет", self.refusal("daiver_plan_write", track=TRACK, frame="nope"))
-        self.assertIn("ключ стори", self.refusal("daiver_plan_write", track="../x"))
-        self.assertIn("трека «STOR-9» нет", self.refusal("daiver_plan_write", track="STOR-9"))
-        self.assertIn("нет обязательного аргумента «track»", self.refusal("daiver_plan_write"))
-        self.assertIn("неизвестный аргумент «outPath»", self.refusal("daiver_plan_write", track=TRACK, outPath="x.json"))
-        self.assertIn("ожидается number", self.refusal("daiver_plan_write", track=TRACK, weightBudget="много"))
-        self.assertIn("положительное число", self.refusal("daiver_plan_write", track=TRACK, weightBudget=-5))
-        self.assertIn("нет обязательного аргумента «track»", self.refusal("daiver_plan_contract"))
-        self.assertIn("неизвестный аргумент «frame»", self.refusal("daiver_plan_contract", track=TRACK, frame="main"))
-        self.assertIn("трека «STOR-9» нет", self.refusal("daiver_plan_contract", track="STOR-9"))
+        self.assertIn("кадра «nope» в треке нет", self.refusal("forge_ui_plan_write", track=TRACK, frame="nope"))
+        self.assertIn("ключ стори", self.refusal("forge_ui_plan_write", track="../x"))
+        self.assertIn("трека «STOR-9» нет", self.refusal("forge_ui_plan_write", track="STOR-9"))
+        self.assertIn("нет обязательного аргумента «track»", self.refusal("forge_ui_plan_write"))
+        self.assertIn("неизвестный аргумент «outPath»", self.refusal("forge_ui_plan_write", track=TRACK, outPath="x.json"))
+        self.assertIn("ожидается number", self.refusal("forge_ui_plan_write", track=TRACK, weightBudget="много"))
+        self.assertIn("положительное число", self.refusal("forge_ui_plan_write", track=TRACK, weightBudget=-5))
+        self.assertIn("нет обязательного аргумента «track»", self.refusal("forge_ui_plan_contract"))
+        self.assertIn("неизвестный аргумент «frame»", self.refusal("forge_ui_plan_contract", track=TRACK, frame="main"))
+        self.assertIn("трека «STOR-9» нет", self.refusal("forge_ui_plan_contract", track="STOR-9"))
 
     def test_the_tool_schemas_come_with_required_arguments_and_no_free_output_path(self):
-        write, contract = T.TOOLS["daiver_plan_write"]["schema"], T.TOOLS["daiver_plan_contract"]["schema"]
+        write, contract = T.TOOLS["forge_ui_plan_write"]["schema"], T.TOOLS["forge_ui_plan_contract"]["schema"]
         self.assertEqual(write["required"], ["track"])
         self.assertEqual(sorted(write["properties"]), ["frame", "plan", "track", "weightBudget"])
         self.assertEqual(contract["required"], ["track"])
@@ -1683,11 +1702,11 @@ class PlanWrite(Base):
 
     def test_every_unproven_entry_needs_a_decision_or_the_explicit_rest(self):
         self.abs_world()
-        msg = self.refusal("daiver_plan_write", track=TRACK)
+        msg = self.refusal("forge_ui_plan_write", track=TRACK)
         self.assertIn("не решено записей unproven: 3", msg)
         for entry in ("bar (absolute-children)", "col (absolute-children)", "hinted (layout-hints)"):
             self.assertIn(entry, msg)
-        self.assertIn("daiver_source_nodes", msg)
+        self.assertIn("forge_ui_source_nodes", msg)
         self.assertIn("layoutRest", msg)
         out = self.write_plan({"layoutRest": "keep-px"})
         self.assertEqual(out["layout"], {"keep-px": 3, "notDecided": 3})
@@ -1744,7 +1763,7 @@ class PlanWrite(Base):
             {"id": "bar", "reason": "layout-hints", "decision": "keep-px", "evidence": "none"},
             {"id": "col", "reason": "absolute-children", "decision": "keep-px", "evidence": "none", "color": "red"},
         ]
-        msg = self.refusal("daiver_plan_write", track=TRACK, plan={"layout": bad, "layoutRest": "keep-px"})
+        msg = self.refusal("forge_ui_plan_write", track=TRACK, plan={"layout": bad, "layoutRest": "keep-px"})
         for phrase in ("в unproven кадра нет", "для причины «absolute-children» допустимо keep-px | group",
                        "без свидетельства не принимается", "layout[3].evidence", "неизвестное поле"):
             self.assertIn(phrase, msg)
@@ -1763,11 +1782,11 @@ class PlanWrite(Base):
         ]
         for extra, phrase in cases:
             d = dict({"id": "bar", "reason": "absolute-children"}, **extra)
-            msg = self.refusal("daiver_plan_write", track=TRACK, plan={"layout": [d], "layoutRest": "keep-px"})
+            msg = self.refusal("forge_ui_plan_write", track=TRACK, plan={"layout": [d], "layoutRest": "keep-px"})
             self.assertIn(phrase, msg, extra)
         self.edit_canon(lambda env: next(k for k in env["root"]["children"] if k["id"] == "bar")["children"][1]["box"].update(x=20))
         d = dict(GOOD_LAYOUT[0])
-        msg = self.refusal("daiver_plan_write", track=TRACK, plan={"layout": [d], "layoutRest": "keep-px"})
+        msg = self.refusal("forge_ui_plan_write", track=TRACK, plan={"layout": [d], "layoutRest": "keep-px"})
         self.assertIn("перекрываются", msg, "блоки наложились — это не ряд")
 
     def test_a_decision_that_the_canon_no_longer_supports_makes_the_plan_stale(self):
@@ -1783,10 +1802,10 @@ class PlanWrite(Base):
 
 GOLDEN_MODAL_PLAN_MD = """# План кадра «main» — STOR-100
 
-Файл строит движок (`daiver_plan_write`), руками не правится. Подписывается не он, а lock всего трека (`plan.lock.json`, согласие `ui-plan-STOR-100`).
+Файл строит движок (`forge_ui_plan_write`), руками не правится. Подписывается не он, а lock всего трека (`plan.lock.json`, согласие `ui-plan-STOR-100`).
 
 Роль: screen · макет: https://pixso.example/a?item-id=2:153702 · бюджет секции (weightBudget): 24000 Б
-Требование: sha256 `167e6205ea75` · канон: rootHash `0ccf768ee9d7`
+Требование: sha256 `a39e2ed33dc1` · канон: rootHash `0ccf768ee9d7`
 Кандидатов: 4 — component 3, local 1, ignore 0 · секций: 1 (строится 1) · общих local-компонентов: 0 · неуверенных узлов: 0
 
 ## Порядок сборки
@@ -1836,18 +1855,18 @@ class GoldenAndRpc(ModalWorld):
 
     def test_the_tools_work_over_json_rpc_and_the_answers_are_plain_json(self):
         self.modal()
-        server = HERE.parents[2] / "hooks" / "daiver_mcp.py"
+        server = HERE.parents[2] / "hooks" / "forge_ui_mcp.py"
         msgs = [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "daiver_plan_contract", "arguments": {"track": TRACK}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "forge_ui_plan_contract", "arguments": {"track": TRACK}}},
                 {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                 "params": {"name": "daiver_plan_write", "arguments": {"track": TRACK, "plan": {"tree": {}}}}}]
+                 "params": {"name": "forge_ui_plan_write", "arguments": {"track": TRACK, "plan": {"tree": {}}}}}]
         r = subprocess.run([sys.executable, "-X", "utf8", str(server), "--project-root", str(self.root)],
                            input="".join(json.dumps(m) + "\n" for m in msgs), capture_output=True, text=True,
                            encoding="utf-8", timeout=60)
         out = [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
         names = {t["name"] for t in out[0]["result"]["tools"]}
-        self.assertTrue({"daiver_plan_write", "daiver_plan_contract"} <= names)
-        self.assertNotIn("daiver_plan_sign", names)
+        self.assertTrue({"forge_ui_plan_write", "forge_ui_plan_contract"} <= names)
+        self.assertNotIn("forge_ui_plan_sign", names)
         body = json.loads(out[1]["result"]["content"][0]["text"])
         self.assertEqual((body["ready"], body["signed"]), (True, True))
         self.assertEqual(len(body["checks"]), 16)
@@ -1879,7 +1898,7 @@ class MultiFrame(Base):
     def world(self, state=False):
         if state:
             self.repo(texted_screen(), {"detail": error_state_of_texted()}, roles={"detail": "state"})
-            self.call("daiver_track_manifest", track=TRACK, frame="detail", set={"stateOf": "main"})
+            self.call("forge_ui_track_manifest", track=TRACK, frame="detail", set={"stateOf": "main"})
             self.resolve_screen()
             self.fin(verdict("a", "local"), frame="detail")
             self.fin(verdict("Notice", "local"), frame="detail")
@@ -1901,7 +1920,7 @@ class MultiFrame(Base):
         self.assertFalse((self.root / TRACK_DIR / "plan.json").exists())
         self.set_url()
         self.set_url(PAGE + "/details", "detail")
-        self.call("daiver_track_manifest", track=TRACK, frame="detail", set={
+        self.call("forge_ui_track_manifest", track=TRACK, frame="detail", set={
             "open": {"actions": [{"verb": "click", "selector": "#open"}], "clipSelector": ".modal"}})
         out = self.contract()
         self.assertTrue(out["ready"], out["open"])
@@ -1935,7 +1954,7 @@ class MultiFrame(Base):
             self.write_plan(frame=n)
         self.set_url()
         self.set_url(PAGE + "/details", "detail")
-        self.call("daiver_track_manifest", track=TRACK, frame="detail", set={
+        self.call("forge_ui_track_manifest", track=TRACK, frame="detail", set={
             "open": {"actions": [{"verb": "click", "selector": "#open"}], "clipSelector": ".modal"}})
         self.contract()
         self.sign()
@@ -2021,7 +2040,7 @@ class Digest(Base):
         self.repo(abs_screen(), ds=("ModalHeader",))
         self.fin(verdict("Page"))
         self.fin(comp_verdict("h1", "ModalHeader", "medium", rationale="имя совпало"))
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace("confirmResolutions: medium", "confirmResolutions: low"), encoding="utf-8")
         self.report()
         self.write_plan({"layoutRest": "keep-px"})
@@ -2042,7 +2061,7 @@ class Hygiene(unittest.TestCase):
 
     def trees(self):
         for name in self.MODULES:
-            path = HERE / "daiver" / name
+            path = HERE / "forge_ui" / name
             yield name, ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
     def test_no_time_no_randomness_no_environment_in_what_goes_into_the_signed_files(self):
@@ -2050,12 +2069,12 @@ class Hygiene(unittest.TestCase):
             imported = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
             imported |= {(n.module or "").split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.level == 0}
             self.assertFalse(imported & {"time", "datetime", "random", "uuid", "secrets"}, f"{name}: {sorted(imported)}")
-        text = (HERE / "daiver" / "plan.py").read_text(encoding="utf-8") + (HERE / "daiver" / "plan_digest.py").read_text(encoding="utf-8")
+        text = (HERE / "forge_ui" / "plan.py").read_text(encoding="utf-8") + (HERE / "forge_ui" / "plan_digest.py").read_text(encoding="utf-8")
         self.assertNotIn("os.environ", text, "план и дайджест не зависят от окружения машины: браузер проверяет только контракт")
 
     def test_every_module_keeps_the_python_floor_and_the_encoding_rule(self):
         for name in self.MODULES:
-            text = (HERE / "daiver" / name).read_text(encoding="utf-8")
+            text = (HERE / "forge_ui" / name).read_text(encoding="utf-8")
             self.assertIn("from __future__ import annotations", text, name)
         for name, tree in self.trees():
             for n in ast.walk(tree):
@@ -2093,7 +2112,7 @@ class PlanCorners(Base):
     def test_a_failed_write_is_a_named_error_and_leaves_no_half_written_file(self):
         self.prepared(screen(), [comp_verdict("h1", "ModalHeader"), comp_verdict("a", "ModalAction"), verdict("Page")])
         with mock.patch("os.replace", side_effect=OSError("диск полон")):
-            msg = self.refusal("daiver_plan_write", track=TRACK)
+            msg = self.refusal("forge_ui_plan_write", track=TRACK)
         self.assertIn("не удалась", msg)
         self.assertIn("plan.json не обновлён", msg)
         leftovers = [p.name for p in (self.root / TRACK_DIR).rglob("*") if p.name.startswith("plan")]
@@ -2116,14 +2135,14 @@ class PlanCorners(Base):
             (dict(base, note=7), "строка до 200 знаков"),
         ]
         for entry, phrase in cases:
-            msg = self.refusal("daiver_plan_write", track=TRACK, plan={"layout": [entry], "layoutRest": "keep-px"})
+            msg = self.refusal("forge_ui_plan_write", track=TRACK, plan={"layout": [entry], "layoutRest": "keep-px"})
             self.assertIn(phrase, msg, entry)
-        msg = self.refusal("daiver_plan_write", track=TRACK, plan={"layout": [base, dict(base, evidence="user")], "layoutRest": "keep-px"})
+        msg = self.refusal("forge_ui_plan_write", track=TRACK, plan={"layout": [base, dict(base, evidence="user")], "layoutRest": "keep-px"})
         self.assertIn("решён дважды", msg)
 
     def test_apply_does_not_take_group_fields_and_a_note_travels_into_both_files(self):
         self.prepared(abs_screen(), [verdict("Page"), comp_verdict("h1", "ModalHeader")], ds=("ModalHeader",))
-        msg = self.refusal("daiver_plan_write", track=TRACK, plan={"layout": [
+        msg = self.refusal("forge_ui_plan_write", track=TRACK, plan={"layout": [
             dict(GOOD_LAYOUT[2], direction="row")], "layoutRest": "keep-px"})
         self.assertIn("только при decision=group", msg)
         layout = [GOOD_LAYOUT[0], dict(GOOD_LAYOUT[1], note="блоки поплыли — оставляем px"), GOOD_LAYOUT[2]]
@@ -2240,7 +2259,7 @@ class PlanCorners(Base):
         self.assertIn("вложенность", why)
         self.assertEqual(self.one(self.contract(), "plan", "main")["state"], "open")
 
-    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root читает любой файл")
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "POSIX permissions test; Windows/root can read the file")
     def test_a_plan_that_cannot_be_opened_is_named_not_passed(self):
         self.prepared(screen(), [comp_verdict("h1", "ModalHeader"), comp_verdict("a", "ModalAction"), verdict("Page")])
         self.write_plan()
@@ -2290,14 +2309,14 @@ class PlanCorners(Base):
 # ── угловые случаи контракта ─────────────────────────────────────────────────
 
 class ContractCorners(Base):
-    # — поиск браузера: делегирован daiver.browser.find (4.1); платформы, порядок и приоритеты — test_cdp.FindBrowser —
+    # — поиск браузера: делегирован forge_ui.browser.find (4.1); платформы, порядок и приоритеты — test_cdp.FindBrowser —
     def test_the_browser_search_is_delegated_to_browser_find_with_the_verify_block_of_the_config(self):
         self.repo()
         seen = {}
 
         def fake(config=None, **kw):
             seen["config"], seen["root"] = config, kw.get("root")
-            return {"found": True, "path": "/x/chrome", "source": "config.browserPath", "detail": "verify.browserPath из .daiver/config.yaml"}
+            return {"found": True, "path": "/x/chrome", "source": "config.browserPath", "detail": "verify.browserPath из .forge-ui/config.yaml"}
 
         with mock.patch.object(PC.BF, "find_browser", side_effect=fake):
             out = self.contract()
@@ -2307,13 +2326,13 @@ class ContractCorners(Base):
 
     def test_the_browser_named_by_the_config_is_found_when_the_variable_is_unset(self):
         self.repo()
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         text = cfg.read_text(encoding="utf-8").replace("verify:\n", f"verify:\n  browserPath: {self.chrome}\n", 1)
         cfg.write_text(text, encoding="utf-8")
         with mock.patch.dict(os.environ):
             os.environ.pop(PC.BROWSER_ENV, None)
             path, how = PC.find_browser(CFG.load(self.root)["config"]["verify"], self.root)
-            self.assertEqual((path, how), (str(self.chrome), "verify.browserPath из .daiver/config.yaml"))
+            self.assertEqual((path, how), (str(self.chrome), "verify.browserPath из .forge-ui/config.yaml"))
             self.assertEqual(self.check_line(self.contract(), "browser"), "browser: ok")
 
     # — сбои данных —
@@ -2338,9 +2357,9 @@ class ContractCorners(Base):
         d = self.root / TRACK_DIR
         d.mkdir(parents=True)
         (d / "track.yaml").write_text("track: [oops\n", encoding="utf-8")
-        self.assertIn("повреждён", self.refusal("daiver_plan_contract", track=TRACK))
+        self.assertIn("повреждён", self.refusal("forge_ui_plan_contract", track=TRACK))
         TR.save(self.root, TR.new_manifest(TRACK, created="2026-10-15T12:00:00Z"))
-        self.assertIn("нет ни одного кадра", self.refusal("daiver_plan_contract", track=TRACK))
+        self.assertIn("нет ни одного кадра", self.refusal("forge_ui_plan_contract", track=TRACK))
         with self.assertRaises(PC.ContractError):
             PC.evaluate(self.root, TRACK)
 
@@ -2354,7 +2373,7 @@ class ContractCorners(Base):
     def test_storybook_mcp_without_a_server_name_is_an_open_item(self):
         init_repo(self.root, source="storybook-mcp")
         build_repo(self.root, screen())
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace('storybookMcp: "sb"', "storybookMcp: null"), encoding="utf-8")
         out = self.contract()
         it = self.one(out, "library-source")
@@ -2376,7 +2395,7 @@ class ContractCorners(Base):
 
     def test_a_planned_state_frame_shows_its_screen_in_the_digest_and_shared_locals_reach_the_question(self):
         self.repo(texted_screen(), {"detail": error_state_of_texted()}, roles={"detail": "state"})
-        self.call("daiver_track_manifest", track=TRACK, frame="detail", set={"stateOf": "main"})
+        self.call("forge_ui_track_manifest", track=TRACK, frame="detail", set={"stateOf": "main"})
         self.resolve_screen()
         self.fin(verdict("a", "local"), frame="detail")
         self.fin(verdict("Notice", "local"), frame="detail")
@@ -2384,7 +2403,7 @@ class ContractCorners(Base):
         self.write_plan(frame="main")
         self.write_plan(STATE_PLAN, frame="detail")
         self.set_url()
-        self.call("daiver_track_manifest", track=TRACK, frame="detail", set={
+        self.call("forge_ui_track_manifest", track=TRACK, frame="detail", set={
             "open": {"actions": [{"verb": "click", "selector": "#more"}], "clipSelector": ".state"}})
         out = self.contract()
         self.assertTrue(out["ready"], out["open"])
@@ -2405,7 +2424,7 @@ class ContractCorners(Base):
         self.write_plan({"placement": {"mode": "own-file", "component": "DetailDialog", "reason": "модалка поверх экрана"}}, frame="detail")
         self.set_url()
         self.set_url(frame="detail")
-        self.call("daiver_track_manifest", track=TRACK, frame="detail", set={"open": {"actions": [{"verb": "click", "selector": "#more"}], "clipSelector": ".dlg"}})
+        self.call("forge_ui_track_manifest", track=TRACK, frame="detail", set={"open": {"actions": [{"verb": "click", "selector": "#more"}], "clipSelector": ".dlg"}})
         out = self.contract()
         self.assertTrue(out["ready"], [(i["id"], i.get("frame"), i["detail"][:80]) for i in out["open"] if i["blocking"]] or out["blocks"])
         text = (self.root / UI_PLAN_REL).read_text(encoding="utf-8")
@@ -2470,7 +2489,7 @@ class ContractCorners(Base):
         self.write_plan(weightBudget=budget)
         secs = json.loads(self.paths()["plan"].read_text(encoding="utf-8"))["sections"]
         h = {sec["id"]: sec["hash"] for sec in secs}
-        msg = self.refusal("daiver_plan_write", track=TRACK, weightBudget=budget,
+        msg = self.refusal("forge_ui_plan_write", track=TRACK, weightBudget=budget,
                            plan={"buildOrder": [{"id": "p1", "hash": h["p1"]}, {"id": "p2", "hash": h["p2"]}]})
         self.assertIn("закрыта непрозрачным слоем", msg)
 
@@ -2515,7 +2534,7 @@ class DirectCalls(Base):
         self.assertEqual(PC.signature_state(self.root, TRACK, resolver)["state"], "open")
         self.sign()
         self.assertEqual(PC.signature_state(self.root, TRACK, resolver)["state"], "ok")
-        self.call("daiver_track_manifest", track=TRACK, frame="main", set={"url": None})
+        self.call("forge_ui_track_manifest", track=TRACK, frame="main", set={"url": None})
         got = PC.signature_state(self.root, TRACK, resolver)
         self.assertEqual(got["state"], "stale", "адрес — факт дайджеста: подписанное содержимое изменилось")
         with self.assertRaises(PC.ContractError):

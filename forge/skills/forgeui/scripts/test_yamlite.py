@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from daiver import yamlite as Y  # noqa: E402
+from forge_ui import yamlite as Y  # noqa: E402
 
 TRICKY = ["true", "False", "null", "~", "123", "1.5", "-3", "1e3", "2026-10-15", "2026-10-15T12:00:00Z",
           "- x", "#c", "a: b", " pad ", "", '"q"', "'s'", "{a: 1}", "[1]", "x #y", "ends:", "a\\nb",
@@ -25,6 +25,14 @@ TRICKY = ["true", "False", "null", "~", "123", "1.5", "-3", "1e3", "2026-10-15",
 
 
 class Escapes(unittest.TestCase):
+    def test_flow_plain_apostrophes_and_quoted_commas(self):
+        for separator in (" ", "\n  "):
+            labels = "[John's page," + separator + "'About, us']"
+            self.assertEqual(Y.loads("labels: " + labels)["labels"], ["John's page", "About, us"])
+            mapping = "{John's key: team's page," + separator + "labels: " + labels + "}"
+            self.assertEqual(Y.loads("nav: " + mapping)["nav"],
+                             {"John's key": "team's page", "labels": ["John's page", "About, us"]})
+
     def test_double_quoted_escapes_single_pass(self):
         self.assertEqual(Y.loads('a: "x\\\\ny"')["a"], "x\\ny", "экранированный слэш + n — не перевод строки")
         self.assertEqual(Y.loads('a: "x\\ny"')["a"], "x\ny")
@@ -106,6 +114,37 @@ class Emitter(unittest.TestCase):
 
 
 class Parser(unittest.TestCase):
+    def test_multiline_flow_rules_with_folded_notes_and_comments(self):
+        text = '''library: {name: kit}
+rules:
+  [
+    {match: {figmaName: Modal Header}, component: ModalHeader,
+     note: "Заголовок: text-1 → title,
+       # это часть заметки, [не список]",}, # комментарий
+    {match: {figmaName: Divider}, component: Divider,
+     note: 'строка ''в кавычках''
+       продолжается'},
+  ]
+icons: {fallback: ask}
+'''
+        doc = Y.loads(text)
+        self.assertEqual(len(doc['rules']), 2)
+        self.assertEqual(doc['rules'][0]['match']['figmaName'], 'Modal Header')
+        self.assertEqual(doc['rules'][0]['note'], 'Заголовок: text-1 → title, # это часть заметки, [не список]')
+        self.assertEqual(doc['rules'][1]['note'], "строка 'в кавычках' продолжается")
+        self.assertEqual(doc['icons'], {'fallback': 'ask'})
+
+    def test_inline_multiline_and_root_flow_collections(self):
+        self.assertEqual(Y.loads('rules: [\n {match: [A, B], enabled: true},\n]\n'),
+                         {'rules': [{'match': ['A', 'B'], 'enabled': True}]})
+        self.assertEqual(Y.loads('[\n {a: 1},\n {b: 2}\n]'), [{'a': 1}, {'b': 2}])
+        self.assertEqual(Y.loads('items:\n - match: {\n     a: [x, y]\n   }\n   value: 2\n'),
+                         {'items': [{'match': {'a': ['x', 'y']}, 'value': 2}]})
+        for text in ('rules:\n [\n {a: 1}\n', 'rules: [\n {a: 1]\n'):
+            with self.assertRaises(Y.YamlError) as cm:
+                Y.loads(text)
+            self.assertIn('строка', str(cm.exception))
+
     def test_spec_examples_and_flow(self):
         doc = Y.loads("verify:\n  viewport: { width: 1280, height: 900 }  # c\nrules:\n  - match: [Label, LabelCell]\n"
                       "    outcome: component\n")

@@ -22,6 +22,6 @@
 | Отдельная конфигурация | Штатная точка входа |
 | --- | --- |
 | `.spec-graph/config.json` | `graph_init` и проверка схемы spec-graph. [Руководство](../skills/specgraph/SKILL.md). |
-| `.daiver/config.yaml`, `.daiver/component-map.yaml` | Инициализация `daiver_init` и настройки проекта forge-ui. [Скилл forgeui](../skills/forgeui/SKILL.md). |
+| `.forge-ui/config.yaml`, `.forge-ui/component-map.yaml` | Инициализация `forge-ui_init` и настройки проекта forge-ui. [Скилл forgeui](../skills/forgeui/SKILL.md). |
 | Локальный `minor-defect-fix/config.json` | Настройка сопоставления багов и репозиториев по шаблону скилла. [Скилл minor-defect-fix](../skills/minor-defect-fix/SKILL.md). |
 | Регистрация хуков и MCP GigaCode | `install.sh`, профиль поставки и настройки рантайма. [Установка](../INSTALL.md). |

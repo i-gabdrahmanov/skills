@@ -16,9 +16,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from daiver.ingest import pixso as PX  # noqa: E402
-from daiver.verify import check as CK  # noqa: E402
-from daiver.verify import match as MT  # noqa: E402
+from forge_ui.ingest import pixso as PX  # noqa: E402
+from forge_ui.verify import check as CK  # noqa: E402
+from forge_ui.verify import match as MT  # noqa: E402
 from test_match import FIXTURE, T, D, P, as_page, box, comp, inst, page, screen  # noqa: E402
 
 BG = {"background": "rgba(255, 255, 255, 1)"}

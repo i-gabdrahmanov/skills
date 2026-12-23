@@ -14,7 +14,7 @@ interface/type/enum, extends/Omit/Pick, внешние `*Attributes` (набор
 Данные: фикстура `fixtures/fake-ds/` — СИНТЕТИЧЕСКАЯ библиотека (нейтральные имена, форматы Storybook 6/7: CSF3,
 CSF2, CSF1, storiesOf, MDX, `.d.ts`), боевой библиотеки у нас нет. Что НЕ проверено данными: формы stories, MDX и
 деклараций реальной библиотеки выведены из знания Storybook/TypeScript (допущения названы в докстрингах
-`daiver/ds/*` и в «Результате» задачи).
+`forge_ui/ds/*` и в «Результате» задачи).
 """
 from __future__ import annotations
 
@@ -33,14 +33,14 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[2] / "hooks"))
 
-from daiver import ds_node  # noqa: E402
-from daiver import ds_requirements as DR  # noqa: E402
-from daiver import init as I  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver.ds import csf, decl, interp, lex, mdx, merge, typeast, value as V  # noqa: E402
+from forge_ui import ds_node  # noqa: E402
+from forge_ui import ds_requirements as DR  # noqa: E402
+from forge_ui import init as I  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui.ds import csf, decl, interp, lex, mdx, merge, typeast, value as V  # noqa: E402
 
 FIXTURE = HERE.parent / "fixtures" / "fake-ds"
-MCP_SERVER = HERE.parents[2] / "hooks" / "daiver_mcp.py"
+MCP_SERVER = HERE.parents[2] / "hooks" / "forge_ui_mcp.py"
 
 
 # ── построители ──────────────────────────────────────────────────────────────
@@ -824,7 +824,7 @@ ALL_NAMES = ["Avatar", "Badge", "Button", "Card", "Divider", "Icon", "Legacy", "
 class FixtureTests(Tmp):
     def built(self, source: str):
         root = fixture_repo(self.root, source)
-        res = T.call("daiver_ds_requirements", root, {})
+        res = T.call("forge_ui_ds_requirements", root, {})
         c, d = docs(root)
         return res, c["components"], d["components"]
 
@@ -930,11 +930,12 @@ class FixtureTests(Tmp):
 # ── инструмент: условия, потолки, безопасность пути ─────────────────────────
 
 def call(root, args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    return T.call("daiver_ds_requirements", Path(root), args or {})
+    return T.call("forge_ui_ds_requirements", Path(root), args or {})
 
 
 def tree(root: Path) -> Dict[str, bytes]:
-    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(Path(root).rglob("*")) if p.is_file()}
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(Path(root).rglob("*"))
+            if p.is_file() and p.relative_to(root).parts[:2] != (".forge-ui", "logs")}
 
 
 class ToolTests(Tmp):
@@ -959,7 +960,7 @@ class ToolTests(Tmp):
         write(self.root / "package.json", "{}")
         with self.assertRaises(T.ToolError) as cm:
             call(self.root)
-        self.assertIn("daiver_init", str(cm.exception))
+        self.assertIn("forge_ui_init", str(cm.exception))
         self.assertEqual(call(self.root, {"check": True})["state"], "unconfigured")
 
     def test_zero_components_is_an_error_and_keeps_existing_documents(self):
@@ -1009,7 +1010,12 @@ class ToolTests(Tmp):
         with tempfile.TemporaryDirectory() as outside:
             write(Path(outside) / "Evil.stories.tsx", "export default { title: 'E/Evil', component: Evil };\nexport const A = {};\n")
             root = fixture_repo(self.root)
-            os.symlink(outside, root / "lib" / "src" / "linked")
+            try:
+                os.symlink(outside, root / "lib" / "src" / "linked", target_is_directory=True)
+            except OSError as e:
+                if getattr(e, "winerror", None) == 1314:
+                    self.skipTest("Windows не разрешает создание символических ссылок")
+                raise
             res = call(root)
         self.assertNotIn("Evil", docs(root)[0]["components"])
         self.assertEqual([s for s in res["skipped"] if s["reason"] == "outside-repo"],
@@ -1053,7 +1059,7 @@ class ToolTests(Tmp):
             with self.subTest(args), self.assertRaises(T.ToolError) as cm:
                 call(root, args)
             self.assertIn(want, str(cm.exception))
-        schema = T.TOOLS["daiver_ds_requirements"]["schema"]
+        schema = T.TOOLS["forge_ui_ds_requirements"]["schema"]
         self.assertEqual(sorted(schema["properties"]), ["check", "engine"])
         self.assertFalse(schema["additionalProperties"])
         self.assertFalse((root / DR.CONTRACT_REL).exists(), "отказ по аргументам ничего не пишет")
@@ -1093,7 +1099,7 @@ class StateTests(Tmp):
         res = call(root)
         self.assertFalse(res["changed"])
         self.assertEqual(tree(root), before)
-        self.assertFalse(list((root / ".daiver").glob("*.tmp")), "временные файлы не остаются")
+        self.assertFalse(list((root / ".forge-ui").glob("*.tmp")), "временные файлы не остаются")
 
     def test_documents_have_stable_readable_format(self):
         root = fixture_repo(self.root)
@@ -1101,10 +1107,10 @@ class StateTests(Tmp):
         text = (root / DR.CONTRACT_REL).read_text(encoding="utf-8")
         self.assertTrue(text.endswith("}\n"))
         self.assertIn('"options": ["primary", "secondary", "ghost"]', text, "массив скаляров — в одну строку")
-        self.assertEqual(list(json.loads(text)), ["components", "daiver", "source"], "ключи по алфавиту")
+        self.assertEqual(list(json.loads(text)), ["components", "forge_ui", "source"], "ключи по алфавиту")
         self.assertNotIn(str(self.root), text, "в документ не попадают пути машины")
-        self.assertEqual(json.loads(text)["daiver"], {"doc": "contract", "role": "ds-requirements", "schema": 1,
-                                                      "version": json.loads(text)["daiver"]["version"]})
+        self.assertEqual(json.loads(text)["forge_ui"], {"doc": "contract", "role": "ds-requirements", "schema": 1,
+                                                      "version": json.loads(text)["forge_ui"]["version"]})
 
     def test_sources_hash_reacts_to_edit_add_remove_and_rename(self):
         root = fixture_repo(self.root)
@@ -1169,7 +1175,7 @@ class StateTests(Tmp):
         self.assertEqual(st["state"], "invalid")
         self.assertIn("пара собрана не за один прогон", st["problems"][0])
         call(root)
-        cfg = root / ".daiver/config.yaml"
+        cfg = root / ".forge-ui/config.yaml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace("source: \"stories\"", "source: \"sources\""), encoding="utf-8")
         st = call(root, {"check": True})
         self.assertEqual(st["state"], "stale")
@@ -1211,8 +1217,8 @@ class ValidatorTests(Tmp):
     def test_contract_rejects_unknown_fields_and_wrong_versions(self):
         self.assertIn("неизвестное поле", self.mutate("c", lambda c: c["components"]["Button"].update(extra=1))[0])
         self.assertIn("неизвестное поле", self.mutate("c", lambda c: c["components"]["Button"]["props"]["label"].update(x=1))[0])
-        self.assertTrue(self.mutate("c", lambda c: c["daiver"].update(schema=2)))
-        self.assertTrue(self.mutate("c", lambda c: c["daiver"].update(role="canonical")))
+        self.assertTrue(self.mutate("c", lambda c: c["forge_ui"].update(schema=2)))
+        self.assertTrue(self.mutate("c", lambda c: c["forge_ui"].update(role="canonical")))
         self.assertTrue(self.mutate("c", lambda c: c["source"].update(sha256="abc")))
         self.assertTrue(self.mutate("c", lambda c: c["source"].update(scanner="regex/1")))
         self.assertTrue(self.mutate("c", lambda c: c["components"]["Button"]["props"]["label"].update(kind="widget")))
@@ -1263,8 +1269,8 @@ def mcp_session(root: Path, calls: List[Any]) -> List[Dict[str, Any]]:
 class McpTests(Tmp):
     def test_build_check_and_refusal_over_json_rpc(self):
         root = fixture_repo(self.root)
-        out = mcp_session(root, [("daiver_ds_requirements", {}), ("daiver_ds_requirements", {"check": True}),
-                                 ("daiver_ds_requirements", {"engine": "ruby"})])
+        out = mcp_session(root, [("forge_ui_ds_requirements", {}), ("forge_ui_ds_requirements", {"check": True}),
+                                 ("forge_ui_ds_requirements", {"engine": "ruby"})])
         built = json.loads(out[1]["result"]["content"][0]["text"])
         self.assertEqual((out[1]["result"]["isError"], built["components"], built["stories"]), (False, 10, 12))
         self.assertEqual(json.loads(out[2]["result"]["content"][0]["text"])["state"], "ok")
@@ -1274,11 +1280,11 @@ class McpTests(Tmp):
 
     def test_status_names_the_tool_when_documents_are_missing(self):
         root = fixture_repo(self.root)
-        out = mcp_session(root, [("daiver_status", {})])
+        out = mcp_session(root, [("forge_ui_status", {})])
         warns = json.loads(out[1]["result"]["content"][0]["text"])["warnings"]
-        self.assertTrue(any(w.startswith("ds-requirements-missing") and "daiver_ds_requirements" in w for w in warns), warns)
-        mcp_session(root, [("daiver_ds_requirements", {})])
-        warns = json.loads(mcp_session(root, [("daiver_status", {})])[1]["result"]["content"][0]["text"])["warnings"]
+        self.assertTrue(any(w.startswith("ds-requirements-missing") and "forge_ui_ds_requirements" in w for w in warns), warns)
+        mcp_session(root, [("forge_ui_ds_requirements", {})])
+        warns = json.loads(mcp_session(root, [("forge_ui_status", {})])[1]["result"]["content"][0]["text"])["warnings"]
         self.assertFalse(any(w.startswith("ds-requirements-missing") for w in warns))
 
 

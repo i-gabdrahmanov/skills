@@ -17,10 +17,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from daiver import ds_lookup as DL  # noqa: E402
-from daiver.verify import ds_gate as G  # noqa: E402
-from daiver.verify import match as MT  # noqa: E402
-from daiver.verify import tsx_scan as TS  # noqa: E402
+from forge_ui import ds_lookup as DL  # noqa: E402
+from forge_ui.verify import ds_gate as G  # noqa: E402
+from forge_ui.verify import match as MT  # noqa: E402
+from forge_ui.verify import tsx_scan as TS  # noqa: E402
 from test_match import D, P, T, box, comp, inst, page, screen  # noqa: E402
 
 

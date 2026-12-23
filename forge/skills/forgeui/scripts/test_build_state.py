@@ -3,20 +3,20 @@
 QG U13).
 
 Пинит как свойства КОДА (не текста брифа):
-  • `daiver_build_state`: состояние создаётся из `buildOrder` настоящего плана (`daiver_plan_write`), все секции pending, порядок и
+  • `forge_ui_build_state`: состояние создаётся из `buildOrder` настоящего плана (`forge_ui_plan_write`), все секции pending, порядок и
     имена — по плану; повторный вызов без изменений файл не пишет и замок не берёт; `next` — первая секция не done (в том числе
     оставленная in_progress: прерванный прогон возвращается к ней); прогон, остановленный посередине, продолжается с `next`, а не с нуля;
   • стухание считает код: хеш секции в плане изменился → done становится stale, остальные секции не тронуты (pending / in_progress
     keep), outputs прежней сборки остаются; новые id — pending, удалённые выпадают, смена бюджета меняет id; план, не равный нынешнему
     канону, — отказ (макет изменился после плана), состояние при этом не меняется;
-  • `daiver_build_state_set`: нельзя перескочить (done только из in_progress, in_progress только для next, done не воскресает);
+  • `forge_ui_build_state_set`: нельзя перескочить (done только из in_progress, in_progress только для next, done не воскресает);
     статус вне {in_progress, done} — отказ схемы; неизвестный id — ошибка с перечнем настоящих; done требует outputs и hash, чужой hash —
     отказ, и настоящий hash в отказе не называется; все нарушения одним сообщением;
-  • outputs: пути ОТ КОРНЯ ПРОЕКТА (абсолютный внутри репо приводится к такому), голое имя файла, `..`, `~`, обратные слэши, каталог,
+  • outputs: пути ОТ КОРНЯ ПРОЕКТА (абсолютный внутри репо приводится к такому), голое имя файла, `..`, `~`, относительные пути с обратными слэшами, каталог,
     путь вне репо — отказ; несуществующий путь — предупреждение, которое повторяется, пока файла нет; отсортированы, без повторов;
   • запись: атомарная (tmp + replace, сбой не оставляет мусора и не портит файл), под замком со свежим чтением внутри него, без
     времени и случайности — побайтно один файл на один вход; повреждённый файл — отказ с причиной, а не молчаливый сброс;
-  • контракт лестницы 1.10: файл движка читается `daiver_status` (sections[].status ∈ перечня), stale возвращает проверенный кадр в сборку;
+  • контракт лестницы 1.10: файл движка читается `forge_ui_status` (sections[].status ∈ перечня), stale возвращает проверенный кадр в сборку;
   • реестр: оба инструмента на месте, схемы закрыты, произвольных путей (statePath, outPath) нет;
   • секция без кода (3.2): корень секции в плане решён ignore → её закрывает сама сверка (`done`, `noCode: true`, без outputs), `next` её не
     называет, set её не двигает, гейт сборки доволен, ступень лестницы считает её готовой; перемена вердикта в любую сторону видна
@@ -46,20 +46,20 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[2] / "hooks"))
 
-from daiver import build_state as BS  # noqa: E402
-from daiver import canon as C  # noqa: E402
-from daiver import ds_requirements as DR  # noqa: E402
-from daiver import init as I  # noqa: E402
-from daiver import plan as PL  # noqa: E402
-from daiver import status as ST  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
+from forge_ui import build_state as BS  # noqa: E402
+from forge_ui import canon as C  # noqa: E402
+from forge_ui import ds_requirements as DR  # noqa: E402
+from forge_ui import init as I  # noqa: E402
+from forge_ui import plan as PL  # noqa: E402
+from forge_ui import status as ST  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
 
 FIXTURE = HERE.parent / "fixtures" / "pixso-modal" / "dsl.json"
 TRACK = "STOR-100"
 URL = "https://pixso.example/a?item-id=2:153702"
 SHA = "a" * 64
-TRACK_DIR = f".daiver/tracks/{TRACK}"
+TRACK_DIR = f".forge-ui/tracks/{TRACK}"
 STATE_REL = f"{TRACK_DIR}/build-state.json"
 PLAN_REL = f"{TRACK_DIR}/plan.json"
 BUDGET = 200                    # панель экрана весит 168 (с правкой имени листа — 175), корень из трёх панелей — 614
@@ -109,13 +109,13 @@ def decor_screen(named=("p1", "p2", "p3"), ids=("p1", "p2", "p3"), edited=()):
 
 def decide(root: Path, verdicts: Dict[str, str]) -> None:
     for sid, decision in verdicts.items():
-        T.call("daiver_resolve_finalize", root, {"track": TRACK, "verdict": {"nodeId": sid, "decision": decision, "confidence": "high",
+        T.call("forge_ui_resolve_finalize", root, {"track": TRACK, "verdict": {"nodeId": sid, "decision": decision, "confidence": "high",
                                                                               "rationale": "в тесте"}})
 
 
 def replan_now(root: Path) -> Dict[str, Any]:
-    T.call("daiver_resolve_report", root, {"track": TRACK})
-    return T.call("daiver_plan_write", root, {"track": TRACK, "weightBudget": BUDGET})
+    T.call("forge_ui_resolve_report", root, {"track": TRACK})
+    return T.call("forge_ui_plan_write", root, {"track": TRACK, "weightBudget": BUDGET})
 
 
 def make_decor_world(root: Path, verdicts: Dict[str, str], ids) -> None:
@@ -154,11 +154,11 @@ def build_repo(root: Path, node: dict) -> None:
 
 
 def make_world(root: Path, node: Optional[dict] = None, budget: Any = BUDGET) -> None:
-    """Репо с треком и НАСТОЯЩИМ plan.json от daiver_plan_write (кандидатов резолва в экране нет: план строится сразу)."""
+    """Репо с треком и НАСТОЯЩИМ plan.json от forge_ui_plan_write (кандидатов резолва в экране нет: план строится сразу)."""
     init_repo(root)
     build_repo(root, node if node is not None else screen())
-    T.call("daiver_resolve_report", root, {"track": TRACK})
-    T.call("daiver_plan_write", root, {"track": TRACK, "weightBudget": budget})
+    T.call("forge_ui_resolve_report", root, {"track": TRACK})
+    T.call("forge_ui_plan_write", root, {"track": TRACK, "weightBudget": budget})
 
 
 def write_ds(root: Path, names: List[str]) -> None:
@@ -166,10 +166,10 @@ def write_ds(root: Path, names: List[str]) -> None:
     comps = {n: {"title": None, "taxonomy": [], "props": {}, "propsClosed": False, "usedValues": {},
                  "import": {"path": "@t/ui", "named": n}, "stories": 1} for n in names}
     env = lambda d: {"version": "0.1.0", "role": "ds-requirements", "doc": d, "schema": 1}      # noqa: E731
-    contract = {"daiver": env("contract"),
+    contract = {"forge_ui": env("contract"),
                 "source": {"librarySource": "stories", "scanPaths": ["lib"], "scanner": "py/1", "sha256": SHA, "files": 1, "skipped": []},
                 "components": comps}
-    details = {"daiver": env("details"), "source": {"sha256": SHA}, "components": {}}
+    details = {"forge_ui": env("details"), "source": {"sha256": SHA}, "components": {}}
     bad = DR.validate_contract(contract) + DR.validate_details(details) + DR.validate_pair(contract, details)
     assert not bad, bad
     for rel, doc in ((DR.CONTRACT_REL, contract), (DR.DETAILS_REL, details)):
@@ -179,7 +179,8 @@ def write_ds(root: Path, names: List[str]) -> None:
 
 
 def snapshot(root: Path) -> Dict[str, Any]:
-    return {p.relative_to(root).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns) for p in sorted(root.rglob("*")) if p.is_file()}
+    return {p.relative_to(root).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns) for p in sorted(root.rglob("*"))
+            if p.is_file() and p.relative_to(root).parts[:2] != (".forge-ui", "logs")}
 
 
 def walk(root: Path) -> bytes:
@@ -187,15 +188,15 @@ def walk(root: Path) -> bytes:
     def call(name, **args):
         return T.call(name, root, dict(args, track=TRACK))
 
-    call("daiver_build_state")
+    call("forge_ui_build_state")
     for sid in ("p1", "p2"):
-        call("daiver_build_state_set", sectionId=sid, status="in_progress")
-        h = call("daiver_section", sectionId=sid, weightBudget=BUDGET)["section"]["hash"]
+        call("forge_ui_build_state_set", sectionId=sid, status="in_progress")
+        h = call("forge_ui_section", sectionId=sid, weightBudget=BUDGET)["section"]["hash"]
         path = root / "src" / "modules" / f"{sid}.tsx"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("export {};\n", encoding="utf-8")
-        call("daiver_build_state_set", sectionId=sid, status="done", outputs=[f"src/modules/{sid}.tsx"], hash=h)
-    call("daiver_build_state_set", sectionId="p3", status="in_progress")
+        call("forge_ui_build_state_set", sectionId=sid, status="done", outputs=[f"src/modules/{sid}.tsx"], hash=h)
+    call("forge_ui_build_state_set", sectionId="p3", status="in_progress")
     return (root / STATE_REL).read_bytes()
 
 
@@ -215,8 +216,8 @@ class World(unittest.TestCase):
         """Макет изменился (node) или бюджет сменился: канон перезаписан, отчёт резолва и план пересобраны."""
         if node is not None:
             set_canon(self.root, node)
-        self.call("daiver_resolve_report", track=TRACK)
-        return self.call("daiver_plan_write", track=TRACK, weightBudget=budget)
+        self.call("forge_ui_resolve_report", track=TRACK)
+        return self.call("forge_ui_plan_write", track=TRACK, weightBudget=budget)
 
     def call(self, name, **args):
         return T.call(name, self.root, args)
@@ -227,16 +228,16 @@ class World(unittest.TestCase):
         return str(cm.exception)
 
     def bs(self, **kw):
-        return self.call("daiver_build_state", track=TRACK, **kw)
+        return self.call("forge_ui_build_state", track=TRACK, **kw)
 
     def bs_refused(self, **kw):
-        return self.refusal("daiver_build_state", track=TRACK, **kw)
+        return self.refusal("forge_ui_build_state", track=TRACK, **kw)
 
     def set(self, sid, status, **kw):
-        return self.call("daiver_build_state_set", track=TRACK, sectionId=sid, status=status, **kw)
+        return self.call("forge_ui_build_state_set", track=TRACK, sectionId=sid, status=status, **kw)
 
     def set_refused(self, sid, status, **kw):
-        return self.refusal("daiver_build_state_set", track=TRACK, sectionId=sid, status=status, **kw)
+        return self.refusal("forge_ui_build_state_set", track=TRACK, sectionId=sid, status=status, **kw)
 
     def state_path(self) -> Path:
         return self.root / STATE_REL
@@ -259,7 +260,7 @@ class World(unittest.TestCase):
         self.state_path().write_text(text, encoding="utf-8")
 
     def hash_of(self, sid, budget=BUDGET) -> str:
-        return self.call("daiver_section", track=TRACK, sectionId=sid, weightBudget=budget)["section"]["hash"]
+        return self.call("forge_ui_section", track=TRACK, sectionId=sid, weightBudget=budget)["section"]["hash"]
 
     def touch(self, rel: str) -> None:
         p = self.root / rel
@@ -270,7 +271,7 @@ class World(unittest.TestCase):
         return [f"src/modules/orders/{sid.upper()}.tsx"]
 
     def build(self, sid, budget=BUDGET, files=None):
-        """Один цикл сборки, как его проведёт модель: in_progress → daiver_section → файлы → done с outputs и hash."""
+        """Один цикл сборки, как его проведёт модель: in_progress → forge_ui_section → файлы → done с outputs и hash."""
         files = files or self.files(sid)
         self.set(sid, "in_progress")
         h = self.hash_of(sid, budget)
@@ -283,7 +284,7 @@ class World(unittest.TestCase):
             self.build(sid)
 
     def stage(self) -> str:
-        t = next(t for t in self.call("daiver_status")["tracks"] if t["name"] == TRACK)
+        t = next(t for t in self.call("forge_ui_status")["tracks"] if t["name"] == TRACK)
         return t["stage"]
 
     def plan_json(self) -> dict:
@@ -307,14 +308,14 @@ class Init(World):
         self.assertTrue(out["created"] and out["written"])
         self.assertEqual((out["progress"], out["weightBudget"]), ("0/3", BUDGET))
         self.assertEqual(out["next"], {"sectionId": "p1", "name": want[0]["name"], "status": "pending"})
-        for part in ("p1", "status=in_progress", "daiver_section", f"weightBudget={BUDGET}", "status=done", "section.hash"):
+        for part in ("p1", "status=in_progress", "forge_ui_section", f"weightBudget={BUDGET}", "status=done", "section.hash"):
             self.assertIn(part, out["nextStep"])
 
     def test_the_answer_names_the_readable_plan_of_the_frame_so_the_model_does_not_derive_the_path(self):
         self.world()
         out = self.bs()
         self.assertEqual(out["planMd"], f"{TRACK_DIR}/plan.md")
-        self.assertTrue((self.root / out["planMd"]).is_file(), "план.md пишет daiver_plan_write: на месте")
+        self.assertTrue((self.root / out["planMd"]).is_file(), "план.md пишет forge_ui_plan_write: на месте")
         self.assertEqual(self.bs()["planMd"], out["planMd"], "путь называется и при повторном (читающем) вызове")
 
     def test_the_state_file_is_the_engines_alone_and_ends_with_a_newline_without_time(self):
@@ -363,9 +364,9 @@ class Init(World):
 
     def test_unknown_track_frame_and_missing_canon(self):
         self.world()
-        self.assertIn("нет", self.refusal("daiver_build_state", track="STOR-999"))
+        self.assertIn("нет", self.refusal("forge_ui_build_state", track="STOR-999"))
         self.assertIn("кадра «ghost» в треке нет", self.bs_refused(frame="ghost"))
-        self.assertIn("имя трека", self.refusal("daiver_build_state", track="../x"))
+        self.assertIn("имя трека", self.refusal("forge_ui_build_state", track="../x"))
         TR.frame_paths(self.root, TR.load(self.root, TRACK), "main")["canonical"].unlink()
         self.assertIn("канона кадра", self.bs_refused())
         self.assertIsNone(self.raw())
@@ -398,7 +399,7 @@ class Init(World):
                 msg = self.bs_refused()
                 self.assertIn(phrase, msg)
                 if phrase != "buildOrder пуст":
-                    self.assertIn("daiver_plan_write", msg, "отказ называет, чем чинить")
+                    self.assertIn("forge_ui_plan_write", msg, "отказ называет, чем чинить")
                 self.assertIsNone(self.raw(), "по плану, который не годится, состояние не создаётся")
 
     def test_the_answer_stays_short_however_many_sections_there_are(self):
@@ -451,19 +452,19 @@ class Resume(World):
     def test_the_ladder_follows_the_state_planned_building_built(self):
         self.world()
         self.assertEqual(self.stage(), "planned")
-        self.assertIn("daiver_build_state", self.call("daiver_status")["tracks"][0]["nextStep"],
+        self.assertIn("forge_ui_build_state", self.call("forge_ui_status")["tracks"][0]["nextStep"],
                       "ступень planned называет инструмент, который теперь есть")
         self.bs()
         self.assertEqual(self.stage(), "building")
         self.build("p1")
         self.set("p2", "in_progress")
         self.assertEqual(self.stage(), "building")
-        frame = self.call("daiver_status")["tracks"][0]["frames"][0]
+        frame = self.call("forge_ui_status")["tracks"][0]["frames"][0]
         self.assertEqual(frame["build"], "1/3")
         self.build("p2")
         self.build("p3")
         self.assertEqual(self.stage(), "built")
-        self.assertEqual(self.call("daiver_status")["tracks"][0]["frames"][0]["build"], "3/3")
+        self.assertEqual(self.call("forge_ui_status")["tracks"][0]["frames"][0]["build"], "3/3")
 
 
 # ── стухание: хеш секции в плане изменился ───────────────────────────────────
@@ -495,7 +496,7 @@ class StaleDetection(World):
     def test_a_stale_section_returns_a_built_frame_to_building_and_is_rebuilt_alone(self):
         self.built_world()
         self.replan(screen(edited=("p2",)))
-        self.assertEqual(self.stage(), "built", "пока сверки не было, лестница видит старый файл — сверка дело daiver_build_state")
+        self.assertEqual(self.stage(), "built", "пока сверки не было, лестница видит старый файл — сверка дело forge_ui_build_state")
         self.bs()
         self.assertEqual(self.stage(), "building", "stale ⇒ building: контракт лестницы 1.10")
         self.build("p2")
@@ -505,7 +506,11 @@ class StaleDetection(World):
 
     def test_a_stale_section_after_a_clean_verification_returns_the_frame_to_building(self):
         self.built_world()
-        (self.root / TRACK_DIR / "verify-state.json").write_text(json.dumps({"history": [{"clean": True, "blocking": 0}]}), encoding="utf-8")
+        from forge_ui.verify import evidence
+        manifest = TR.load(self.root, TRACK)
+        paths = TR.frame_paths(self.root, manifest, None)
+        last = {"iteration": 1, "clean": True, "blocking": 0, "inputs": evidence.stamp(self.root, manifest, None, paths)}
+        paths["verifyState"].write_text(json.dumps({"history": [last]}), encoding="utf-8")
         self.assertEqual(self.stage(), "clean")
         self.replan(screen(edited=("p1",)))
         self.bs()
@@ -520,7 +525,7 @@ class StaleDetection(World):
         msg = self.set_refused("p2", "done", outputs=self.files("p2"), hash=old_hash)
         self.assertIn("hash не совпал", msg)
         new_hash = self.hash_of("p2")
-        self.assertNotIn(new_hash, msg, "настоящий хеш из отказа не списать: его даёт только daiver_section")
+        self.assertNotIn(new_hash, msg, "настоящий хеш из отказа не списать: его даёт только forge_ui_section")
         self.assertNotIn(old_hash, msg)
         self.assertEqual(self.statuses()["p2"], "in_progress")
 
@@ -564,7 +569,7 @@ class StaleDetection(World):
         before = self.raw()
         set_canon(self.root, screen(edited=("p2",)))              # макет изменился, плана ещё не пересобирали
         msg = self.bs_refused()
-        for part in ("план не соответствует макету", "хеш изменился у секций p2", "daiver_plan_write", "подпись плана слетит"):
+        for part in ("план не соответствует макету", "хеш изменился у секций p2", "forge_ui_plan_write", "подпись плана слетит"):
             self.assertIn(part, msg)
         named = msg.split("хеш изменился у секций")[1].split(")")[0]
         self.assertNotIn("p1", named)
@@ -617,7 +622,7 @@ class AddedRemoved(World):
         self.assertEqual(sorted(out["removed"]), ["p1", "p2", "p3"])
         self.assertEqual(out["added"], ["Page"])
         self.assertEqual((out["weightBudget"], self.state()["weightBudget"]), (BIG_BUDGET, BIG_BUDGET),
-                        "бюджет плана записан: с ним ответ set называет weightBudget для daiver_section")
+                        "бюджет плана записан: с ним ответ set называет weightBudget для forge_ui_section")
         self.assertIn(f"weightBudget={BIG_BUDGET}", out["nextStep"])
 
     def test_a_long_list_of_changes_is_capped_in_the_answer(self):
@@ -645,7 +650,7 @@ class Transitions(World):
         out = self.set("p1", "in_progress")
         self.assertEqual((out["status"], out["changed"], out["progress"]), ("in_progress", True, "0/3"))
         self.assertEqual(out["next"]["sectionId"], "p1", "начатая секция остаётся next, пока не done")
-        self.assertIn(f"weightBudget={BUDGET}", out["nextStep"], "с бюджетом плана вызывается daiver_section")
+        self.assertIn(f"weightBudget={BUDGET}", out["nextStep"], "с бюджетом плана вызывается forge_ui_section")
         self.touch(self.files("p1")[0])
         out = self.set("p1", "done", outputs=self.files("p1"), hash=self.hash_of("p1"))
         self.assertEqual((out["status"], out["progress"], out["outputs"]), ("done", "1/3", self.files("p1")))
@@ -722,7 +727,7 @@ class Transitions(World):
             with self.subTest(wrong=wrong):
                 msg = self.set_refused("p1", "done", outputs=self.files("p1"), hash=wrong)
                 self.assertIn("hash не совпал", msg)
-                self.assertIn("daiver_section", msg)
+                self.assertIn("forge_ui_section", msg)
                 self.assertNotIn(real, msg)
         self.assertEqual(self.statuses()["p1"], "in_progress")
 
@@ -785,16 +790,16 @@ class Transitions(World):
         self.state_path().unlink()
         msg = self.set_refused("p1", "in_progress")
         self.assertIn("ещё нет", msg)
-        self.assertIn("daiver_build_state", msg)
+        self.assertIn("forge_ui_build_state", msg)
         self.assertIsNone(self.raw(), "set состояния не создаёт: его создаёт сверка с планом")
 
     def test_unknown_frame_and_unknown_track_for_set(self):
-        self.assertIn("кадра «ghost»", self.refusal("daiver_build_state_set", track=TRACK, frame="ghost", sectionId="p1",
+        self.assertIn("кадра «ghost»", self.refusal("forge_ui_build_state_set", track=TRACK, frame="ghost", sectionId="p1",
                                                       status="in_progress"))
-        self.assertIn("нет", self.refusal("daiver_build_state_set", track="STOR-999", sectionId="p1", status="in_progress"))
+        self.assertIn("нет", self.refusal("forge_ui_build_state_set", track="STOR-999", sectionId="p1", status="in_progress"))
 
     def test_the_frame_argument_selects_the_same_file(self):
-        out = self.call("daiver_build_state_set", track=TRACK, frame="main", sectionId="p1", status="in_progress")
+        out = self.call("forge_ui_build_state_set", track=TRACK, frame="main", sectionId="p1", status="in_progress")
         self.assertEqual(out["frame"], "main")
         self.assertEqual(self.statuses()["p1"], "in_progress")
 
@@ -892,9 +897,9 @@ class Outputs(World):
         self.assertEqual(len(self.section("p1")["outputs"]), BS.MAX_OUTPUTS)
 
     def test_the_tool_schema_refuses_a_string_or_a_non_string_item_before_the_engine_sees_it(self):
-        self.assertIn("outputs", self.refusal("daiver_build_state_set", track=TRACK, sectionId="p1", status="done",
+        self.assertIn("outputs", self.refusal("forge_ui_build_state_set", track=TRACK, sectionId="p1", status="done",
                                               outputs="src/a/A.tsx", hash=self.h))
-        self.assertIn("outputs", self.refusal("daiver_build_state_set", track=TRACK, sectionId="p1", status="done",
+        self.assertIn("outputs", self.refusal("forge_ui_build_state_set", track=TRACK, sectionId="p1", status="done",
                                               outputs=["src/a/A.tsx", 5], hash=self.h))
 
     def test_a_missing_file_is_a_warning_not_a_refusal_and_it_is_repeated_until_the_file_exists(self):
@@ -1033,7 +1038,7 @@ class Integrity(World):
 
     def test_the_ladder_reads_the_same_damage_as_an_absent_file_and_names_it(self):
         self.write_state("{не json")
-        st = self.call("daiver_status")
+        st = self.call("forge_ui_status")
         self.assertEqual(self.stage(), "planned")
         self.assertTrue(any(w.startswith("artifact-unreadable") and "build-state.json" in w for w in st["warnings"]))
 
@@ -1080,7 +1085,7 @@ class Recorder:
 class Writes(World):
     def test_a_failed_write_leaves_the_old_file_and_no_scraps(self):
         self.world()
-        with mock.patch("daiver.plan.os.replace", side_effect=OSError(13, "нет прав")):
+        with mock.patch("forge_ui.plan.os.replace", side_effect=OSError(13, "нет прав")):
             self.assertIn("запись", self.bs_refused())
         self.assertIsNone(self.raw(), "создания не вышло — файла нет")
         self.assertEqual(list(self.state_path().parent.glob("*.tmp")), [])
@@ -1088,7 +1093,7 @@ class Writes(World):
         before = self.raw()
         self.set("p1", "in_progress")
         after_ok = self.raw()
-        with mock.patch("daiver.plan.os.replace", side_effect=OSError(13, "нет прав")):
+        with mock.patch("forge_ui.plan.os.replace", side_effect=OSError(13, "нет прав")):
             self.assertIn("не обновлён", self.set_refused("p1", "done", outputs=self.files("p1"), hash=self.hash_of("p1")))
         self.assertEqual(self.raw(), after_ok)
         self.assertNotEqual(before, after_ok)
@@ -1243,6 +1248,97 @@ class ReconcileRules(unittest.TestCase):
 # ── читатель для гейта сборки ────────────────────────────────────────────────
 
 class GateReader(World):
+    def test_global_request_handlers_are_outputs_but_local_display_text_is_not_a_handler(self):
+        from forge_ui.verify import evidence
+        self.world()
+        shared = "src/mocks/handlers/orderHistory.ts"
+        self.touch(shared)
+        setup = self.bs()
+        self.assertEqual(setup["requestMocks"]["directory"], "src/mocks")
+        self.assertEqual(setup["captureTarget"]["value"], f"{TRACK}:main")
+        self.build("p1", files=["src/modules/orders/OrderHistory.tsx", shared])
+        self.build_all(("p2", "p3"))
+        handler = "import { http as transport } from 'msw';\nexport const orders = transport.get('/orders', resolveOrders)"
+        (self.root / shared).write_text(handler, encoding="utf-8")
+        local = self.root / "src/modules/orders/mocks.ts"
+        local.write_text("export const title = 'История заказов'; // import { http } from 'msw'", encoding="utf-8")
+        self.assertFalse(BS.gate_problems(self.root, TRACK))
+        manifest = TR.load(self.root, TRACK)
+        paths = TR.frame_paths(self.root, manifest, "main")
+        measured = evidence.measurement(self.root, manifest, "main", paths)
+        (self.root / shared).write_text(handler.replace("orders", "history"), encoding="utf-8")
+        self.assertNotEqual(measured, evidence.measurement(self.root, manifest, "main", paths))
+        local.write_text(handler, encoding="utf-8")
+        self.assertIn("src/mocks", str(BS.gate_problems(self.root, TRACK)))
+        local.write_text("const MockAdapter = require('axios-mock-adapter')", encoding="utf-8")
+        self.assertIn("axios-mock-adapter", str(BS.gate_problems(self.root, TRACK)))
+
+    def test_shared_registration_in_outputs_can_live_outside_handlers_but_not_in_screen(self):
+        self.world()
+        self.bs()
+        handler = "src/mocks/handlers/orders.ts"
+        registry = "src/bootstrap/browserMocks.ts"
+        screen = "src/screens/OrderHistory.tsx"
+        self.build("p1", files=[handler, registry, screen])
+        self.build_all(("p2", "p3"))
+        (self.root / handler).write_text("import {http} from 'msw'; export const orders = http.get('/orders', resolve)", encoding="utf-8")
+        setup = ("import {setupWorker as worker} from 'msw/browser';\n"
+                 "import {orders} from '../mocks/handlers/orders';\nexport const api = worker(orders);")
+        (self.root / registry).write_text(setup, encoding="utf-8")
+        self.assertFalse(BS.gate_problems(self.root, TRACK))
+        (self.root / screen).write_text(setup + "\nexport function OrderHistory(){return <main/>}", encoding="utf-8")
+        self.assertIn(screen, str(BS.gate_problems(self.root, TRACK)))
+        (self.root / registry).write_text(setup.replace("worker(orders)", "worker(local)"), encoding="utf-8")
+        self.assertIn(registry, str(BS.gate_problems(self.root, TRACK)))
+
+    def test_js_mock_siblings_follow_the_source_extensions(self):
+        from forge_ui.verify import tsx_scan
+        self.world()
+        self.bs()
+        self.build("p1", files=["src/screens/OrderHistory.tsx"])
+        self.build_all(("p2", "p3"))
+        for extension in tsx_scan.JS_SUFFIXES:
+            path = self.root / "src/screens" / ("mocks" + extension)
+            path.write_text("import {http} from 'msw'; export const orders = http.get('/orders', resolve)", encoding="utf-8")
+            self.assertIn(path.name, str(BS.gate_problems(self.root, TRACK)))
+            path.unlink()
+
+    def test_mock_directory_is_configurable_and_ambiguous_candidates_do_not_pick_a_winner(self):
+        self.world()
+        for path in ("src/mocks/index.ts", "mocks/index.ts"):
+            self.touch(path)
+        self.assertIsNone(self.bs()["requestMocks"]["directory"])
+        result = I.init(self.root, {"requestMocksDir": "src/testing/network"})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.bs()["requestMocks"]["directory"], "src/testing/network")
+
+    def test_only_the_declaration_with_jsx_is_a_component(self):
+        self.world()
+        self.bs()
+        screen = "src/orders/OrderHistory.tsx"
+        self.build("p1", files=[screen])
+        self.build_all(("p2", "p3"))
+        prefix = 'const Group = "retail";\nexport function OrderHistory(){return <main/>}\n'
+        (self.root / screen).write_text(prefix, encoding="utf-8")
+        self.assertFalse(BS.gate_problems(self.root, TRACK))
+        for component in ("export let Frame123 = () => <main/>", "export function Frame123(){return <main/>}",
+                          "class Frame123 extends Component {render(){return <main/>}}"):
+            (self.root / screen).write_text(prefix + component, encoding="utf-8")
+            problems = str(BS.gate_problems(self.root, TRACK))
+            self.assertIn("Frame123", problems)
+            self.assertNotIn("Group", problems)
+
+    def test_placeholder_file_and_component_names_block_the_build(self):
+        self.world()
+        self.bs()
+        self.build("p1", files=["src/orders/Frame123.tsx", "src/orders/OrderHistory.tsx"])
+        self.build_all(("p2", "p3"))
+        (self.root / "src/orders/OrderHistory.tsx").write_text("export const Component1 = () => <main/>;", encoding="utf-8")
+        issues = str(BS.gate_problems(self.root, TRACK))
+        self.assertIn("Frame123.tsx", issues)
+        self.assertIn("Component1", issues)
+
+
     def test_no_state_not_done_missing_outputs_and_not_reconciled_each_blocks(self):
         self.world()
         self.assertIn("build-state нет", BS.gate_problems(self.root, TRACK)[0])
@@ -1347,14 +1443,14 @@ class NoCodeSections(World):
             msg = self.set_refused("p2", status, **extra)
             self.assertIn("без кода", msg)
             self.assertIn("ignore", msg)
-            self.assertIn("next из daiver_build_state", msg)
+            self.assertIn("next из forge_ui_build_state", msg)
         self.assertEqual(self.raw(), before)
 
     def test_every_section_without_code_is_a_refusal_like_an_empty_build_order(self):
         self.decor_world({"p1": "ignore", "p2": "ignore", "p3": "ignore"})
         msg = self.bs_refused()
         self.assertIn("корни всех секций кадра решены ignore", msg)
-        self.assertIn("daiver_plan_write", msg)
+        self.assertIn("forge_ui_plan_write", msg)
         self.assertIsNone(self.raw(), "состояние не создаётся")
         self.assertIn("корни всех секций", BS.gate_problems(self.root, TRACK)[0])
 
@@ -1363,12 +1459,12 @@ class NoCodeSections(World):
         self.bs()
         self.assertIn(b'"noCode": true', self.raw())
         self.assertEqual(self.statuses(), {"p1": "pending", "p2": "done", "p3": "pending"})
-        t = next(t for t in self.call("daiver_status")["tracks"] if t["name"] == TRACK)
+        t = next(t for t in self.call("forge_ui_status")["tracks"] if t["name"] == TRACK)
         self.assertEqual((t["stage"], t["frames"][0]["build"]), ("building", "1/3"), "лестница считает секцию без кода готовой")
         other = Path(self.tmp.name) / "other"
         other.mkdir()
         make_decor_world(other, {"p2": "ignore"}, ("p1", "p2", "p3"))
-        T.call("daiver_build_state", other, {"track": TRACK})
+        T.call("forge_ui_build_state", other, {"track": TRACK})
         self.assertEqual((other / STATE_REL).read_bytes(), self.raw(), "один вход — побайтно один файл в любом репо")
 
     def test_a_changed_hash_updates_a_closed_section_but_never_makes_it_stale(self):
@@ -1496,19 +1592,19 @@ class ModalSample(World):
     def modal(self):
         init_repo(self.root)
         write_ds(self.root, ["ModalHeader", "ModalAction"])
-        inbox = self.root / ".daiver" / "inbox"
+        inbox = self.root / ".forge-ui" / "inbox"
         inbox.mkdir(parents=True)
         shutil.copyfile(str(FIXTURE), str(inbox / "main.dsl.json"))
-        self.call("daiver_pixso_pull", track=TRACK, dslPath=".daiver/inbox/main.dsl.json", frameUrl=URL, frame="main")
-        self.call("daiver_normalize", track=TRACK)
-        fin = lambda v: self.call("daiver_resolve_finalize", track=TRACK, verdict=v)          # noqa: E731
+        self.call("forge_ui_pixso_pull", track=TRACK, dslPath=".forge-ui/inbox/main.dsl.json", frameUrl=URL, frame="main")
+        self.call("forge_ui_normalize", track=TRACK)
+        fin = lambda v: self.call("forge_ui_resolve_finalize", track=TRACK, verdict=v)          # noqa: E731
         fin({"nodeId": "2:153702", "decision": "local", "confidence": "high", "rationale": "оболочка экрана"})
         fin({"nodeId": "2:153703", "decision": "component", "component": "ModalHeader", "confidence": "high",
              "rationale": "шапка по составу слотов"})
         fin({"nodeId": "2:153704", "decision": "component", "component": "ModalAction", "confidence": "high",
              "rationale": "блок действий по составу слотов"})
-        self.call("daiver_resolve_report", track=TRACK)
-        self.call("daiver_plan_write", track=TRACK)
+        self.call("forge_ui_resolve_report", track=TRACK)
+        self.call("forge_ui_plan_write", track=TRACK)
 
     def test_the_sample_is_one_section_and_it_is_built_in_one_cycle(self):
         self.modal()
@@ -1519,8 +1615,8 @@ class ModalSample(World):
         self.assertEqual(self.state()["weightBudget"], 24000, "бюджет по умолчанию — конфиг/24000")
         self.assertEqual(self.stage(), "building")
         self.set("2:153702", "in_progress")
-        section = self.call("daiver_section", track=TRACK, sectionId="2:153702", weightBudget=24000)["section"]
-        self.assertEqual(section["hash"], "0ccf768ee9d7", "хеш секции из daiver_section — тот, что в состоянии")
+        section = self.call("forge_ui_section", track=TRACK, sectionId="2:153702", weightBudget=24000)["section"]
+        self.assertEqual(section["hash"], "0ccf768ee9d7", "хеш секции из forge_ui_section — тот, что в состоянии")
         files = ["src/modules/modal/Modal.tsx", "src/modules/modal/mocks.ts"]
         for f in files:
             self.touch(f)
@@ -1535,7 +1631,7 @@ class ModalSample(World):
         self.modal()
         self.bs()
         before = self.state()
-        out = self.call("daiver_pixso_pull", track=TRACK, dslPath=".daiver/inbox/main.dsl.json", frameUrl=URL, frame="main")
+        out = self.call("forge_ui_pixso_pull", track=TRACK, dslPath=".forge-ui/inbox/main.dsl.json", frameUrl=URL, frame="main")
         self.assertEqual((out["mode"], out["unchanged"]), ("unchanged", True))
         self.assertEqual(self.state(), before)
         self.assertNotIn("baseline", TR.get_frame(TR.load(self.root, TRACK), "main"))
@@ -1545,7 +1641,7 @@ class ModalSample(World):
 
 class Registry(unittest.TestCase):
     def test_both_tools_are_registered_with_closed_schemas_and_no_arbitrary_paths(self):
-        a, b = T.TOOLS["daiver_build_state"]["schema"], T.TOOLS["daiver_build_state_set"]["schema"]
+        a, b = T.TOOLS["forge_ui_build_state"]["schema"], T.TOOLS["forge_ui_build_state_set"]["schema"]
         self.assertEqual(sorted(a["properties"]), ["frame", "track"])
         self.assertEqual(a["required"], ["track"])
         self.assertEqual(sorted(b["properties"]), ["frame", "hash", "outputs", "sectionId", "status", "track"])
@@ -1558,12 +1654,12 @@ class Registry(unittest.TestCase):
         self.assertEqual(b["properties"]["outputs"]["maxItems"], BS.MAX_OUTPUTS)
 
     def test_the_hook_inventory_lists_both(self):
-        text = (HERE.parents[2] / "hooks" / "test_daiver_mcp.py").read_text(encoding="utf-8")
-        for name in ("daiver_build_state", "daiver_build_state_set"):
+        text = (HERE.parents[2] / "hooks" / "test_forge_ui_mcp.py").read_text(encoding="utf-8")
+        for name in ("forge_ui_build_state", "forge_ui_build_state_set"):
             self.assertIn(f'"{name}"', text)
 
     def test_descriptions_carry_the_rules_the_model_must_follow(self):
-        a, b = T.TOOLS["daiver_build_state"]["description"], T.TOOLS["daiver_build_state_set"]["description"]
+        a, b = T.TOOLS["forge_ui_build_state"]["description"], T.TOOLS["forge_ui_build_state_set"]["description"]
         for part in ("next", "done → stale", "weightBudget", "сначала пересобери план", "noCode", "ignore"):
             self.assertIn(part, a)
         for part in ("ОТ КОРНЯ ПРОЕКТА", "голое имя файла", "section.hash", "Перескочить нельзя", "warnings"):
@@ -1572,10 +1668,10 @@ class Registry(unittest.TestCase):
     def test_argument_errors_are_tool_errors_not_crashes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for name, args in (("daiver_build_state", {}), ("daiver_build_state", {"track": TRACK, "bogus": 1}),
-                               ("daiver_build_state", {"track": 5}), ("daiver_build_state_set", {"track": TRACK}),
-                               ("daiver_build_state_set", {"track": TRACK, "sectionId": "p1", "status": "done", "outputs": "x/y.ts"}),
-                               ("daiver_build_state_set", {"track": TRACK, "sectionId": "p1", "status": 1})):
+            for name, args in (("forge_ui_build_state", {}), ("forge_ui_build_state", {"track": TRACK, "bogus": 1}),
+                               ("forge_ui_build_state", {"track": 5}), ("forge_ui_build_state_set", {"track": TRACK}),
+                               ("forge_ui_build_state_set", {"track": TRACK, "sectionId": "p1", "status": "done", "outputs": "x/y.ts"}),
+                               ("forge_ui_build_state_set", {"track": TRACK, "sectionId": "p1", "status": 1})):
                 with self.subTest(name=name, args=str(args)[:50]):
                     with self.assertRaises(T.ToolError):
                         T.call(name, root, args)
@@ -1584,7 +1680,7 @@ class Registry(unittest.TestCase):
 # ── код модуля: детерминизм и гигиена ────────────────────────────────────────
 
 class Hygiene(unittest.TestCase):
-    PATH = HERE / "daiver" / "build_state.py"
+    PATH = HERE / "forge_ui" / "build_state.py"
 
     def test_no_time_no_randomness_in_what_goes_into_the_file(self):
         tree = ast.parse(self.PATH.read_text(encoding="utf-8"), filename=str(self.PATH))

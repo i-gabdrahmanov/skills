@@ -617,6 +617,7 @@ _CONSENT_ACTION_WORDS = (
     ("ui-map", ("карт", "map", "компонент")),
     ("ui-resolve", ("резолв", "resolve", "компонент")),
     ("ui-accept", ("прин", "accept", "стоп", "дефект", "провер")),
+    ("ui-dsl-scripts", ("обход", "скрипт", "dsl", "script", "workaround")),
     ("graph-catalog", ("каталог", "catalog", "узл")),
     ("graph-edges", ("связ", "рёбр", "ребр", "edge")),
     ("graph-accept", ("граф", "прин", "accept")),

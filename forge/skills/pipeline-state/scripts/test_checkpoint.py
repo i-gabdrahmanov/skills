@@ -20,6 +20,44 @@ sys.path.insert(0, str(HERE))
 
 import checkpoint  # noqa: E402
 
+
+class CheckpointDiagnostics(unittest.TestCase):
+    def test_unavailable_or_failed_checkpoint_clears_old_sha_and_reports_missing_restore(self):
+        import update
+        from unittest import mock
+        for result in (None, RuntimeError('git add failed: nul')):
+            step = {'checkpoint': 'old', 'status': 'completed'}
+            kwargs = {'side_effect': result} if isinstance(result, Exception) else {'return_value': result}
+            with mock.patch.object(checkpoint, 'create_checkpoint', **kwargs), mock.patch('sys.stderr'):
+                update._record_checkpoint(step, Path('.'), 'TEST-1', 'ui-build')
+            self.assertNotIn('checkpoint', step)
+            self.assertEqual(step['checkpoint_status'], 'unavailable')
+            self.assertIn('rollback', step['checkpoint_warning'])
+            self.assertEqual(step['status'], 'completed')
+
+    def test_success_removes_previous_warning(self):
+        import update
+        from unittest import mock
+        step = {'checkpoint_warning': 'old'}
+        with mock.patch.object(checkpoint, 'create_checkpoint', return_value='a' * 40):
+            update._record_checkpoint(step, Path('.'), 'TEST-1', 'ui-build')
+        self.assertEqual(step['checkpoint'], 'a' * 12)
+        self.assertEqual(step['checkpoint_status'], 'created')
+        self.assertNotIn('checkpoint_warning', step)
+
+    def test_rollback_does_not_use_a_ref_from_failed_checkpoint_attempt(self):
+        import rollback
+        from unittest import mock
+        steps = [{'id': 'old', 'status': 'completed'},
+                 {'id': 'new', 'status': 'completed', 'checkpoint_status': 'unavailable'}]
+        with mock.patch.object(checkpoint, 'checkpoint_for', return_value='a' * 40):
+            step, ref = rollback._restore_ref_for(Path('.'), 'TEST-1', steps, set())
+            self.assertIsNone(ref)
+            for unscoped in (False, True):
+                plan = rollback.build_code_plan(Path('.'), 'feature-pipeline', 'TEST-1', steps, set(), unscoped)
+                self.assertEqual((plan['ref'], plan['restore'], plan['delete']), (None, [], []))
+                self.assertIn('new', plan['warnings'][0])
+
 UPDATE = HERE / "update.py"
 INIT = HERE / "init.py"
 

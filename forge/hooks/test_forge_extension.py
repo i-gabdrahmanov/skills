@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -38,7 +40,9 @@ def make_ext(root: Path, kind: str) -> Path:
     """Поставка как её кладёт install.sh (без скиллов — сборке они не нужны, кроме текстов)."""
     ext = FX.ext_dir(root, kind)
     shutil.copytree(HOOKS, ext / "hooks", ignore=shutil.ignore_patterns("__pycache__", "test_*", "evals", "tests"))
-    prof = "back" if kind == "forge" else "ui"
+    if kind == "forge-ui":
+        shutil.copy(REPO / "forge-ui/hooks/ui-spec-origin.py", ext / "hooks")
+    prof = FX.KINDS[kind]
     shutil.copy(REPO / "profiles" / f"{prof}.profile", ext / ".forge-profile")
     (ext / "skills" / "demo").mkdir(parents=True)
     (ext / "skills" / "demo" / "SKILL.md").write_text(
@@ -94,6 +98,43 @@ class Build(unittest.TestCase):
                     n += 1
         self.assertGreater(n, 20)
 
+    def test_ui_spec_origin_only_in_frontend_extension(self):
+        for kind in FX.KINDS:
+            with self.subTest(kind=kind):
+                ext, _ = self.built(kind)
+                hooks = json.loads((ext / "hooks/hooks.json").read_bytes())["hooks"]
+                base = json.loads((ext / "hooks/settings.hooks.json").read_bytes())["hooks"]
+                self.assertEqual((ext / "hooks/ui-spec-origin.py").is_file(), kind == "forge-ui")
+                if kind == "forge-ui":
+                    extra = hooks["PostToolUse"].pop()
+                    self.assertEqual([h["name"] for h in extra["hooks"]], ["ui-spec-origin"])
+                    self.assertIsNotNone(re.search(extra["matcher"], "agent"))
+                    self.assertIsNone(re.search(extra["matcher"], "run_shell_command"))
+                self.assertEqual(set(hooks), set(base))
+                for event in base:
+                    def signature(groups):
+                        return [(g.get("matcher"), [h["name"] for h in g["hooks"]]) for g in groups]
+                    self.assertEqual(signature(hooks[event]), signature(base[event]))
+
+    def test_ui_spec_origin_from_installed_agent_hook(self):
+        ext, _ = self.built("forge-ui")
+        hooks = json.loads((ext / "hooks/hooks.json").read_bytes())["hooks"]
+        command, = [h["command"] for group in hooks["PostToolUse"] for h in group["hooks"]
+                    if h["name"] == "ui-spec-origin"]
+        state = self.root / "ground/statements/forgeui/UI-17"
+        state.mkdir(parents=True)
+        (state / "manifest.json").write_text(json.dumps({"steps": [{"id": "ui-spec", "status": "in_progress"}]}),
+                                             encoding="utf-8")
+        payload = {"cwd": str(self.root), "hook_event_name": "PostToolUse", "tool_name": "agent",
+                   "tool_response": json.dumps({"output": '{"step_id":"ui-spec","status":"completed"}'})}
+        env = dict(os.environ, QWEN_PROJECT_DIR=str(self.root))
+        result = subprocess.run([sys.executable, "-X", "utf8", *FX._scripts_of(command)], cwd=self.root, env=env,
+                                input=json.dumps(payload), capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((state / "events.jsonl").exists(), result.stderr)
+        event = json.loads((state / "events.jsonl").read_bytes())
+        self.assertEqual((event["kind"], event["step_id"], event["produced_by"]), ("origin", "ui-spec", "state-recorder"))
+
     def test_manifest_twins_and_mcp_of_the_profile(self):
         ext, out = self.built("forge")
         a = json.loads((ext / "gigacode-extension.json").read_text(encoding="utf-8"))
@@ -107,7 +148,26 @@ class Build(unittest.TestCase):
         m = json.loads((ui / "gigacode-extension.json").read_text(encoding="utf-8"))
         self.assertEqual(sorted(m["mcpServers"]), ["forge-ui"])
         args = m["mcpServers"]["forge-ui"]["args"]
-        self.assertTrue(any(x.endswith("/forge-ui/hooks/daiver_mcp.py") for x in args), args)
+        self.assertTrue(any(x.endswith("/forge-ui/hooks/forge_ui_mcp.py") for x in args), args)
+
+    def test_hooks_with_spaces_keep_python_runner_and_hook_as_whole_arguments(self):
+        self.root = self.root / "VS Code Projects" / "front repo"
+        self.root.mkdir(parents=True)
+        ext = make_ext(self.root, "forge-ui")
+        python_cmd = '"C:/Program Files/Python313/python.exe" -X utf8'
+        with mock.patch.object(FX.RHP, "find_python_cmd", return_value=python_cmd):
+            FX.build(ext, self.root, "forge-ui")
+        hooks = json.loads((ext / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        for event, groups in hooks.items():
+            for group in groups:
+                for hook in group["hooks"]:
+                    argv = shlex.split(hook["command"])
+                    self.assertEqual(argv[:3], ["C:/Program Files/Python313/python.exe", "-X", "utf8"])
+                    self.assertEqual(argv[3], FX._cmd_path(ext / "hooks" / FX.RUNNER))
+                    blocking = event == "PreToolUse" and hook["name"] != "grounding-evidence"
+                    self.assertEqual(argv[4:-1], ["--blocking"] if blocking else [])
+                    self.assertTrue(Path(argv[-1]).is_file(), argv)
+        self.assertEqual(FX.check(ext, self.root), [])
 
     def test_mcp_server_answers_initialize(self):
         ext, _ = self.built("forge-ui")

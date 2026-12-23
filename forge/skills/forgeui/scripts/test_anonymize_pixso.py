@@ -9,7 +9,7 @@
 исходного значения (в том числе подстрокой) останавливает запись.
 
 Фикстура — обезличенная копия настоящего образца. Проверки «ничего исходного не осталось» и
-«воспроизводится побайтно» идут только когда оригинал лежит локально (docs/daiver/dsl.json
+«воспроизводится побайтно» идут только когда оригинал лежит локально (docs/forge-ui/dsl.json
 не в git) — иначе skip с причиной.
 """
 from __future__ import annotations
@@ -26,13 +26,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from daiver.pixso import anonymize as A  # noqa: E402
-from daiver.pixso import dsl as D  # noqa: E402
+from forge_ui.pixso import anonymize as A  # noqa: E402
+from forge_ui.pixso import dsl as D  # noqa: E402
 
 REPO = HERE.parents[2]
 TOOL = HERE / "tools" / "anonymize_pixso.py"
 FIXTURE = HERE.parent / "fixtures" / "pixso-modal" / "dsl.json"
-ORIGINAL = REPO / "docs" / "daiver" / "dsl.json"
+ORIGINAL = REPO / "docs" / "forge-ui" / "dsl.json"
 FIXTURE_FONT = {"SB Sans Text": "Fixture Sans"}
 
 KEY1 = "05a5ea85a698fd83b3d6cf60ad628231349b4eb4"
@@ -284,7 +284,7 @@ class Fixture(unittest.TestCase):
             if re.search(r"[^\W\d_]", t):
                 self.assertRegex(t, r"^(Текст\d+|\d)", t)
 
-    @unittest.skipUnless(ORIGINAL.is_file(), "оригинал docs/daiver/dsl.json не лежит локально (он не в git)")
+    @unittest.skipUnless(ORIGINAL.is_file(), "оригинал docs/forge-ui/dsl.json не лежит локально (он не в git)")
     def test_nothing_original_remains_and_fixture_is_reproducible(self):
         original = D.load(ORIGINAL)
         raw = FIXTURE.read_text(encoding="utf-8")

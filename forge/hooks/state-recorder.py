@@ -10,7 +10,7 @@
      через update.py в namespace прогона, которому принадлежит шаг (каждый SubagentStop —
      отдельный процесс, поэтому буферизация между вызовами невозможна; прежний FlushGate
      был мёртвым кодом).
-  3. Если step_id нет — НИЧЕГО не делаем (не угадываем и не логируем). Никакого
+  3. Если step_id нет — origin и состояние не пишем, сообщаем диагностическую причину в stderr. Никакого
      дампа вывода на диск: субагенты вне контракта пайплайна не оставляют артефактов.
 
 Никогда не роняет прогон: всегда exit 0 (это пост-событие, блокировать смысла нет).
@@ -75,30 +75,24 @@ def _extract_json(text: str) -> dict | None:
     """
     if not text:
         return None
-    # все {…} на любой глубине — со спанами, чтобы отличить верхний уровень от вложенных
-    spans: list[tuple[int, int]] = []
-    for m in re.finditer(r"\{", text):
-        depth = 1
-        for i in range(m.start() + 1, len(text)):
-            ch = text[i]
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    spans.append((m.start(), i + 1))
-                    break
-    # только верхний уровень: спан, вложенный в другой спан, отбрасываем
-    top = [(s, e) for s, e in spans
-           if not any(s2 <= s and e <= e2 and (s2, e2) != (s, e) for s2, e2 in spans)]
     parsed: list[dict] = []
-    for s, e in sorted(top):
+    decoder = json.JSONDecoder()
+    pos = 0
+    while pos < len(text):
+        # Decode complete values, including escaped quotes/braces in strings.
+        # Skip an entire valid container so its nested objects cannot impersonate a result.
+        m = re.search(r"[\[{]", text[pos:])
+        if m is None:
+            break
+        start = pos + m.start()
         try:
-            obj = json.loads(text[s:e])
-        except Exception:
+            obj, end = decoder.raw_decode(text, start)
+        except ValueError:
+            pos = start + 1
             continue
         if isinstance(obj, dict):
             parsed.append(obj)
+        pos = end
     if not parsed:
         return None
     contract = [o for o in parsed if o.get("step_id")]
@@ -108,9 +102,33 @@ def _extract_json(text: str) -> dict | None:
 def _read_transcript_tail(path: str, limit: int = 20000) -> str:
     try:
         data = Path(path).read_text(encoding="utf-8", errors="replace")
-        return data[-limit:]
+        messages = []
+        for line in data.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            message = event.get("message") if isinstance(event.get("message"), dict) else event
+            if event.get("type") == "assistant" or message.get("role") == "assistant":
+                value = _message_text(message.get("content"))
+                messages.append(value)
+        # An earlier assistant result must not close the current step.
+        return messages[-1][-limit:] if messages else data[-limit:]
     except Exception:
         return ""
+
+
+def _message_text(value) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(v["text"] for v in value if isinstance(v, dict)
+                         and v.get("type") == "text" and isinstance(v.get("text"), str))
+    if isinstance(value, dict):
+        return _message_text(value.get("content"))
+    return ""
 
 
 _UNIT_STATUSES = frozenset(("unit", "unit-done", "progress"))
@@ -150,12 +168,79 @@ def _owner_run(root: Path, step_id: str) -> "tuple[str, str] | None":
     return skill, feature
 
 
+def _ui_spec_owner(root: Path, obj: dict) -> tuple[str, bool] | None:
+    """Оба хука выбирают одну задачу по ключу и статусу самого ui-spec."""
+    from _config_loader import run_is_live
+    from _project import iter_runs
+
+    if obj.get("skill", "forgeui") != "forgeui":
+        return None
+    owners = []
+    for _, _, key, path in iter_runs(root, skill="forgeui"):
+        if "feature" in obj and obj["feature"] != key:
+            continue
+        try:
+            manifest = json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            continue
+        steps = manifest.get("steps") if isinstance(manifest, dict) else None
+        if not isinstance(steps, list):
+            continue
+        for step in steps:
+            if isinstance(step, dict) and step.get("id") == "ui-spec":
+                owners.append((key, run_is_live({"steps": [step]})))
+    live = [owner for owner in owners if owner[1]]
+    # Если первый хук уже закрыл шаг, второй ещё может оставить идентификатор доставки.
+    candidates = live or owners
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _record_ui_spec_origin(root: Path, obj: dict, data: dict, *, post: bool = False) -> str | None:
+    """Вернуть ключ для update.py только при новой доставке в активный шаг."""
+    from _project import exclusive_lock
+
+    owner = _ui_spec_owner(root, obj)
+    if not owner:
+        print("[state-recorder] ui-spec: не найден единственный активный прогон для ответа agent", file=sys.stderr)
+        return None
+    feature, active = owner
+    run = (root, "forgeui", feature)
+    call_id = data.get("tool_use_id") or data.get("tool_call_id")
+    if post:
+        payload = dict(source="PostToolUse", tool_name=data["tool_name"], tool_use_id=call_id)
+        id_key = "tool_use_id"
+    else:
+        payload = dict(agent_id=data.get("agent_id"), agent_type=data.get("agent_type"),
+                       agent_transcript_path=data.get("agent_transcript_path"), tool_use_id=call_id)
+        id_key = "agent_id" if data.get("agent_id") else "tool_use_id"
+    with exclusive_lock(FE.events_path(*run).with_name("manifest.lock")):
+        events = FE.read_events(*run)
+        origin = FE.origin(*run, "ui-spec", events)
+        delivery = payload[id_key]
+        for event in events:
+            if event.get("step_id") != "ui-spec" or event.get("kind") not in ("origin", "origin-delivery"):
+                continue
+            if delivery and event.get(id_key) == delivery and event.get("source") == payload.get("source"):
+                return None
+            if origin is None and call_id and event.get("tool_use_id") == call_id:
+                return None  # вызов до reopen не может снова подтвердить шаг через другой хук
+        if origin is not None:
+            if delivery:
+                FE.append_event(*run, "origin-delivery", step_id="ui-spec", **payload)
+        elif active:
+            FE.append_event(*run, "origin", step_id="ui-spec", **payload)
+            if post:
+                print(f"[state-recorder] ui-spec ({feature}): origin записан по ответу agent", file=sys.stderr)
+        return feature if active else None
+
+
 def main() -> int:
     try:
         raw = sys.stdin.read()
         data = json.loads(raw) if raw.strip() else {}
         if not isinstance(data, dict):
             return 0
+        print("[state-recorder] SubagentStop получен", file=sys.stderr)
 
         # Закрываем границу субагента (её открыл context-injector на SubagentStart). Снимаем
         # ДО всей остальной обработки: даже если разбор JSON-выхода ниже уйдёт в return,
@@ -170,12 +255,15 @@ def main() -> int:
 
         root = _project_root(data.get("cwd", ""))
 
-        text = data.get("last_assistant_message") or ""
+        text = _message_text(data.get("last_assistant_message"))
         obj = _extract_json(text)
-        if obj is None:
-            obj = _extract_json(_read_transcript_tail(data.get("agent_transcript_path", "")))
+        if obj is None or not obj.get("step_id"):
+            fallback = _extract_json(_read_transcript_tail(data.get("agent_transcript_path", "")))
+            if fallback and fallback.get("step_id"):
+                obj = fallback
 
         if not isinstance(obj, dict):
+            print("[state-recorder] SubagentStop получен, но финальный JSON с step_id не найден; origin не записан", file=sys.stderr)
             return 0
         judge_name = obj.get("judge")
         if isinstance(judge_name, str) and judge_name in FE.SCOPED_JUDGES:
@@ -189,6 +277,11 @@ def main() -> int:
             # отчитывается о своей части, а шаг закрывает оркестратор по гейту. Origin пишем —
             # шаг прошёл через субагентов, — но update.py не зовём: закрывать шаг нечем.
             unit = str(obj.get("status") or "").strip().lower() in _UNIT_STATUSES
+            if step_id == "ui-spec":
+                feature = _record_ui_spec_origin(root, obj, data)
+                if feature and not unit:
+                    _direct_update(root, "forgeui", feature, step_id, status, obj)
+                return 0
             run = _owner_run(root, str(step_id))
             if run is None:
                 # Шага нет ни в одном читаемом манифесте: писать некуда. Раньше запись уходила
@@ -210,10 +303,11 @@ def main() -> int:
             _direct_update(root, skill, feature, step_id, status, obj)
             return 0
 
-        # нет step_id — не угадываем и не логируем (пост-событие вне контракта пайплайна,
-        # никаких артефактов на диск)
+        # No contract: diagnostic only, never invent origin evidence or a namespace.
+        print("[state-recorder] финальный JSON не содержит step_id; origin не записан", file=sys.stderr)
         return 0
-    except Exception:
+    except Exception as e:
+        print(f"[state-recorder] ошибка обработки SubagentStop: {type(e).__name__}: {e}", file=sys.stderr)
         return 0
     return 0
 

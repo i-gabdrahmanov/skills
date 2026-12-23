@@ -19,8 +19,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from daiver import tools as T  # noqa: E402
-from daiver.verify import e2e as E  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui.verify import e2e as E  # noqa: E402
 from test_verify_state import World, SKIPPED  # noqa: E402
 
 JUNIT_FAIL = """<?xml version="1.0" encoding="UTF-8"?>
@@ -204,14 +204,14 @@ class Run(World):
         self.spec_path = self.root / "spec" / "ui-spec.md"
         self.spec_path.parent.mkdir(parents=True, exist_ok=True)
         self.spec_path.write_text(SPEC, encoding="utf-8")
-        T.call("daiver_track_manifest", self.root, {"track": self.TB.TRACK, "set": {"specs": ["spec/ui-spec.md"]}})
+        T.call("forge_ui_track_manifest", self.root, {"track": self.TB.TRACK, "set": {"specs": ["spec/ui-spec.md"]}})
         self.it = self.fake_iteration(1)
 
     def rel(self):
         return self.it.relative_to(self.root).as_posix()
 
     def spec(self):
-        return T.call("daiver_spec", self.root, {"feature": self.TB.TRACK})
+        return T.call("forge_ui_spec", self.root, {"feature": self.TB.TRACK})
 
     def tests(self, *names):
         for n in names:
@@ -248,7 +248,7 @@ class Run(World):
 
     # --- планирование по настоящему разбору спек ---
     def test_the_plan_comes_from_the_real_parsed_spec_and_skips_removed(self):
-        p = T.call("daiver_e2e_plan", self.root, {"track": self.TB.TRACK})
+        p = T.call("forge_ui_e2e_plan", self.root, {"track": self.TB.TRACK})
         self.assertTrue(p["hasE2e"])
         self.assertEqual(p["files"], ["e2e/ui-spec-1.e2e.spec.ts", "e2e/ui-spec-2.e2e.spec.ts"])
         self.assertEqual([s["id"] for s in p["skipped"]], ["ui-spec#3"], "сценарий из REMOVED Requirements скипнут и не пишется (N17)")
@@ -257,11 +257,11 @@ class Run(World):
 
     def test_without_specs_the_gate_is_skipped_once_with_a_reason_and_artifacts(self):
         self.spec_path.unlink()
-        T.call("daiver_track_manifest", self.root, {"track": self.TB.TRACK, "set": {"specs": None}})
-        p = T.call("daiver_e2e_plan", self.root, {"track": self.TB.TRACK})
+        T.call("forge_ui_track_manifest", self.root, {"track": self.TB.TRACK, "set": {"specs": None}})
+        p = T.call("forge_ui_e2e_plan", self.root, {"track": self.TB.TRACK})
         self.assertFalse(p["hasE2e"])
         self.assertEqual(p["gate"]["status"], "skipped")
-        r = T.call("daiver_e2e_run", self.root, {"track": self.TB.TRACK, "iterationDir": self.rel()})
+        r = T.call("forge_ui_e2e_run", self.root, {"track": self.TB.TRACK, "iterationDir": self.rel()})
         self.assertEqual((r["status"], r["ran"]), ("skipped", False))
         self.assertIn("hasE2e: false", r["reason"])
         self.assertEqual(self.defects(), [])
@@ -385,9 +385,9 @@ class Run(World):
         with self.assertRaises(E.E2eError):
             E.run(self.root, self.TB.TRACK, None, self.root / "src", self.spec())
         with self.assertRaises(T.ToolError):
-            T.call("daiver_e2e_run", self.root, {"track": self.TB.TRACK, "iterationDir": "src/x"})
+            T.call("forge_ui_e2e_run", self.root, {"track": self.TB.TRACK, "iterationDir": "src/x"})
         with self.assertRaises(T.ToolError):
-            T.call("daiver_e2e_run", self.root, {"track": "NOPE-1", "iterationDir": self.rel()})
+            T.call("forge_ui_e2e_run", self.root, {"track": "NOPE-1", "iterationDir": self.rel()})
 
     @unittest.skipIf(os.name != "posix", "поддельный npx — shell-скрипт")
     def test_a_real_subprocess_through_a_fake_npx(self):
@@ -399,7 +399,7 @@ class Run(World):
         npx.write_text('#!/bin/sh\necho "args: $@" >&2\ncat > "$PLAYWRIGHT_JUNIT_OUTPUT_FILE" <<\'XML\'\n' + JUNIT_FAIL + '\nXML\nexit 1\n', encoding="utf-8")
         npx.chmod(npx.stat().st_mode | stat.S_IXUSR)
         with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}):
-            r = T.call("daiver_e2e_run", self.root, {"track": self.TB.TRACK, "iterationDir": self.rel()})
+            r = T.call("forge_ui_e2e_run", self.root, {"track": self.TB.TRACK, "iterationDir": self.rel()})
         self.assertEqual((r["status"], r["failed"], r["tests"]), ("fail", 1, 3), r)
         self.assertTrue((self.it / E.JUNIT).is_file())
 
@@ -407,7 +407,82 @@ class Run(World):
     def record(self, e2e):
         g = dict({"compare": "pass", "code": "skipped"}, **SKIPPED)
         g["e2e"] = e2e
-        return T.call("daiver_verify_state_record", self.root, {"track": self.TB.TRACK, "iteration": 1, "gates": g})
+        return T.call("forge_ui_verify_state_record", self.root, {"track": self.TB.TRACK, "iteration": 1, "gates": g})
+
+    def green(self):
+        self.tests("ui-spec-1.e2e.spec.ts", "ui-spec-2.e2e.spec.ts")
+        self.playwright()
+        self.assertEqual(self.go(self.runner(JUNIT_PASS, rc=0))["status"], "pass")
+
+    def test_modified_test_invalidates_run_before_record(self):
+        self.green()
+        path = self.root / "e2e/ui-spec-1.e2e.spec.ts"
+        path.write_text("expect(1).toBe(2)", encoding="utf-8")
+        self.assertIn("forge_ui_e2e_run", self.opened()["nextStep"])
+        with self.assertRaisesRegex(T.ToolError, "forge_ui_e2e_run"):
+            self.record("pass")
+        self.go(self.runner(JUNIT_FAIL))
+        self.assertFalse(self.record("pass")["clean"])
+
+    def test_removed_test_or_changed_test_dir_invalidates_recorded_run(self):
+        from forge_ui.verify import verify_gate
+        self.green()
+        self.assertTrue(self.record("pass")["clean"])
+        self.assertFalse(verify_gate.check(self.root, self.TB.TRACK)["problems"])
+        (self.root / "playwright.config.ts").write_text("export default {testDir: 'other'}", encoding="utf-8")
+        self.assertTrue(verify_gate.check(self.root, self.TB.TRACK)["problems"])
+        (self.root / "playwright.config.ts").unlink()
+        for path in (self.root / "e2e").glob("*.spec.ts"):
+            path.unlink()
+        self.assertTrue(verify_gate.check(self.root, self.TB.TRACK)["problems"])
+
+    def test_added_scenario_or_changed_body_invalidates_recorded_run(self):
+        from forge_ui.verify import verify_gate
+        self.green()
+        self.assertTrue(self.record("pass")["clean"])
+        for text in (SPEC.replace("уходит запрос", "виден отказ"),
+                     SPEC.replace("## REMOVED", "#### Scenario: ещё один\nGiven открыта форма\n\n## REMOVED")):
+            self.spec_path.write_text(text, encoding="utf-8")
+            self.assertTrue(verify_gate.check(self.root, self.TB.TRACK)["problems"])
+
+    def test_newly_written_file_invalidates_skipped_run(self):
+        self.assertEqual(self.go()["status"], "skipped")
+        self.tests("ui-spec-2.e2e.spec.ts")
+        with self.assertRaisesRegex(T.ToolError, "forge_ui_e2e_run"):
+            self.record("skipped")
+
+    def test_all_skipped_is_not_a_pass(self):
+        self.tests("ui-spec-1.e2e.spec.ts")
+        self.playwright()
+        xml = '<testsuite><testcase name="pending"><skipped/></testcase></testsuite>'
+        r = self.go(self.runner(xml, rc=0))
+        self.assertEqual((r["tests"], r["passed"], r["skipped"], r["status"]), (1, 0, 1, "skipped"))
+        self.assertIn("пропущены", r["reason"])
+        self.assertEqual(self.record("pass")["gates"]["e2e"], "skipped")
+
+    def test_interrupted_rerun_cannot_reuse_pass(self):
+        self.tests("ui-spec-1.e2e.spec.ts")
+        self.playwright()
+        self.go(self.runner(JUNIT_PASS, rc=0))
+        with mock.patch.object(E, "_write", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self.go(self.runner(JUNIT_FAIL))
+        with self.assertRaisesRegex(T.ToolError, "forge_ui_e2e_run"):
+            self.record("pass")
+        self.go(self.runner(JUNIT_FAIL))
+        self.assertFalse(self.record("pass")["clean"])
+
+    def test_e2e_rejects_ambiguous_iteration_and_stale_target(self):
+        self.tests("ui-spec-1.e2e.spec.ts")
+        self.playwright()
+        original = self.it
+        self.it = original.parent / "iter-02"
+        with self.assertRaisesRegex(E.E2eError, "iterationDir"):
+            self.go(self.runner(JUNIT_FAIL))
+        self.it = original
+        self.go(self.runner(JUNIT_PASS, rc=0))
+        T.call("forge_ui_track_manifest", self.root, {"track": self.TB.TRACK, "frame": "main", "set": {"url": "http://localhost/new"}})
+        with self.assertRaisesRegex(T.ToolError, "forge_ui_e2e_run"):
+            self.record("pass")
 
     def test_the_record_takes_the_status_and_the_failures_from_the_run(self):
         self.tests("ui-spec-1.e2e.spec.ts", "ui-spec-2.e2e.spec.ts")
@@ -433,7 +508,7 @@ class Run(World):
     def test_pass_without_a_run_is_recorded_as_skipped(self):
         res = self.record("pass")
         self.assertEqual((res["gates"]["e2e"], res["clean"]), ("skipped", True))
-        self.assertTrue(any("daiver_e2e_run не вызывался" in w for w in res["warnings"]), res.get("warnings"))
+        self.assertTrue(any("forge_ui_e2e_run не вызывался" in w for w in res["warnings"]), res.get("warnings"))
         self.assertIn("не исполнялся", self.state()["history"][0]["gates"]["e2e"]["reason"])
 
     def test_fail_without_a_run_stays_failed(self):
@@ -466,10 +541,10 @@ class Run(World):
 
 class Registry(unittest.TestCase):
     def test_the_tools_are_registered_with_required_arguments(self):
-        self.assertIn("daiver_e2e_plan", T.TOOLS)
-        self.assertIn("daiver_e2e_run", T.TOOLS)
-        self.assertEqual(T.TOOLS["daiver_e2e_plan"]["schema"]["required"], ["track"])
-        self.assertEqual(T.TOOLS["daiver_e2e_run"]["schema"]["required"], ["track", "iterationDir"])
+        self.assertIn("forge_ui_e2e_plan", T.TOOLS)
+        self.assertIn("forge_ui_e2e_run", T.TOOLS)
+        self.assertEqual(T.TOOLS["forge_ui_e2e_plan"]["schema"]["required"], ["track"])
+        self.assertEqual(T.TOOLS["forge_ui_e2e_run"]["schema"]["required"], ["track", "iterationDir"])
 
 
 if __name__ == "__main__":

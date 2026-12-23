@@ -8,7 +8,7 @@
 знает источника.
 
 ## Что сделать
-- `daiver/ingest/figma_a.py` — сырой dump Plugin API (дерево children c fills/strokes/effects);
+- `forge_ui/ingest/figma_a.py` — сырой dump Plugin API (дерево children c fills/strokes/effects);
   `figma_b.py` — предобработанный экспорт (Text-узлы с CSS-подобными стилями, Icon-узлы);
   `figma_html.py` — HTML-экспорт, разбор `html.parser` офлайн (ни одного сетевого запроса).
 - Детект в `detect.py` по структуре; правила §7.2 общие с Pixso (материализация — по тому, что

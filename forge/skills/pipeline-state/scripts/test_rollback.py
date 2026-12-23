@@ -315,6 +315,31 @@ class TCodeRestore(unittest.TestCase):
         self.assertEqual(out["code_restored"], 1)
         self.assertEqual(out["code_deleted"], 1)
 
+    def test_git_paths_use_utf8_even_with_cp1251_default(self):
+        import rollback
+        from unittest import mock
+        original = subprocess.run
+
+        def cp1251_default(*args, **kwargs):
+            if kwargs.get("text"):
+                kwargs.setdefault("encoding", "cp1251")
+            return original(*args, **kwargs)
+
+        tracked, new = "src/тест.js", "src/новый файл.js"
+        (self.tmp / tracked).write_text("original", encoding="utf-8")
+        checkpoint.create_checkpoint(self.tmp, FEATURE, "01-grounding")
+        (self.tmp / tracked).write_text("changed", encoding="utf-8")
+        (self.tmp / new).write_text("new", encoding="utf-8")
+        _journal(self.tmp, tracked, new)
+        with mock.patch.object(subprocess, "run", cp1251_default):
+            for unscoped in (True, False):
+                plan = rollback.build_code_plan(self.tmp, SKILL, FEATURE, _steps()[:2], set(), unscoped)
+                self.assertIn(tracked, plan["restore"])
+                self.assertEqual(plan["delete"], [new])
+            self.assertEqual(rollback.apply_code_plan(self.tmp, plan), [])
+        self.assertEqual((self.tmp / tracked).read_text(encoding="utf-8"), "original")
+        self.assertFalse((self.tmp / new).exists())
+
     def test_ground_never_restored(self):
         r = _run(self.tmp, "--to-step", "02-sdd")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -334,6 +359,20 @@ class TCodeRestore(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((self.tmp / "src" / "Main.java").read_text(encoding="utf-8"), "v2")
         self.assertIn("--unscoped", r.stderr)
+
+    def test_unavailable_last_survivor_never_falls_back_to_earlier_snapshot(self):
+        manifest = _manifest(self.tmp)
+        step = next(s for s in manifest["steps"] if s["id"] == "02-sdd")
+        step["checkpoint_status"] = "unavailable"
+        (_fdir(self.tmp) / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        _write_approval(self.tmp, f"rollback-{FEATURE}-02-design")
+        result = _run(self.tmp, "--to-step", "02-design")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("02-sdd", result.stderr)
+        self.assertEqual(_step(self.tmp, "02-sdd")["status"], "completed")
+        self.assertEqual(_step(self.tmp, "02-design")["status"], "pending")
+        self.assertEqual((self.tmp / "src/New.java").read_text(encoding="utf-8"), "new")
+        self.assertEqual((self.tmp / "src/Main.java").read_text(encoding="utf-8"), "v2")
 
     def test_no_checkpoint_refuses_code(self):
         checkpoint.delete_checkpoints(self.tmp, FEATURE)

@@ -9,17 +9,21 @@ unverified, `treeRecognized: false`, дедуп по id, редакторски�
 from __future__ import annotations
 
 import json
+from urllib.parse import quote
 import sys
+import time
 import tempfile
 import unittest
 from pathlib import Path
 
+ROOT_URI = quote(Path("/").resolve().as_posix().rstrip("/"), safe="/")
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from daiver import canon as C  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver.verify import code_compare as CC  # noqa: E402
-from daiver.verify import jsx_tree as JT  # noqa: E402
+from forge_ui import canon as C  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui.verify import code_compare as CC  # noqa: E402
+from forge_ui.verify import jsx_tree as JT  # noqa: E402
 from test_match import D, T as TXT, box, inst, screen  # noqa: E402
 
 
@@ -200,7 +204,7 @@ class Compare(unittest.TestCase):
         [df] = r["defects"]
         self.assertEqual((df["code"], df["severity"], df["design"]), ("TEXT", "critical", "d:p"))
         self.assertEqual((df["location"]["file"], df["location"]["line"]), ("a.tsx", 2))
-        self.assertTrue(df["editor"].startswith("vscode://file//repo/a.tsx:2:"))
+        self.assertTrue(df["editor"].startswith(f"vscode://file/{ROOT_URI}/repo/a.tsx:2:"))
         self.assertEqual(df["id"], CC.defect_id("TEXT", "d:p", df["impl"], "text"))
 
     def test_no_numeric_or_style_codes_ever(self):
@@ -305,7 +309,7 @@ class Compare(unittest.TestCase):
     def test_design_locations_give_dom_defects_the_same_link(self):
         r = CC.compare(self.d(), model_of(PAGE), {"pairs": []}, root=Path("/repo"))
         self.assertEqual(r["designLocations"]["d:h"]["file"], "a.tsx")
-        self.assertTrue(r["designLocations"]["d:h"]["editor"].startswith("vscode://file//repo/a.tsx:1:"))
+        self.assertTrue(r["designLocations"]["d:h"]["editor"].startswith(f"vscode://file/{ROOT_URI}/repo/a.tsx:1:"))
 
     def test_deterministic(self):
         files = {"a.tsx": 'export default function P() {\n  return <div><h2>Заголовок</h2><p>Другое</p></div>;\n}\n'}
@@ -317,8 +321,8 @@ class Compare(unittest.TestCase):
 class Links(unittest.TestCase):
     def test_editor_link_encodes_segments_and_uses_one_based_numbers(self):
         link = CC.editor_link("vscode://file/{path}:{line}:{column}", Path("/my repo"), "src/мой модуль/A b.tsx", 12, 3)
-        self.assertEqual(link, "vscode://file//my%20repo/src/%D0%BC%D0%BE%D0%B9%20%D0%BC%D0%BE%D0%B4%D1%83%D0%BB%D1%8C/A%20b.tsx:12:3")
-        self.assertEqual(CC.editor_link("idea://open?file={path}&line={line}", Path("/r"), "a.tsx", 1, 1), "idea://open?file=/r/a.tsx&line=1")
+        self.assertEqual(link, f"vscode://file/{ROOT_URI}/my%20repo/src/%D0%BC%D0%BE%D0%B9%20%D0%BC%D0%BE%D0%B4%D1%83%D0%BB%D1%8C/A%20b.tsx:12:3")
+        self.assertEqual(CC.editor_link("idea://open?file={path}&line={line}", Path("/r"), "a.tsx", 1, 1), f"idea://open?file={ROOT_URI}/r/a.tsx&line=1")
 
     def test_defect_id_ignores_impl_for_missing_only(self):
         self.assertEqual(CC.defect_id("MISSING", "d", "dom:1", None), CC.defect_id("MISSING", "d", "code:1", None))
@@ -340,15 +344,23 @@ class World(unittest.TestCase):
                         name=TB.autoname("Page"), layout={"direction": "column", "gap": 8})
         TB.make_world(self.root, node)
         TB.walk(self.root)                                   # p1 и p2 собраны (outputs), p3 начата
-        h = T.call("daiver_section", self.root, {"track": TB.TRACK, "sectionId": "p3", "weightBudget": TB.BUDGET})["section"]["hash"]
+        h = T.call("forge_ui_section", self.root, {"track": TB.TRACK, "sectionId": "p3", "weightBudget": TB.BUDGET})["section"]["hash"]
         (self.root / "src" / "modules").mkdir(parents=True, exist_ok=True)
         (self.root / "src" / "modules" / "p3.tsx").write_text("export {};\n", encoding="utf-8")
-        T.call("daiver_build_state_set", self.root, {"track": TB.TRACK, "sectionId": "p3", "status": "done", "outputs": ["src/modules/p3.tsx"], "hash": h})
-        self.out = self.root / ".daiver" / "tracks" / TB.TRACK / "verify" / "iter-1"
+        T.call("forge_ui_build_state_set", self.root, {"track": TB.TRACK, "sectionId": "p3", "status": "done", "outputs": ["src/modules/p3.tsx"], "hash": h})
+        self.out = self.root / ".forge-ui" / "tracks" / TB.TRACK / "verify" / "iter-1"
         (self.root / "src" / "modules" / "p3.tsx").write_text(self.FOOTER, encoding="utf-8")
 
     def tearDown(self):
-        self.tmp.cleanup()
+        # Windows can delay directory deletion after the last file handle closes.
+        for attempt in range(5):
+            try:
+                self.tmp.cleanup()
+                return
+            except OSError as e:
+                if getattr(e, "winerror", None) not in (32, 145) or attempt == 4:
+                    raise
+                time.sleep(0.1)
 
     FOOTER = "export default function P3() { return <footer>Футер</footer>; }\n"
 
@@ -358,7 +370,7 @@ class World(unittest.TestCase):
         p.write_text(text, encoding="utf-8")
 
     def call(self, **kw):
-        return T.call("daiver_code_compare", self.root, dict({"track": self.TB.TRACK, "iterationDir": self.out.relative_to(self.root).as_posix()}, **kw))
+        return T.call("forge_ui_code_compare", self.root, dict({"track": self.TB.TRACK, "iterationDir": self.out.relative_to(self.root).as_posix()}, **kw))
 
     def test_full_run_writes_four_artifacts(self):
         self.write("src/modules/p1.tsx", "export default function P1() { return <h2>Заголовок</h2>; }\n")
@@ -371,7 +383,7 @@ class World(unittest.TestCase):
         self.assertEqual(sorted(summary["sections"]), ["p1", "p2", "p3"])
         self.assertTrue(summary["treeRecognized"])
         model = json.loads((self.out / "code-model.json").read_text(encoding="utf-8"))
-        self.assertEqual(model["daiver"]["sourceFormat"], "code")
+        self.assertEqual(model["forge_ui"]["sourceFormat"], "code")
         self.assertEqual(model["root"]["id"], "code:root")
 
     def test_changed_text_fails_with_file_line(self):
@@ -421,7 +433,7 @@ class World(unittest.TestCase):
     def test_config_against_files_files_win_with_a_warning(self):
         self.write("src/modules/p1.tsx", "export default function P1() { return <h2>Заголовок</h2>; }\n")
         self.write("src/modules/p2.tsx", "export default function P2() { return <p>Описание</p>; }\n")
-        cfg = self.root / ".daiver" / "config.yaml"
+        cfg = self.root / ".forge-ui" / "config.yaml"
         text = cfg.read_text(encoding="utf-8")
         self.assertIn('framework: "react"', text)
         cfg.write_text(text.replace('framework: "react"', 'framework: "vue"'), encoding="utf-8")
@@ -431,13 +443,13 @@ class World(unittest.TestCase):
 
     def test_iteration_dir_outside_verify_is_refused(self):
         with self.assertRaises(T.ToolError):
-            T.call("daiver_code_compare", self.root, {"track": self.TB.TRACK, "iterationDir": "src/modules"})
+            T.call("forge_ui_code_compare", self.root, {"track": self.TB.TRACK, "iterationDir": "src/modules"})
 
     def test_tool_arguments_are_checked(self):
         with self.assertRaises(T.ToolError):
-            T.call("daiver_code_compare", self.root, {"track": self.TB.TRACK})
+            T.call("forge_ui_code_compare", self.root, {"track": self.TB.TRACK})
         with self.assertRaises(T.ToolError):
-            T.call("daiver_code_compare", self.root, {"track": "../x", "iterationDir": "a"})
+            T.call("forge_ui_code_compare", self.root, {"track": "../x", "iterationDir": "a"})
 
     def test_mocks_next_to_the_outputs_are_included(self):
         self.write("src/modules/mocks.ts", 'export const MOCKS = { head: "Заголовок" };\n')
@@ -447,6 +459,17 @@ class World(unittest.TestCase):
         self.assertEqual(res["status"], "pass")
         summary = json.loads((self.out / "code-summary.json").read_text(encoding="utf-8"))
         self.assertEqual(summary["dynamics"], {}, "mocks.ts прочитан: MOCKS.head разрешён, динамики нет")
+        from forge_ui import track
+        from forge_ui.verify import evidence, state
+        manifest = track.load(self.root, self.TB.TRACK)
+        paths = track.frame_paths(self.root, manifest, "main")
+        before = evidence.stamp(self.root, manifest, "main", paths)
+        self.write("src/modules/mocks.ts", 'export const MOCKS = { head: "Заголовок!" };')
+        self.assertTrue(evidence.changed(self.root, manifest, "main", paths, {"inputs": before}))
+        measured = evidence.measurement(self.root, manifest, "main", paths)
+        self.assertIn("forge_ui_code_compare", state._measurement_problem(self.out, measured, {}))
+        self.assertEqual(self.call()["status"], "fail")
+        self.assertIsNone(state._measurement_problem(self.out, measured, {}))
 
 
 if __name__ == "__main__":

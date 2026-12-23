@@ -4,10 +4,10 @@
 Пинит на синтетической «ручной» странице заказов (React-файл, написанный людьми, и снимок её DOM) и макете с изменением: текст подзаголовка
 другой (changed), блока фильтра на странице нет (added), баннера акции в макете нет (removed), цвет заголовка на странице давно не тот
 (старое расхождение):
-  • `daiver_propose_sources` находит файл страницы по текстам (ранг — число разных текстов), маршрут по адресу кадра, словари текстов;
-    каталоги зависимостей не обходит; `daiver_track_manifest` записывает sources и scope, `baselineSkip` — только у страницы;
-  • захват базы — ровно `<кадр>/baseline`, только у кадра с sources и только до начала сборки; `daiver_verify_compare` туда пишет
-    `baseline {kind: page}`, `daiver_code_compare` — копии файлов; контракт плана читает это (и пропуск — как принятую деградацию);
+  • `forge_ui_propose_sources` находит файл страницы по текстам (ранг — число разных текстов), маршрут по адресу кадра, словари текстов;
+    каталоги зависимостей не обходит; `forge_ui_track_manifest` записывает sources и scope, `baselineSkip` — только у страницы;
+  • захват базы — ровно `<кадр>/baseline`, только у кадра с sources и только до начала сборки; `forge_ui_verify_compare` туда пишет
+    `baseline {kind: page}`, `forge_ui_code_compare` — копии файлов; контракт плана читает это (и пропуск — как принятую деградацию);
   • регионы — из разрыва базы против ТЕКУЩЕГО канона: added / changed / removed, location own | inside | ancestor с `file:line…endLine`;
     старые расхождения — preExisting при scope change и регионы при scope page; outline / section / план / build-state идут по регионам,
     у плана нет модуля и пролога; без базы outline отказывает (кроме записанного пропуска — тогда весь кадр);
@@ -28,13 +28,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_build_state as TB  # noqa: E402
-from daiver import build_gate as BG  # noqa: E402
-from daiver import page_base as PB  # noqa: E402
-from daiver import plan_digest as PD  # noqa: E402
-from daiver import sources as SRC  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver.verify import state as VS  # noqa: E402
+from forge_ui import build_gate as BG  # noqa: E402
+from forge_ui import page_base as PB  # noqa: E402
+from forge_ui import plan_digest as PD  # noqa: E402
+from forge_ui import sources as SRC  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui.verify import state as VS  # noqa: E402
 from test_verify_compare import snap_node  # noqa: E402
 
 TRACK = TB.TRACK
@@ -54,7 +54,7 @@ def design():
 
 
 def page(sub="Все заказы за год", banner=True, filt=False, item2="Заказ номер два", title_color="rgb(200, 0, 0)"):
-    """Снимок DOM страницы заказов (формат daiver_screenshot)."""
+    """Снимок DOM страницы заказов (формат forge_ui_screenshot)."""
     y = [0]
 
     def t(i, tag, text, **kw):
@@ -148,7 +148,7 @@ class World(unittest.TestCase):
         return p.relative_to(self.root).as_posix()
 
     def declare(self, scope="change"):
-        self.call("daiver_track_manifest", frame="main", set={"sources": [PAGE], "scope": scope})
+        self.call("forge_ui_track_manifest", frame="main", set={"sources": [PAGE], "scope": scope})
 
     def snap(self, folder, snapshot):
         folder.mkdir(parents=True, exist_ok=True)
@@ -157,29 +157,29 @@ class World(unittest.TestCase):
 
     def capture(self, snapshot=None, code=True):
         base = self.snap(self.paths["baseline"], snapshot or page())
-        vc = self.call("daiver_verify_compare", iterationDir=base)
-        cc = self.call("daiver_code_compare", iterationDir=base) if code else None
+        vc = self.call("forge_ui_verify_compare", iterationDir=base)
+        cc = self.call("forge_ui_code_compare", iterationDir=base) if code else None
         return vc, cc
 
     def plan(self):
-        ol = self.call("daiver_outline")
-        self.call("daiver_resolve_report")
-        self.call("daiver_plan_write", weightBudget=ol["weightBudget"])
+        ol = self.call("forge_ui_outline")
+        self.call("forge_ui_resolve_report")
+        self.call("forge_ui_plan_write", weightBudget=ol["weightBudget"])
         return ol
 
     def build(self, text=BUILT):
-        bs = self.call("daiver_build_state")
+        bs = self.call("forge_ui_build_state")
         budget = bs["weightBudget"]
         while bs["next"] is not None:
             sid = bs["next"]["sectionId"]
-            self.call("daiver_build_state_set", sectionId=sid, status="in_progress")
-            h = self.call("daiver_section", sectionId=sid, weightBudget=budget)["section"]["hash"]
-            bs = self.call("daiver_build_state_set", sectionId=sid, status="done", outputs=[PAGE], hash=h)
+            self.call("forge_ui_build_state_set", sectionId=sid, status="in_progress")
+            h = self.call("forge_ui_section", sectionId=sid, weightBudget=budget)["section"]["hash"]
+            bs = self.call("forge_ui_build_state_set", sectionId=sid, status="done", outputs=[PAGE], hash=h)
         self.put(PAGE, text)
 
     def verify(self, name, snapshot):
         it = self.snap(self.paths["verify"] / name, snapshot)
-        return self.call("daiver_verify_compare", iterationDir=it), it
+        return self.call("forge_ui_verify_compare", iterationDir=it), it
 
     def ready(self, scope="change"):
         """Страница заявлена, база снята, план написан."""
@@ -195,22 +195,22 @@ class ProposeSources(World):
         self.put("src/pages/Other.tsx", "export const X = () => <p>Мои заказы</p>;\n")
         self.put("node_modules/lib/Orders.tsx", "<p>Мои заказы</p><p>Заказ номер один</p><p>Заказ номер два</p><p>Все заказы за месяц</p>")
         self.put("src/i18n/ru.json", json.dumps({"orders.title": "Фильтр по дате"}, ensure_ascii=False))
-        got = self.call("daiver_propose_sources")
+        got = self.call("forge_ui_propose_sources")
         self.assertEqual([c["file"] for c in got["candidates"]], [PAGE, "src/pages/Other.tsx"], "ранг — число разных текстов; node_modules мимо")
         top = got["candidates"][0]
         self.assertEqual(top["texts"], 3)
         self.assertEqual(top["found"][0], {"text": "Мои заказы", "line": 6})
         self.assertEqual([x["file"] for x in got["textFiles"]], ["src/i18n/ru.json"], "словари текстов — отдельно: страница их импортирует")
         self.assertIn("прочитай", got["next"])
-        self.assertEqual(got, self.call("daiver_propose_sources"), "один вход — один ответ")
+        self.assertEqual(got, self.call("forge_ui_propose_sources"), "один вход — один ответ")
 
     def test_short_texts_are_not_searched_and_the_router_is_a_witness(self):
         self.assertEqual(SRC.MIN_TEXT_LENGTH, 3)
         self.assertEqual((SRC.LIMIT, SRC.MAX_FILES), (8, 3000))
-        self.call("daiver_track_manifest", frame="main", set={"url": "http://localhost:3000/orders/42?tab=all"})
+        self.call("forge_ui_track_manifest", frame="main", set={"url": "http://localhost:3000/orders/42?tab=all"})
         self.put("src/router.tsx", "const routes = [{ path: '/orders/:id', element: <Orders /> }];\n")
         self.put("src/api.ts", "fetch('/orders')\n")
-        got = self.call("daiver_propose_sources")
+        got = self.call("forge_ui_propose_sources")
         self.assertEqual(got["routes"], [{"file": "src/router.tsx", "line": 1, "literal": "'/orders/:id'"}])
         self.assertIsNone(SRC.route_pattern("http://localhost:3000/"), "по корню искать нечего")
         self.assertTrue(SRC.route_pattern("/a/b").search("x = '/a/b'"))
@@ -218,7 +218,7 @@ class ProposeSources(World):
 
     def test_nothing_found_says_the_page_probably_does_not_exist(self):
         (self.root / PAGE).unlink()
-        got = self.call("daiver_propose_sources")
+        got = self.call("forge_ui_propose_sources")
         self.assertEqual(got["candidates"], [])
         self.assertIn("страницы ещё нет", got["next"])
 
@@ -227,7 +227,7 @@ class ProposeSources(World):
         SRC.MAX_FILES = 1
         try:
             self.put("src/a.ts", "x")
-            got = self.call("daiver_propose_sources")
+            got = self.call("forge_ui_propose_sources")
         finally:
             SRC.MAX_FILES = old
         self.assertTrue(got["truncated"])
@@ -258,20 +258,164 @@ class Manifest(unittest.TestCase):
 # ── захват базы ───────────────────────────────────────────────────────────────
 
 class Capture(World):
+    def test_plan_before_sources_does_not_block_the_first_baseline_or_replanning(self):
+        self.plan()
+        self.declare()
+        self.capture()
+        self.plan()
+        self.build()
+        self.assertTrue(TR.page_captured(TR.get_frame(self.manifest, "main")))
+
+    def test_wrong_baseline_target_is_rejected_before_write_and_before_acceptance(self):
+        self.declare()
+        url = "http://localhost/orders"
+        self.call("forge_ui_track_manifest", frame="main", set={"url": url, "open": {}})
+        base = self.paths["baseline"]
+        good = page()
+        good["capture"].update(url=url, recipe={})
+        self.capture(good)
+        saved = (base / "snapshot.json").read_bytes()
+        for target, recipe in ((url + "/other", {}), (url, {"actions": [{"verb": "click", "selector": "#change"}]})):
+            self.assertIn("манифест", self.refusal("forge_ui_screenshot", iterationDir=self.rel(base), url=target, waitMs=5000, **recipe))
+            self.assertEqual((base / "snapshot.json").read_bytes(), saved)
+            bad = page()
+            bad["capture"].update(url=target, recipe=recipe)
+            self.snap(base, bad)
+            self.assertIn("манифест", self.refusal("forge_ui_verify_compare", iterationDir=self.rel(base)))
+            self.assertFalse(PB.analyze(self.root, self.manifest, "main")["available"])
+            (base / "snapshot.json").write_bytes(saved)
+
+    def test_legacy_baseline_without_snapshot_hash_still_requires_the_right_url(self):
+        self.declare()
+        url = "http://localhost/orders"
+        self.call("forge_ui_track_manifest", frame="main", set={"url": url})
+        old = page()
+        old["capture"].update(url=url, recipe={}, fingerprint="legacy")
+        base = self.paths["baseline"]
+        self.snap(base, old)
+        (base / "compare-summary.json").write_text(json.dumps({"status": "defects"}), encoding="utf-8")
+        manifest = self.manifest
+        TR.get_frame(manifest, "main")["baseline"] = {"kind": "page"}
+        TR.save(self.root, manifest)
+        self.assertTrue(PB.analyze(self.root, self.manifest, "main")["available"])
+        old["capture"]["url"] = url + "/other"
+        self.snap(base, old)
+        self.assertFalse(PB.analyze(self.root, self.manifest, "main")["available"])
+        current = page(sub="Все заказы за месяц", banner=False, filt=True)
+        current["capture"].update(url=url, recipe={})
+        result, _ = self.verify("iter-1", current)
+        self.assertEqual(result["status"], "defects")
+        self.assertFalse(result["page"]["available"])
+
+    def test_same_url_requires_the_same_actual_selector_actions_and_viewport(self):
+        self.declare()
+        url = "http://localhost/orders"
+        self.call("forge_ui_track_manifest", frame="main", set={"url": url, "open": {}})
+        base = page()
+        size = {"width": 1280, "height": 900}
+        recipe = {"clipSelector": "#other"}
+        base["capture"].update(url=url, recipe=recipe, viewport=size)
+        self.capture(base)
+        self.plan()
+        self.build()
+        current = page(sub="Все заказы за месяц", banner=False, filt=True)
+        for key, actual, viewport in (
+                ("clipSelector", {"clipSelector": "#root"}, size),
+                ("actions", dict(recipe, actions=[{"verb": "click", "selector": "#switch"}]), size),
+                ("viewport", recipe, {"width": 390, "height": 844})):
+            current["capture"].update(url=url, recipe=actual, viewport=viewport)
+            with self.assertRaisesRegex(T.ToolError, key):
+                self.verify("iter-1", current)
+        current["capture"].update(recipe=dict(recipe, actions=[]), viewport=size)
+        result, _ = self.verify("iter-1", current)
+        self.assertEqual(result["page"]["standing"]["preExisting"], 1)
+
+    def test_changed_address_after_build_requires_return_or_exact_confirmation(self):
+        self.declare()
+        url = "http://localhost/orders"
+        moved = url + "?preview=1"
+        self.call("forge_ui_track_manifest", frame="main", set={"url": url, "open": {}})
+        old = page(title_color="rgb(17, 17, 17)")
+        old["capture"].update(url=url, recipe={"clipSelector": "#root"})
+        self.capture(old)
+        self.plan()
+        self.build()
+        base = self.paths["baseline"] / "snapshot.json"
+        original = base.read_bytes()
+        self.call("forge_ui_track_manifest", frame="main", set={"url": moved})
+        reason = self.refusal("forge_ui_outline")
+        self.assertIn(url, reason)
+        self.assertIn("baselineUrlChange", reason)
+        self.assertNotIn("baselineSkip", reason)
+        self.assertNotIn("forge_ui_screenshot", reason)
+        self.call("forge_ui_track_manifest", frame="main", set={"url": url})
+        self.assertTrue(PB.analyze(self.root, self.manifest, "main")["available"])
+        self.call("forge_ui_track_manifest", frame="main", set={"url": moved})
+        self.refusal("forge_ui_track_manifest", frame="main", set={"baselineUrlChange": {"from": url, "to": moved + "2"}})
+        self.call("forge_ui_track_manifest", frame="main", set={"baselineUrlChange": {"from": url, "to": moved}})
+        current = page(sub="Все заказы за месяц", banner=False, filt=True)
+        current["capture"].update(url=moved, recipe={"clipSelector": "#other"})
+        with self.assertRaisesRegex(T.ToolError, "clipSelector"):
+            self.verify("iter-1", current)
+        current["capture"]["recipe"] = {"clipSelector": "#root"}
+        result, _ = self.verify("iter-1", current)
+        self.assertEqual(result["page"]["standing"]["regression"], 1)
+        self.assertEqual(base.read_bytes(), original)
+        self.call("forge_ui_track_manifest", frame="main", set={"url": moved + "2"})
+        self.assertFalse(PB.analyze(self.root, self.manifest, "main")["available"])
+
+    def test_correct_url_does_not_hide_a_new_color_regression(self):
+        self.declare()
+        url = "http://localhost/orders"
+        self.call("forge_ui_track_manifest", frame="main", set={"url": url})
+        old = page(title_color="rgb(17, 17, 17)")
+        old["capture"].update(url=url, recipe={})
+        self.capture(old)
+        self.plan()
+        self.build()
+        current = page(sub="Все заказы за месяц", banner=False, filt=True)
+        current["capture"].update(url=url, recipe={})
+        result, _ = self.verify("iter-1", current)
+        self.assertIn(("COLOR", "regression"), [(d["code"], d.get("standing")) for d in result["defects"]])
+        self.assertEqual(result["status"], "defects")
+
+    def test_browser_page_after_plan_checks_sources_and_classifies_only_the_target(self):
+        from test_screenshot import Site, skip_without_browser
+        skip_without_browser(self)
+        site = Site()
+        self.addCleanup(site.close)
+        old = "<h1 style='color:#111'>Мои заказы</h1><p>Все заказы за год</p><ul><li>Заказ номер один</li><li>Заказ номер два</li></ul>"
+        url = site.put(old)
+        other = site.put(old.replace("#111", "red"))
+        self.plan()
+        self.declare()
+        self.call("forge_ui_track_manifest", frame="main", set={"url": url, "open": {}})
+        base = self.rel(self.paths["baseline"])
+        self.call("forge_ui_screenshot", iterationDir=base, url=url, waitMs=5000)
+        self.assertIn("манифест", self.refusal("forge_ui_screenshot", iterationDir=base, url=other, waitMs=5000))
+        self.put(PAGE, HAND + "// изменилось")
+        self.assertIn("Входы", self.refusal("forge_ui_verify_compare", iterationDir=base))
+        self.put(PAGE, HAND)
+        self.assertTrue(self.call("forge_ui_verify_compare", iterationDir=base)["pageBaseline"]["recorded"])
+        self.call("forge_ui_code_compare", iterationDir=base)
+        self.assertTrue(PB.analyze(self.root, self.manifest, "main")["available"])
+        self.call("forge_ui_track_manifest", frame="main", set={"url": other})
+        self.assertFalse(PB.analyze(self.root, self.manifest, "main")["available"])
+
     def test_only_a_frame_with_sources_captures_and_only_into_the_baseline_folder_itself(self):
         base = self.snap(self.paths["baseline"], page())
-        self.assertIn("нет sources", self.refusal("daiver_verify_compare", iterationDir=base))
-        self.assertIn("нет sources", self.refusal("daiver_code_compare", iterationDir=base))
+        self.assertIn("нет sources", self.refusal("forge_ui_verify_compare", iterationDir=base))
+        self.assertIn("нет sources", self.refusal("forge_ui_code_compare", iterationDir=base))
         self.declare()
         sub = self.snap(self.paths["baseline"] / "v1", page())
-        self.assertIn("iterationDir", self.refusal("daiver_verify_compare", iterationDir=sub))
+        self.assertIn("iterationDir", self.refusal("forge_ui_verify_compare", iterationDir=sub))
 
     def test_the_capture_records_the_page_baseline_and_copies_the_files(self):
         self.declare()
         vc, cc = self.capture()
         self.assertEqual(vc["status"], "defects", "база — разрыв страницы с макетом")
         self.assertEqual(vc["pageBaseline"], {"recorded": True, "written": True, "baseline": {"kind": "page"}})
-        self.assertIn("daiver_code_compare", vc["nextStep"])
+        self.assertIn("forge_ui_code_compare", vc["nextStep"])
         self.assertEqual(TR.get_frame(self.manifest, "main")["baseline"], {"kind": "page"})
         copy = self.paths["baseline"] / PB.SOURCES_DIR / PAGE
         self.assertEqual(copy.read_text(encoding="utf-8"), HAND)
@@ -282,10 +426,10 @@ class Capture(World):
 
     def test_no_capture_after_the_build_started(self):
         self.ready()
-        bs = self.call("daiver_build_state")
-        self.call("daiver_build_state_set", sectionId=bs["next"]["sectionId"], status="in_progress")
+        bs = self.call("forge_ui_build_state")
+        self.call("forge_ui_build_state_set", sectionId=bs["next"]["sectionId"], status="in_progress")
         base = self.rel(self.paths["baseline"])
-        for tool in ("daiver_verify_compare", "daiver_code_compare"):
+        for tool in ("forge_ui_verify_compare", "forge_ui_code_compare"):
             self.assertIn("ДО правок", self.refusal(tool, iterationDir=base))
         self.assertEqual((self.paths["baseline"] / PB.SOURCES_DIR / PAGE).read_text(encoding="utf-8"), HAND, "прежняя база остаётся")
 
@@ -300,19 +444,19 @@ class Capture(World):
 
     def test_the_contract_reads_the_capture_and_the_open_skip(self):
         self.declare()
-        it = [i for i in self.call("daiver_plan_contract")["open"] if i["id"] == "baseline"][0]
+        it = [i for i in self.call("forge_ui_plan_contract")["open"] if i["id"] == "baseline"][0]
         self.assertTrue(it["blocking"])
         self.assertIn("baselineSkip", it["record"])
         self.capture(code=False)
-        it = [i for i in self.call("daiver_plan_contract")["open"] if i["id"] == "baseline"][0]
+        it = [i for i in self.call("forge_ui_plan_contract")["open"] if i["id"] == "baseline"][0]
         self.assertIn("неполна", it["detail"], "без копий файлов база не целиком")
         self.capture()
-        self.assertFalse([i for i in self.call("daiver_plan_contract")["open"] if i["id"] == "baseline"])
+        self.assertFalse([i for i in self.call("forge_ui_plan_contract")["open"] if i["id"] == "baseline"])
 
     def test_removing_the_sources_drops_the_page_baseline(self):
         self.declare()
         self.capture()
-        self.call("daiver_track_manifest", frame="main", set={"sources": None, "scope": None})
+        self.call("forge_ui_track_manifest", frame="main", set={"sources": None, "scope": None})
         f = TR.get_frame(self.manifest, "main")
         self.assertNotIn("baseline", f)
         self.assertNotIn("sources", f)
@@ -324,7 +468,7 @@ class Regions(World):
     def test_regions_come_from_the_gap_with_their_place_in_the_code(self):
         self.declare()
         self.capture()
-        fb = self.call("daiver_frame_baseline")
+        fb = self.call("forge_ui_frame_baseline")
         self.assertTrue(fb["available"])
         got = {r["id"]: (r["kind"], r["location"]["kind"], r["location"]["line"], r["location"]["endLine"]) for r in fb["regions"]}
         self.assertEqual(got, {"changed:sub": ("changed", "own", 7, 7), "removed:dom:p2": ("removed", "own", 8, 8),
@@ -333,12 +477,12 @@ class Regions(World):
         self.assertEqual(fb["preExisting"]["sample"], [{"code": "COLOR", "prop": "color", "design": "title", "element": "Мои заказы"}])
         self.assertEqual(fb["outsideEdits"], {"checked": True, "count": 0, "edits": []})
         self.assertIn("scope page", fb["next"])
-        self.assertEqual(fb, self.call("daiver_frame_baseline"), "один вход — один ответ")
+        self.assertEqual(fb, self.call("forge_ui_frame_baseline"), "один вход — один ответ")
 
     def test_scope_page_makes_the_old_deviations_regions_too(self):
         self.declare("page")
         self.capture()
-        fb = self.call("daiver_frame_baseline")
+        fb = self.call("forge_ui_frame_baseline")
         self.assertIn("changed:title", [r["id"] for r in fb["regions"]])
         self.assertEqual(fb["counts"]["preExisting"], 0)
 
@@ -346,24 +490,33 @@ class Regions(World):
         self.declare()
         self.capture()
         TB.set_canon(self.root, TB.frame("root", design()["children"][:3], name=AUTO("root"), layout={"direction": "column", "gap": 8}))
-        ids = [r["id"] for r in self.call("daiver_frame_baseline")["regions"]]
+        ids = [r["id"] for r in self.call("forge_ui_frame_baseline")["regions"]]
         self.assertNotIn("added:filter", ids, "фильтр из макета убрали — регион ушёл без перезахвата")
 
     def test_outline_refuses_without_a_base_and_builds_the_whole_frame_with_an_open_skip(self):
         self.declare()
-        err = self.refusal("daiver_outline")
+        err = self.refusal("forge_ui_outline")
         self.assertIn("база недоступна", err)
         self.assertIn("baselineSkip", err)
-        self.call("daiver_track_manifest", frame="main", set={"baselineSkip": "страница работает только на стенде"})
-        ol = self.call("daiver_outline")
+        self.call("forge_ui_track_manifest", frame="main", set={"baselineSkip": "страница работает только на стенде"})
+        ol = self.call("forge_ui_outline")
         self.assertIn("стенде", ol["page"]["skipped"])
         self.assertNotIn("deltaRoot", json.dumps(ol["sections"]))
+
+    def test_shared_table_outside_change_requires_no_reuse(self):
+        from forge_ui.verify import evidence
+        node = design()
+        node["children"][2]["name"] = "Table"
+        TB.set_canon(self.root, node)
+        self.ready()
+        self.call("forge_ui_build_state")
+        self.assertTrue(evidence.stamp(self.root, self.manifest, "main", self.paths))
 
     def test_outline_section_plan_and_build_state_go_by_the_regions(self):
         ol = self.ready()
         self.assertEqual(sorted(s["id"] for s in ol["sections"]), ["filter", "sub"])
         self.assertEqual(ol["page"]["removed"][0]["location"]["line"], 8)
-        sec = self.call("daiver_section", sectionId="sub", weightBudget=ol["weightBudget"])
+        sec = self.call("forge_ui_section", sectionId="sub", weightBudget=ol["weightBudget"])
         self.assertEqual(sec["page"]["region"]["location"]["kind"], "own")
         self.assertEqual(sec["page"]["region"]["files"], [PAGE])
         self.assertIn("ЧУЖОМ коде", sec["next"])
@@ -375,7 +528,7 @@ class Regions(World):
         self.assertIn(f"`{PAGE}:8` (own)", md)
         self.assertIn("Пролога у правки страницы нет", md)
         self.assertNotIn("## Оболочка над секциями", md)
-        bs = self.call("daiver_build_state")
+        bs = self.call("forge_ui_build_state")
         self.assertEqual(bs["page"]["removed"][0]["name"], "Старый баннер акции")
         self.assertIn("ДО правки", bs["page"]["note"])
         rows = PD._pages([{"name": "main", "plan": plan}])
@@ -384,8 +537,8 @@ class Regions(World):
     def test_a_page_frame_takes_no_placement(self):
         self.declare()
         self.capture()
-        from daiver import plan as PL
-        from daiver import resolve as RS
+        from forge_ui import plan as PL
+        from forge_ui import resolve as RS
         ctx = RS.Ctx(self.root, TRACK, None)
         self.assertEqual(PL.module_of(ctx, None, None), (None, []))
 
@@ -427,7 +580,7 @@ class OutsideRegions(World):
 
     def test_style_files_and_files_without_a_copy_are_listed_as_unchecked(self):
         self.put("src/pages/orders.less", ".orders { color: red; }\n")
-        self.call("daiver_track_manifest", frame="main", set={"sources": [PAGE, "src/pages/orders.less"]})
+        self.call("forge_ui_track_manifest", frame="main", set={"sources": [PAGE, "src/pages/orders.less"]})
         got = PB.outside_edits(self.root, self.manifest, "main")
         self.assertEqual(got["edits"], [])
         self.assertEqual(len(got["unchecked"]), 1)
@@ -472,17 +625,30 @@ class Standing(World):
     def test_scope_page_counts_the_old_deviations(self):
         self.ready()
         self.build()
-        self.call("daiver_track_manifest", frame="main", set={"scope": "page"})
+        self.call("forge_ui_track_manifest", frame="main", set={"scope": "page"})
         v, _it = self.verify("iter-1", page(sub="Все заказы за месяц", banner=False, filt=True))
         self.assertEqual(v["status"], "defects")
         self.assertEqual([(d["code"], d["standing"]) for d in v["defects"]], [("COLOR", "change")], "при scope page цвет — регион")
         self.assertIn("scope page", v["nextStep"])
 
+    def test_new_dom_does_not_refresh_a_previous_code_pass(self):
+        self.ready()
+        self.build()
+        snap = page(sub="Все заказы за месяц", banner=False, filt=True)
+        _, it = self.verify("iter-1", snap)
+        self.assertEqual(self.call("forge_ui_code_compare", iterationDir=it)["status"], "pass")
+        self.put(PAGE, BUILT.replace("Фильтр по дате", "Фильтр по дате!"))
+        self.assertEqual(self.verify("iter-1", snap)[0]["status"], "clean")
+        gates = {"compare": "pass", "code": "pass", "visualDiff": "skipped", "review": "skipped", "e2e": "skipped"}
+        self.assertIn("forge_ui_code_compare", self.refusal("forge_ui_verify_state_record", iteration=1, gates=gates))
+        self.assertEqual(self.call("forge_ui_code_compare", iterationDir=it)["status"], "fail")
+        self.assertFalse(self.call("forge_ui_verify_state_record", iteration=1, gates=gates)["clean"])
+
     def test_the_code_gate_classifies_its_defects_too(self):
         self.ready()
         self.build(BUILT.replace("<span>Фильтр по дате</span>", "<span>Фильтр</span>"))
         v, it = self.verify("iter-1", page(sub="Все заказы за месяц", banner=False, filt=True))
-        cc = self.call("daiver_code_compare", iterationDir=it)
+        cc = self.call("forge_ui_code_compare", iterationDir=it)
         self.assertEqual(cc["standing"]["scope"], "change")
         self.assertTrue(all("standing" in d for d in cc["defects"]))
 

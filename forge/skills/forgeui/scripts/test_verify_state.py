@@ -5,7 +5,7 @@ INV-C21, C24, C25, C33, C34, C35, F12, F15, QG-U14, P6).
 (статусы compare/code, дефекты из артефактов итерации, измеренное выигрывает у кода), проценты 0–100; матрицу правила clean (noise, vision, pre-existing,
 регрессия, hard gate, failed-гейты, skipped e2e/review, code fail / skip, compare не исполнялся); progress и stall; решения человека
 (`verify-decisions.json`: схема, заморозка снимка → REOPENED, skip → declined, false_positive → noise, reviewer, пустая заметка, неизвестные id, кадр против трека,
-позже `decidedAt`); `daiver_verify_decide`; формат verify-report.md (frontmatter, секции кадров, не исполнявшиеся гейты, нерешённое с пометками, кто закончил,
+позже `decidedAt`); `forge_ui_verify_decide`; формат verify-report.md (frontmatter, секции кадров, не исполнявшиеся гейты, нерешённое с пометками, кто закончил,
 непроверенные кадры, детерминизм); гейт `ui_gate.py verify` (clean / stop с согласием / без согласия — нет). Итерации строятся на настоящем треке.
 """
 from __future__ import annotations
@@ -19,12 +19,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver.verify import decisions as DEC  # noqa: E402
-from daiver.verify import state as ST  # noqa: E402
-from daiver.verify import verify_gate as VG  # noqa: E402
-from daiver.verify import verify_report as VR  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui.verify import decisions as DEC  # noqa: E402
+from forge_ui.verify import state as ST  # noqa: E402
+from forge_ui.verify import verify_gate as VG  # noqa: E402
+from forge_ui.verify import verify_report as VR  # noqa: E402
 from test_verify_compare import snapshot  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -51,7 +51,7 @@ class World(unittest.TestCase):
         node = TB.frame("Page", [TB.leaf("t1", name="t1", text="Заголовок"), TB.leaf("t2", name="t2", text="Описание")],
                         name=TB.autoname("Page"), layout={"direction": "column", "gap": 8})
         TB.make_world(self.root, node)
-        self.track_dir = self.root / ".daiver" / "tracks" / TB.TRACK
+        self.track_dir = self.root / ".forge-ui" / "tracks" / TB.TRACK
 
     @property
     def verify(self):
@@ -63,10 +63,10 @@ class World(unittest.TestCase):
 
     # --- помощники ---
     def opened(self, **kw):
-        return T.call("daiver_verify_state", self.root, dict({"track": self.TB.TRACK}, **kw))
+        return T.call("forge_ui_verify_state", self.root, dict({"track": self.TB.TRACK}, **kw))
 
     def fake_iteration(self, n, compare="clean", defects=(), code=None, code_defects=(), match=1.0):
-        """Артефакты итерации, как их оставляют daiver_verify_compare / daiver_code_compare."""
+        """Артефакты итерации, как их оставляют forge_ui_verify_compare / forge_ui_code_compare."""
         d = self.verify / f"iter-{n}"
         d.mkdir(parents=True, exist_ok=True)
         (d / "snapshot.json").write_text("{}", encoding="utf-8")
@@ -81,10 +81,10 @@ class World(unittest.TestCase):
     def rec(self, n, gates=None, **kw):
         g = dict({"compare": "pass", "code": "skipped"}, **SKIPPED)
         g.update(gates or {})
-        return T.call("daiver_verify_state_record", self.root, dict({"track": self.TB.TRACK, "iteration": n, "gates": g}, **kw))
+        return T.call("forge_ui_verify_state_record", self.root, dict({"track": self.TB.TRACK, "iteration": n, "gates": g}, **kw))
 
     def decide(self, n, decision, **kw):
-        return T.call("daiver_verify_decide", self.root, dict({"track": self.TB.TRACK, "iteration": n, "decision": decision}, **kw))
+        return T.call("forge_ui_verify_decide", self.root, dict({"track": self.TB.TRACK, "iteration": n, "decision": decision}, **kw))
 
     def state_path(self):
         return TR.frame_paths(self.root, TR.load(self.root, self.TB.TRACK), None)["verifyState"]
@@ -102,6 +102,252 @@ class World(unittest.TestCase):
         cmd = [sys.executable, "-X", "utf8", str(RECORD_APPROVAL), "--project", str(self.root), "--key", key, "--approved-by", "user",
                "--reason", "остановка цикла", "--evidence", quote]
         return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=60)
+
+
+class ReviewEvidence(World):
+    def browser_page(self, html):
+        from test_screenshot import Site, skip_without_browser
+        skip_without_browser(self)
+        site = Site()
+        self.addCleanup(site.close)
+        url = site.put(html)
+        manifest = TR.load(self.root, self.TB.TRACK)
+        TR.upsert_frame(manifest, "main", url=url, open={})
+        TR.save(self.root, manifest)
+        args = {"track": self.TB.TRACK, "iterationDir": self.opened()["iterationDir"]}
+
+        def shoot(wait, **kwargs):
+            result = T.call("forge_ui_screenshot", self.root, dict(args, url=url, waitMs=wait, **kwargs))
+            self.assertTrue(result["ready"])
+
+        return site, args, shoot
+
+    def test_interrupted_retake_blocks_compare_and_record_until_retry(self):
+        from unittest import mock
+        from forge_ui.verify import capture
+        html = "<style>body{display:flex;flex-direction:column;gap:8px}h1,p{margin:0}</style><h1>Заголовок</h1><p>Описание</p>"
+        site, args, shoot = self.browser_page(html)
+        shoot(5000)
+        result = T.call("forge_ui_verify_compare", self.root, args)
+        self.assertEqual(result["status"], "clean", result["defects"])
+        actual = self.root / args["iterationDir"] / "actual.png"
+        old = actual.read_bytes()
+        site.pages["/p1.html"] = html.replace("Заголовок", "Ошибка").encode()
+        write = capture._atomic_write
+
+        def interrupt(path, data):
+            if path.name == "snapshot.json":
+                raise OSError("disk full")
+            write(path, data)
+
+        with mock.patch.object(capture, "_atomic_write", side_effect=interrupt), self.assertRaises(OSError):
+            shoot(6000)
+        self.assertNotEqual(old, actual.read_bytes())
+        self.assertIn("forge_ui_screenshot", self.opened()["nextStep"])
+        with self.assertRaisesRegex(T.ToolError, "forge_ui_screenshot"):
+            self.rec(1)
+        for tool in ("forge_ui_verify_compare", "forge_ui_verify_report"):
+            with self.assertRaisesRegex(T.ToolError, "forge_ui_screenshot"):
+                T.call(tool, self.root, args)
+        shoot(5000)
+        T.call("forge_ui_verify_compare", self.root, args)
+        self.assertFalse(self.rec(1)["clean"])
+
+    def test_explicit_empty_recipe_disallows_an_unplanned_click(self):
+        html = """<main><h1 id="title">Ошибка</h1><p>Описание</p></main>
+<button id="change" onclick="document.getElementById('title').textContent='Заголовок'">Change</button>"""
+        _, args, shoot = self.browser_page(html)
+        shoot(5000, actions=[{"verb": "click", "selector": "#change"}])
+        T.call("forge_ui_verify_compare", self.root, args)
+        with self.assertRaisesRegex(T.ToolError, "манифест"):
+            self.rec(1)
+        shoot(5000)
+        T.call("forge_ui_verify_compare", self.root, args)
+        self.assertFalse(self.rec(1)["clean"])
+
+    def test_retake_drops_previous_visual_results_and_percentage(self):
+        html = "<style>body{display:flex;flex-direction:column;gap:8px}h1,p{margin:0}</style><h1>Заголовок</h1><p>Описание</p>"
+        site, args, shoot = self.browser_page(html)
+        shoot(5000)
+        T.call("forge_ui_verify_compare", self.root, args)
+        directory = self.root / args["iterationDir"]
+        (directory / "reference.png").write_bytes((directory / "actual.png").read_bytes())
+        diff = T.call("forge_ui_visual_diff", self.root, args)
+        self.assertEqual(diff["diffPercent"], 0)
+        prompt = T.call("forge_ui_visual_review", self.root, args)
+        review = {"opened": [im["path"] for im in prompt["images"]], "nothingFound": True}
+        report = T.call("forge_ui_visual_review", self.root, dict(args, review=review))
+        site.pages["/p1.html"] = ("<style>body{background:red}</style>" + html).encode()
+        shoot(6000)
+        T.call("forge_ui_verify_compare", self.root, args)
+        rec = self.rec(1, gates={"visualDiff": "pass", "review": "pass"}, diffPercent=0, reviewReport=report["reviewReport"])
+        self.assertEqual((rec["gates"]["visualDiff"], rec["gates"]["review"]), ("skipped", "skipped"))
+        self.assertNotIn("reviewReport", self.state()["history"][0])
+        self.assertIsNone(self.state()["history"][0].get("diffPercent"))
+        for artifact in ("diff.png", "diff-strip.png", "visual-diff.json", "visual-review.json", "visual-review.md"):
+            self.assertFalse((directory / artifact).exists())
+
+    def test_browser_tightening_tolerance_reveals_major_spacing_defect(self):
+        html = "<style>body{display:flex;flex-direction:column;gap:0}h1,p{margin:0}</style><h1>Заголовок</h1><p>Описание</p>"
+        _, args, shoot = self.browser_page(html)
+        cfg = self.root / ".forge-ui" / "config.yaml"
+        cfg.write_text("verify:\n  tolerances: {px: 20}\n", encoding="utf-8")
+        shoot(5000)
+        result = T.call("forge_ui_verify_compare", self.root, args)
+        self.assertEqual(result["status"], "clean", result["defects"])
+        cfg.write_text("verify:\n  tolerances: {px: 2}\n", encoding="utf-8")
+        with self.assertRaisesRegex(T.ToolError, "входы изменились"):
+            self.rec(1)
+        shoot(5000)
+        result = T.call("forge_ui_verify_compare", self.root, args)
+        self.assertIn(("SPACING", "major"), [(d["code"], d["severity"]) for d in result["defects"]])
+        self.assertFalse(self.rec(1)["clean"])
+
+    def test_tolerances_apply_before_record_and_at_final_gate(self):
+        d = self.fake_iteration(1)
+        (d / "snapshot.json").write_text(json.dumps(snapshot(["Заголовок", "Описание"])), encoding="utf-8")
+        args = {"track": self.TB.TRACK, "iterationDir": d.relative_to(self.root).as_posix()}
+        cfg = self.root / ".forge-ui" / "config.yaml"
+        original = cfg.read_text(encoding="utf-8")
+        cfg.write_text("verify:\n  tolerances: {px: 20}\n", encoding="utf-8")
+        T.call("forge_ui_verify_compare", self.root, args)
+        cfg.write_text(original, encoding="utf-8")
+        with self.assertRaisesRegex(T.ToolError, "входы изменились"):
+            self.rec(1)
+        T.call("forge_ui_verify_compare", self.root, args)
+        self.assertTrue(self.rec(1)["clean"])
+        cfg.write_text("verify:\n  tolerances: {px: 1}\n", encoding="utf-8")
+        self.assertTrue(VG.check(self.root, self.TB.TRACK)["problems"])
+
+    def test_checked_viewport_is_visible_and_config_change_blocks_the_gate(self):
+        from forge_ui import status
+        d = self.fake_iteration(1)
+        vp = {"width": 1280, "height": 900}
+        (d / "snapshot.json").write_text(json.dumps({"capture": {"viewport": vp}}), encoding="utf-8")
+        self.rec(1)
+        cfg = self.root / ".forge-ui" / "config.yaml"
+        cfg.write_text("verify:\n  viewport: {width: 390, height: 844}\n", encoding="utf-8")
+        self.assertIn("390×844", self.opened()["nextStep"])
+        self.assertIn("1280×900", str(VG.check(self.root, self.TB.TRACK)["problems"]))
+        manifest = TR.load(self.root, self.TB.TRACK)
+        view, warnings, _ = status.frame_status(self.root, manifest, TR.get_frame(manifest, "main"))
+        self.assertEqual(view["verifiedViewport"], vp)
+        self.assertIn("390×844", str(warnings))
+
+    def test_interrupted_skipped_code_and_e2e(self):
+        d = self.fake_iteration(1, code="skipped", code_defects=[defect("bad", "critical")])
+        with self.assertRaisesRegex(T.ToolError, "code-defects"):
+            self.rec(1)
+        self.fake_iteration(1, code="skipped")
+        self.rec(1)
+        second = self.verify / "iter-2"
+        second.mkdir()
+        (second / "e2e-defects.json").write_text(json.dumps({"defects": [defect("test")]}), encoding="utf-8")
+        self.assertEqual(self.opened()["unrecordedIterations"], [2])
+        self.assertTrue(VG.check(self.root, self.TB.TRACK)["problems"])
+        self.fake_iteration(2)
+        with self.assertRaisesRegex(T.ToolError, "e2e-summary"):
+            self.rec(2)
+
+    def test_capture_must_match_target_recipe_and_compared_snapshot(self):
+        from forge_ui.verify import evidence
+        manifest = TR.load(self.root, self.TB.TRACK)
+        recipe = {"actions": [{"verb": "click", "selector": "#change"}]}
+        url = "http://localhost/page"
+        TR.upsert_frame(manifest, "main", url=url, open=recipe)
+        TR.save(self.root, manifest)
+        paths = TR.frame_paths(self.root, manifest, "main")
+        d = self.fake_iteration(1)
+        args = {"track": self.TB.TRACK, "iterationDir": d.relative_to(self.root).as_posix()}
+        snap = snapshot(["Заголовок", "Описание"])
+        snap["inputs"] = evidence.measurement(self.root, manifest, "main", paths)
+        for target, actions in [(url + "/other", recipe), (url, {}), (url, recipe)]:
+            snap["capture"] = {"fingerprint": "captured", "url": target, "recipe": actions}
+            (d / "snapshot.json").write_text(json.dumps(snap), encoding="utf-8")
+            T.call("forge_ui_verify_compare", self.root, args)
+            if target != url or actions != recipe:
+                with self.assertRaisesRegex(T.ToolError, "манифест"):
+                    self.rec(1)
+        snap["capture"]["waitMs"] = 9000
+        (d / "snapshot.json").write_text(json.dumps(snap), encoding="utf-8")
+        self.assertIn("повтори forge_ui_verify_compare", self.opened()["nextStep"])
+        with self.assertRaisesRegex(T.ToolError, "повтори forge_ui_verify_compare"):
+            self.rec(1)
+        T.call("forge_ui_verify_compare", self.root, args)
+        self.assertTrue(self.rec(1)["clean"])
+        args["iterationDir"] = args["iterationDir"].replace("iter-1", "ITER-1")
+        with self.assertRaises(T.ToolError):
+            T.call("forge_ui_verify_compare", self.root, args)
+
+    def test_browser_probes_and_recapture_cannot_close_the_iteration(self):
+        from test_screenshot import Site, skip_without_browser
+        skip_without_browser(self)
+        site = Site()
+        self.addCleanup(site.close)
+        html = '<main id="root"><h1 id="title">Заголовок</h1><p>Описание</p></main>'
+        other = site.put(html)
+        url = site.put(html + """<button id="change" onclick="document.getElementById('title').textContent='Ошибка'">Change</button>""")
+        manifest = TR.load(self.root, self.TB.TRACK)
+        recipe = {"clipSelector": "#root", "actions": [{"verb": "click", "selector": "#change"}]}
+        TR.upsert_frame(manifest, "main", url=url, open=recipe)
+        TR.save(self.root, manifest)
+        args = {"track": self.TB.TRACK, "iterationDir": self.opened()["iterationDir"]}
+
+        def shoot(target, wait, **opening):
+            result = T.call("forge_ui_screenshot", self.root, dict(args, url=target, waitMs=wait, **opening))
+            self.assertTrue(result["ready"])
+
+        for target in (other, url):
+            shoot(target, 5000, clipSelector="#root")
+            T.call("forge_ui_verify_compare", self.root, args)
+            with self.assertRaisesRegex(T.ToolError, "манифест"):
+                self.rec(1)
+        shoot(url, 5000, **recipe)
+        T.call("forge_ui_verify_compare", self.root, args)
+        shoot(url, 6000, **recipe)
+        with self.assertRaisesRegex(T.ToolError, "повтори forge_ui_verify_compare"):
+            self.rec(1)
+        T.call("forge_ui_verify_compare", self.root, args)
+        self.assertFalse(self.rec(1)["clean"])
+
+    def test_changed_target_and_recorded_comparison(self):
+        d = self.fake_iteration(1)
+        (d / "snapshot.json").write_text(json.dumps(snapshot(["Заголовок", "Описание"])), encoding="utf-8")
+        args = {"track": self.TB.TRACK, "iterationDir": d.relative_to(self.root).as_posix()}
+        T.call("forge_ui_verify_compare", self.root, args)
+        manifest = TR.load(self.root, self.TB.TRACK)
+        TR.upsert_frame(manifest, "main", url="http://localhost/new")
+        TR.save(self.root, manifest)
+        self.assertIn("forge_ui_screenshot", self.opened()["nextStep"])
+        with self.assertRaisesRegex(T.ToolError, "входы изменились"):
+            self.rec(1)
+        T.call("forge_ui_verify_compare", self.root, args)
+        self.rec(1)
+        with self.assertRaisesRegex(T.ToolError, "уже записана"):
+            T.call("forge_ui_verify_compare", self.root, args)
+
+    def test_decision_scope_recipe_and_incomplete_history(self):
+        self.fake_iteration(1, compare="defects", defects=[defect("a", "critical")])
+        self.write_decisions([{"id": "a", "verdict": "false_positive"}])
+        self.rec(1)
+        self.assertFalse(VG.check(self.root, self.TB.TRACK)["problems"])
+        self.write_decisions([{"id": "a", "verdict": "fix"}])
+        self.assertTrue(VG.check(self.root, self.TB.TRACK)["problems"])
+        self.write_decisions([{"id": "a", "verdict": "false_positive"}])
+        from forge_ui.verify import evidence
+        manifest = TR.load(self.root, self.TB.TRACK)
+        frame = TR.get_frame(manifest, "main")
+        paths = TR.frame_paths(self.root, manifest, "main")
+        last = self.state()["history"][-1]
+        for key, value in [("scope", "page"), ("open", {"actions": [{"click": "#other"}]})]:
+            frame[key] = value
+            self.assertTrue(evidence.changed(self.root, manifest, "main", paths, last))
+            del frame[key]
+        for key in ("inputs", "iteration"):
+            item = last.copy()
+            del item[key]
+            self.assertTrue(evidence.problem(self.root, manifest, "main", paths, [item]))
+
 
 
 class Numbering(World):
@@ -167,9 +413,9 @@ class Numbering(World):
 
     def test_errors(self):
         with self.assertRaises(T.ToolError):
-            T.call("daiver_verify_state", self.root, {"track": "NOPE-1"})
+            T.call("forge_ui_verify_state", self.root, {"track": "NOPE-1"})
         with self.assertRaises(T.ToolError):
-            T.call("daiver_verify_state", self.root, {})
+            T.call("forge_ui_verify_state", self.root, {})
         self.state_path().write_text("не json", encoding="utf-8")
         with self.assertRaises(T.ToolError) as cm:
             self.opened()
@@ -181,7 +427,7 @@ class RecordValidation(World):
         self.fake_iteration(1)
         for bad in ({"compare": "pass"}, {**{"compare": "pass", "code": "pass", "visualDiff": "pass", "review": "pass", "e2e": "pass"}, "structural": "pass"}):
             with self.assertRaises(T.ToolError) as cm:
-                T.call("daiver_verify_state_record", self.root, {"track": self.TB.TRACK, "iteration": 1, "gates": bad})
+                T.call("forge_ui_verify_state_record", self.root, {"track": self.TB.TRACK, "iteration": 1, "gates": bad})
             self.assertIn("ровно пять", str(cm.exception))
         with self.assertRaises(T.ToolError) as cm:
             self.rec(1, gates={"e2e": "maybe"})
@@ -479,8 +725,10 @@ class Decisions(World):
 
 class Report(World):
     def second_frame(self):
+        from forge_ui import layout
         m = TR.load(self.root, self.TB.TRACK)
         TR.upsert_frame(m, "second", frameUrl="https://pixso.example/b?item-id=1:1")
+        layout.migrate(self.root, self.TB.TRACK, TR.get_frame(m, "main"))
         TR.save(self.root, m)
 
     def text(self):
@@ -554,6 +802,67 @@ class Report(World):
 
 
 class Gate(World):
+    def test_missing_or_inconsistent_defects_cannot_be_recorded_as_clean(self):
+        for source in ("compare", "code"):
+            for raw in (None, "{", '{"defects":[]}', '{"defects":[null]}'):
+                with self.subTest(source=source, raw=raw):
+                    d = self.fake_iteration(1, compare="defects", defects=[defect("a")],
+                                            code="fail", code_defects=[defect("b", "critical")])
+                    target = d / ("defects.json" if source == "compare" else "code-defects.json")
+                    if raw is None:
+                        target.unlink()
+                    else:
+                        target.write_text(raw, encoding="utf-8")
+                    with self.assertRaisesRegex(T.ToolError, "defects.json"):
+                        self.rec(1)
+                    self.assertTrue(VG.check(self.root, self.TB.TRACK)["problems"])
+        d = self.fake_iteration(1, compare="defects", defects=[defect("a")])
+        (d / "compare-summary.json").write_text('{"status":"defects","counts":{"defects":2}}', encoding="utf-8")
+        with self.assertRaisesRegex(T.ToolError, "defects.json"):
+            self.rec(1)
+
+    def test_gate_refuses_empty_tracks_and_corrupt_history(self):
+        TR.save(self.root, TR.new_manifest("EMPTY-1"))
+        self.assertTrue(VG.check(self.root, "EMPTY-1")["problems"])
+        for last in (None, {"clean": 1}, {"clean": "true"}):
+            with self.subTest(last=last):
+                (self.track_dir / "verify-state.json").write_text(json.dumps({"history": [last]}), encoding="utf-8")
+                self.assertIn("verify-state.json", VG.check(self.root, self.TB.TRACK)["problems"][0])
+
+    def test_completed_followups_must_be_recorded_in_the_order_opened(self):
+        self.fake_iteration(1)
+        self.rec(1)
+        self.opened()
+        self.assertFalse(VG.check(self.root, self.TB.TRACK)["problems"])
+        self.fake_iteration(2, compare="hard-gate-fail")
+        self.fake_iteration(3)
+        self.assertEqual(self.opened()["unrecordedIterations"], [2, 3])
+        self.assertTrue(VG.check(self.root, self.TB.TRACK)["problems"])
+        with self.assertRaisesRegex(T.ToolError, "итерацию 2"):
+            self.rec(3)
+        self.assertFalse(self.rec(2)["clean"])
+        self.assertTrue(self.rec(3)["clean"])
+        self.assertFalse(VG.check(self.root, self.TB.TRACK)["problems"])
+
+    def test_verification_is_bound_to_build_contents_and_implementation(self):
+        output = self.root / "screen.tsx"
+        output.write_bytes(b"first")
+        (self.track_dir / "build-state.json").write_text(
+            '{"sections":[{"status":"done","outputs":["screen.tsx"]}]}', encoding="utf-8")
+        self.fake_iteration(1)
+        self.rec(1)
+        self.assertFalse(VG.check(self.root, self.TB.TRACK)["problems"])
+        output.write_bytes(b"second")
+        self.assertTrue(VG.check(self.root, self.TB.TRACK)["problems"])
+        report = VR.render(self.root, TR.load(self.root, self.TB.TRACK))
+        self.assertIn("Требуется проверка", report)
+        self.assertIn("Итерация 1", report)
+        output.write_bytes(b"first")
+        self.assertFalse(VG.check(self.root, self.TB.TRACK)["problems"])
+        T.call("forge_ui_track_manifest", self.root, {"track": self.TB.TRACK, "set": {"implementation": {"url": "http://localhost/new"}}})
+        self.assertTrue(VG.check(self.root, self.TB.TRACK)["problems"])
+        self.assertTrue(self.state()["history"][0]["clean"])
+
     def run_gate(self):
         return subprocess.run([sys.executable, "-X", "utf8", str(GATE), "verify", "--project", str(self.root), "--feature", self.TB.TRACK],
                               capture_output=True, text=True, encoding="utf-8", timeout=60)
@@ -601,10 +910,10 @@ class Gate(World):
         self.assertEqual(res["frames"], {"main": "unreadable"})
 
     def test_status_ladder_still_reads_what_record_writes(self):
-        from daiver import status as STS
+        from forge_ui import status as STS
         self.fake_iteration(1, compare="clean")
         self.rec(1)
-        text = json.dumps(T.call("daiver_status", self.root, {}), ensure_ascii=False)
+        text = json.dumps(T.call("forge_ui_status", self.root, {}), ensure_ascii=False)
         self.assertIn("iterations", text, "лестница (1.10) читает history[].clean — запись её контракт не ломает")
 
 

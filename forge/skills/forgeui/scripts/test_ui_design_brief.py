@@ -3,7 +3,7 @@
 
 Бриф — guidance для слабой модели; то, что обязано держаться, держат инструменты и гейты. Поэтому здесь не оценивается текст, а
 проверяется, что он НЕ ВРЁТ о коде и не оставляет модели невыполнимых команд:
-  • каждое `daiver_*` в брифе — зарегистрированный инструмент; в записях вызова `daiver_x(a, b)` каждый аргумент есть в схеме
+  • каждое `forge_ui_*` в брифе — зарегистрированный инструмент; в записях вызова `forge_ui_x(a, b)` каждый аргумент есть в схеме
     инструмента и названы все обязательные (модель копирует вызов как есть; опечатка в имени — отказ в бою);
   • бриф ui-design называет все инструменты шага (обрубок брифа не проходит) и не называет инструменты, которых ещё нет
     (verify — следующие задачи; инструмента подписи плана не будет никогда: подпись — согласие человека). Бриф ui-build (§4) живёт в
@@ -15,7 +15,7 @@
     зарегистрированы в forge_events;
   • причина останова `blocked` — константа движка; статусы JSON, которые бриф разрешает субагенту, разобраны оркестратором (§3.1);
     виды вопросов (`kind`) — те, что оркестратор умеет задать и обработать (в том числе подпись плана, 2.6);
-  • путь, который бриф предлагает для выгрузки DSL (`.daiver/inbox/…`), принимает `daiver_pixso_pull`;
+  • путь, который бриф предлагает для выгрузки DSL (`.forge-ui/inbox/…`), принимает `forge_ui_pixso_pull`;
   • длина: бриф читает слабая модель, поэтому файл и раздел §3 ограничены (растёт — выноси проверки в код, а не в текст).
 Что НЕ проверяется: понимает ли слабая модель формулировки — это боевой прогон (X.4, чек-лист шага).
 """
@@ -37,22 +37,22 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(FORGE / "hooks"))
 
 import forge_events as FE  # noqa: E402
-from daiver import ds_lookup as DL  # noqa: E402
-from daiver import plan_contract as PC  # noqa: E402
-from daiver import resolution_report as RR  # noqa: E402
-from daiver import tools as T  # noqa: E402
+from forge_ui import ds_lookup as DL  # noqa: E402
+from forge_ui import plan_contract as PC  # noqa: E402
+from forge_ui import resolution_report as RR  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
 
 SKILL = HERE.parent / "SKILL.md"
 FIXTURE = HERE.parent / "fixtures" / "pixso-modal" / "dsl.json"
 TEXT = SKILL.read_text(encoding="utf-8")
 
 # инструменты, без которых шаг ui-design не пройти: бриф обязан их назвать
-STEP_TOOLS = ("daiver_status", "daiver_pixso_pull", "daiver_track_manifest", "daiver_normalize", "daiver_svg_assets",
-              "daiver_outline", "daiver_ds_inventory", "daiver_ds_requirements", "daiver_ds_lookup", "daiver_ds_details",
-              "daiver_resolve_candidates", "daiver_resolve_query", "daiver_resolve_finalize", "daiver_resolve_report",
-              "daiver_source_nodes", "daiver_map_append", "daiver_plan_write", "daiver_plan_contract", "daiver_frame_states",
-              "daiver_frame_baseline", "daiver_propose_sources")
-MAX_FILE_LINES = 365                            # 320 → 345: шаг ui-build (3.2, §4 — до 52 строк); 345 → 350: daiver_screenshot (4.2); 350 → 360: цикл ui-verify (4.8, §5); 360 → 365: прогон и директива (7.1, §0); рост дальше — выноси в код
+STEP_TOOLS = ("forge_ui_status", "forge_ui_pixso_pull", "forge_ui_track_manifest", "forge_ui_normalize", "forge_ui_svg_assets",
+              "forge_ui_outline", "forge_ui_ds_inventory", "forge_ui_ds_requirements", "forge_ui_ds_lookup", "forge_ui_ds_details",
+              "forge_ui_resolve_candidates", "forge_ui_resolve_query", "forge_ui_resolve_finalize", "forge_ui_resolve_report",
+              "forge_ui_source_nodes", "forge_ui_map_append", "forge_ui_plan_write", "forge_ui_plan_contract", "forge_ui_frame_states",
+              "forge_ui_frame_baseline", "forge_ui_propose_sources")
+MAX_FILE_LINES = 365                            # 320 → 345: шаг ui-build (3.2, §4 — до 52 строк); 345 → 350: forge_ui_screenshot (4.2); 350 → 360: цикл ui-verify (4.8, §5); 360 → 365: прогон и директива (7.1, §0); рост дальше — выноси в код
 MAX_STEP_LINES = 110                            # шаг вырос на план, контракт и подпись (2.6): 8 → 10 пунктов
 
 
@@ -84,14 +84,14 @@ def substitute(cmd: str, root: Path) -> str:
 
 
 class Tools(unittest.TestCase):
-    def test_every_daiver_name_in_the_brief_is_a_registered_tool(self):
-        names = set(re.findall(r"\bdaiver_[a-z_]+\b", LIVE))
+    def test_every_forge_ui_name_in_the_brief_is_a_registered_tool(self):
+        names = set(re.findall(r"\bforge_ui_[a-z_]+\b", LIVE))
         self.assertTrue(names)
         self.assertEqual(sorted(n for n in names if n not in T.TOOLS), [],
                          "бриф называет инструменты, которых нет (verify — следующие задачи)")
 
     def test_call_records_use_schema_arguments_and_name_the_required_ones(self):
-        calls = re.findall(r"`(daiver_[a-z_]+)\(([^`()]*)\)`", STEP)
+        calls = re.findall(r"`(forge_ui_[a-z_]+)\(([^`()]*)\)`", STEP)
         documented = {name for name, _ in calls}
         self.assertEqual(documented - set(STEP_TOOLS), set(), "вызов записан, а в списке инструментов шага его нет")
         self.assertGreaterEqual(len(documented), 13, sorted(documented))
@@ -107,8 +107,8 @@ class Tools(unittest.TestCase):
     def test_the_step_names_every_tool_it_needs_and_no_future_ones(self):
         for tool in STEP_TOOLS:
             self.assertTrue(tool in STEP, f"бриф ui-design не называет {tool}")
-        self.assertTrue("daiver_plan_sign" not in LIVE, "daiver_plan_sign: инструмента нет и не будет — подпись это согласие человека")
-        for tool in ("daiver_verify_compare", "daiver_screenshot"):    # на ui-design — только захват базы существующей страницы (6.4)
+        self.assertTrue("forge_ui_plan_sign" not in LIVE, "forge_ui_plan_sign: инструмента нет и не будет — подпись это согласие человека")
+        for tool in ("forge_ui_verify_compare", "forge_ui_screenshot"):    # на ui-design — только захват базы существующей страницы (6.4)
             lines = [ln for ln in STEP.splitlines() if tool in ln]
             self.assertTrue(lines, tool)
             for ln in lines:
@@ -153,9 +153,9 @@ class Commands(unittest.TestCase):
         self.assertIn("ui-map-<KEY>", keys)
         self.assertIn("ui-plan-<KEY>", keys)
         bound = keys["ui-resolve-<KEY>"]
-        self.assertIn(f"--bind-file .daiver/tracks/<KEY>/{RR.REPORT_NAME}", bound,
+        self.assertIn(f"--bind-file .forge-ui/tracks/<KEY>/{RR.REPORT_NAME}", bound,
                       "подтверждение привязано к отчёту, который строит движок")
-        self.assertIn(f"--bind-file .daiver/tracks/<KEY>/{PC.LOCK_NAME}", keys["ui-plan-<KEY>"],
+        self.assertIn(f"--bind-file .forge-ui/tracks/<KEY>/{PC.LOCK_NAME}", keys["ui-plan-<KEY>"],
                       "подпись привязана к lock плана, который строит движок: без привязки она пережила бы любую правку плана")
 
     def test_consent_classes_named_in_the_brief_are_registered(self):
@@ -170,7 +170,7 @@ class Commands(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        report = root / ".daiver" / "tracks" / "STOR-1" / RR.REPORT_NAME
+        report = root / ".forge-ui" / "tracks" / "STOR-1" / RR.REPORT_NAME
         report.parent.mkdir(parents=True)
         report.write_text("# отчёт\n", encoding="utf-8")
         (report.parent / PC.LOCK_NAME).write_text("{}\n", encoding="utf-8")
@@ -201,7 +201,7 @@ class Commands(unittest.TestCase):
         argv = shlex.split(substitute(cmds[0], root))
         inner = argv.index("--cmd") + 1
         self.assertTrue(argv[inner].startswith("python3 "), argv[inner])
-        argv[inner] = f"{sys.executable} -X utf8 " + argv[inner][len("python3 "):]       # тот же интерпретатор, что у теста
+        argv[inner] = f'"{Path(sys.executable).as_posix()}" -X utf8 ' + argv[inner][len("python3 "):]  # portable, quoted POSIX shell path
         r = subprocess.run([sys.executable, "-X", "utf8"] + argv[1:], capture_output=True, text=True, encoding="utf-8", timeout=120)
         self.assertEqual(r.returncode, 1, f"{r.stdout}\n{r.stderr}")                  # 2 — раннер отказал команде
         self.assertIn("ui-design: FAILED", r.stdout)
@@ -233,17 +233,17 @@ class Statuses(unittest.TestCase):
         for kind in ("map-rule", "confirm-resolutions", "plan-question", "sign-plan"):
             self.assertIn(f'kind:"{kind}"', STEP)
             self.assertIn(f"`{kind}`", section("### 3.1", "## 4. Сборка"))
-        desc = T.TOOLS["daiver_plan_contract"]["description"]
+        desc = T.TOOLS["forge_ui_plan_contract"]["description"]
         for word in ("ask", "record", "toSign", "planUncertainty"):
             self.assertIn(word, desc, f"инструмент контракта не говорит про {word}, а бриф на него ссылается")
-        desc = T.TOOLS["daiver_resolve_report"]["description"]
+        desc = T.TOOLS["forge_ui_resolve_report"]["description"]
         self.assertIn("toConfirm", desc)
         self.assertIn("proposals", desc)
 
 
 class Paths(unittest.TestCase):
     def test_the_dsl_path_the_brief_suggests_is_accepted_by_the_pull_tool(self):
-        m = re.search(r"`(\.daiver/inbox/[^`]+)`", STEP)
+        m = re.search(r"`(\.forge-ui/inbox/[^`]+)`", STEP)
         self.assertTrue(m, "бриф предлагает путь для выгрузки DSL")
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -251,10 +251,10 @@ class Paths(unittest.TestCase):
         target = root / m.group(1).replace("<кадр>", "main")
         target.parent.mkdir(parents=True)
         shutil.copyfile(str(FIXTURE), str(target))
-        out = T.call("daiver_pixso_pull", root, {"track": "STOR-1", "dslPath": target.relative_to(root).as_posix(),
+        out = T.call("forge_ui_pixso_pull", root, {"track": "STOR-1", "dslPath": target.relative_to(root).as_posix(),
                                                  "frameUrl": "https://pixso.example/a?item-id=2:153702", "frame": "main"})
         self.assertTrue(out.get("ok", True), out)
-        self.assertTrue((root / ".daiver" / "tracks" / "STOR-1" / "track.yaml").is_file())
+        self.assertTrue((root / ".forge-ui" / "tracks" / "STOR-1" / "track.yaml").is_file())
 
 
 class Length(unittest.TestCase):

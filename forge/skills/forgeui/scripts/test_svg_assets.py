@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_svg_assets.py — daiver_svg_assets: арты кадра ↔ файлы .svg (задача 1.6; спека §13.5 п.6; QG U23, N6; INV B7).
+"""test_svg_assets.py — forge_ui_svg_assets: арты кадра ↔ файлы .svg (задача 1.6; спека §13.5 п.6; QG U23, N6; INV B7).
 
 Пинит: список артов из канона кадра и `missingArt`; регистрацию экспорта Pixso как `<кадр>/assets/<slug>.svg`
 (идемпотентна: повтор — `unchanged` без перезаписи; другой файл — `replaced`); отказы — slug вне канона,
@@ -23,14 +23,14 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from daiver import canon as C  # noqa: E402
-from daiver import svg_assets as SA  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
+from forge_ui import canon as C  # noqa: E402
+from forge_ui import svg_assets as SA  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
 
 URL = "https://pixso.example/a?item-id=2:1"
 TRACK = "STOR-100"
-ASSETS = ".daiver/tracks/STOR-100/assets"
+ASSETS = ".forge-ui/tracks/STOR-100/assets"
 WHITE = {"type": "SOLID", "color": {"r": 255, "g": 255, "b": 255, "a": 1}}
 
 
@@ -78,8 +78,8 @@ class Env(unittest.TestCase):
 
     def build(self, doc=None):
         (self.root / "dsl.json").write_text(json.dumps(doc or dsl_doc(), ensure_ascii=False), encoding="utf-8")
-        T.call("daiver_pixso_pull", self.root, {"track": TRACK, "dslPath": "dsl.json", "frameUrl": URL})
-        return T.call("daiver_normalize", self.root, {"track": TRACK})
+        T.call("forge_ui_pixso_pull", self.root, {"track": TRACK, "dslPath": "dsl.json", "frameUrl": URL})
+        return T.call("forge_ui_normalize", self.root, {"track": TRACK})
 
     def put(self, rel, text=None, data=None) -> str:
         p = self.root / rel
@@ -91,7 +91,7 @@ class Env(unittest.TestCase):
         return rel
 
     def call(self, **kw):
-        return T.call("daiver_svg_assets", self.root, dict({"track": TRACK}, **kw))
+        return T.call("forge_ui_svg_assets", self.root, dict({"track": TRACK}, **kw))
 
     def refusal(self, **kw) -> str:
         with self.assertRaises(T.ToolError) as cm:
@@ -99,7 +99,7 @@ class Env(unittest.TestCase):
         return str(cm.exception)
 
     def config(self, text):
-        self.put(".daiver/config.yaml", text)
+        self.put(".forge-ui/config.yaml", text)
 
     def package(self, deps=None, dev=None):
         self.put("package.json", json.dumps({"dependencies": deps or {}, "devDependencies": dev or {}}))
@@ -133,19 +133,19 @@ class Listing(Env):
         self.assertEqual((out["arts"], out["missingArt"], out["next"]), ([], [], "в кадре нет артов — .svg не нужны"))
 
     def test_refuses_without_a_track_or_a_canon(self):
-        self.assertIn("daiver_pixso_pull", self.refusal())
+        self.assertIn("forge_ui_pixso_pull", self.refusal())
         (self.root / "dsl.json").write_text(json.dumps(dsl_doc()), encoding="utf-8")
-        T.call("daiver_pixso_pull", self.root, {"track": TRACK, "dslPath": "dsl.json", "frameUrl": URL})
-        self.assertIn("daiver_normalize", self.refusal())
+        T.call("forge_ui_pixso_pull", self.root, {"track": TRACK, "dslPath": "dsl.json", "frameUrl": URL})
+        self.assertIn("forge_ui_normalize", self.refusal())
 
     def test_broken_canon_is_named(self):
         self.build()
-        (self.root / ".daiver/tracks/STOR-100/visual-requirements.canonical.json").write_text("{", encoding="utf-8")
+        (self.root / ".forge-ui/tracks/STOR-100/visual-requirements.canonical.json").write_text("{", encoding="utf-8")
         self.assertIn("не читается", self.refusal())
 
     def test_stale_canon_is_warned(self):
         self.build()
-        path = self.root / ".daiver/tracks/STOR-100/visual-requirements.canonical.json"
+        path = self.root / ".forge-ui/tracks/STOR-100/visual-requirements.canonical.json"
         env = json.loads(path.read_text(encoding="utf-8"))
         env["stats"]["sourceSha256"] = "0" * 64
         C.write_canonical(path, env)
@@ -375,7 +375,7 @@ class Module(Env):
         with tempfile.TemporaryDirectory() as other:
             self.assertIn("вне репозитория", self.refusal(slug="logo", moduleDir=str(Path(other) / "m")))
         self.config("project:\n  outputDir: .\n")
-        for bad in (".git/x", ".daiver/x", "node_modules/x"):
+        for bad in (".git/x", ".forge-ui/x", "node_modules/x"):
             self.assertIn("служебном каталоге", self.refusal(slug="logo", moduleDir=bad), bad)
         self.assertEqual(self.call(slug="logo", moduleDir=".")["module"]["dir"], ".", "корень outputDir допустим")
 
@@ -466,7 +466,7 @@ class Helpers(unittest.TestCase):
 # ── реестр инструментов и сводка normalize ───────────────────────────────────
 class Registry(Env):
     def test_tool_schema(self):
-        tool = T.TOOLS["daiver_svg_assets"]
+        tool = T.TOOLS["forge_ui_svg_assets"]
         self.assertEqual(sorted(tool["schema"]["properties"]), ["frame", "moduleDir", "slug", "svgPath", "track"])
         self.assertEqual((tool["schema"]["required"], tool["schema"]["additionalProperties"]), (["track"], False))
         self.assertIn("рисовать руками", tool["description"])
@@ -476,10 +476,10 @@ class Registry(Env):
         self.assertEqual(out["art"], {"count": 2, "missingArt": ["hero-banner", "logo"], "next": SA.NEXT_MISSING})
         self.assertEqual(out["stats"]["art"]["arts"], 2)
         self.call(slug="hero-banner", svgPath=self.put("exports/hero.svg"))
-        again = T.call("daiver_normalize", self.root, {"track": TRACK})
+        again = T.call("forge_ui_normalize", self.root, {"track": TRACK})
         self.assertEqual(again["art"], {"count": 2, "missingArt": ["logo"], "next": SA.NEXT_MISSING})
         self.call(slug="logo", svgPath=self.put("exports/logo.svg"))
-        done = T.call("daiver_normalize", self.root, {"track": TRACK})
+        done = T.call("forge_ui_normalize", self.root, {"track": TRACK})
         self.assertEqual(done["art"], {"count": 2, "missingArt": []})
 
     def test_normalize_without_arts_has_no_art_key(self):
@@ -487,9 +487,9 @@ class Registry(Env):
 
     def test_slugs_are_stable_across_repeated_normalize(self):
         self.build()
-        path = self.root / ".daiver/tracks/STOR-100/visual-requirements.canonical.json"
+        path = self.root / ".forge-ui/tracks/STOR-100/visual-requirements.canonical.json"
         first = path.read_bytes()
-        T.call("daiver_normalize", self.root, {"track": TRACK})
+        T.call("forge_ui_normalize", self.root, {"track": TRACK})
         self.assertEqual(path.read_bytes(), first, "канон побайтно тот же (F5)")
         self.assertEqual([a["slug"] for a in self.call()["arts"]], ["hero-banner", "logo"])
 

@@ -1,8 +1,8 @@
 """test_visual_diff.py — эталонный рендер и пиксельный дифф (задача 5.1, спека §14.6, INV-F17, QG-N15).
 
-Пинит: `render_html` из канона (стампы `data-daiver-id`; арт из .svg или помеченный блок, а не серый бокс; инстанс с неатрибутированным боксом — ограничен;
-слоты-плейсхолдеры помечены; кавычка в имени шрифта не роняет хвост style; экранирование; детерминизм); `daiver_render_reference` в настоящем Chrome (reference.png
-ровно размера кадра, reference-snapshot.json со стампами); `daiver_visual_diff`: порт pixelmatch против независимого эталона на Python (те же числа diff / antialiased
+Пинит: `render_html` из канона (стампы `data-forge_ui-id`; арт из .svg или помеченный блок, а не серый бокс; инстанс с неатрибутированным боксом — ограничен;
+слоты-плейсхолдеры помечены; кавычка в имени шрифта не роняет хвост style; экранирование; детерминизм); `forge_ui_render_reference` в настоящем Chrome (reference.png
+ровно размера кадра, reference-snapshot.json со стампами); `forge_ui_visual_diff`: порт pixelmatch против независимого эталона на Python (те же числа diff / antialiased
 на структурных и случайных парах), идентичные → 0, известный сдвиг → зона где ждали, разные размеры → подложка на белое, ПРОЦЕНТ как процент, обрезка по frameBox, выбор goal /
 reference, зоны, объяснённые compare; N15 — ненулевой дифф при пустых дефектах дефектов не делает и гейт не валит. PNG пишет stdlib-кодировщик `_testkit`. Тесты с
 браузером — skip без Chrome (FORGEUI_TEST_REQUIRE_BROWSER=1 — провал).
@@ -19,12 +19,12 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _testkit as K  # noqa: E402
-from daiver import image as IMG  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver.browser import cdp as CD  # noqa: E402
-from daiver.verify import reference as RF  # noqa: E402
-from daiver.verify import visual_diff as VD  # noqa: E402
+from forge_ui import image as IMG  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui.browser import cdp as CD  # noqa: E402
+from forge_ui.verify import reference as RF  # noqa: E402
+from forge_ui.verify import visual_diff as VD  # noqa: E402
 from test_screenshot import skip_without_browser  # noqa: E402
 from test_verify_state import World  # noqa: E402
 
@@ -160,7 +160,7 @@ class Pure(unittest.TestCase):
         self.assertIn("нет картинки дизайна", str(cm.exception))
         with self.assertRaises(VD.VisualDiffError) as cm:
             VD.pick_target({}, Path("/nonexistent"), "reference", True)
-        self.assertIn("daiver_render_reference", str(cm.exception))
+        self.assertIn("forge_ui_render_reference", str(cm.exception))
         with self.assertRaises(VD.VisualDiffError):
             VD.pick_target({}, Path("/nonexistent"), None, False)
         self.assertEqual(VD.pick_target({}, Path("/nonexistent"), None, True), "goal")
@@ -180,15 +180,15 @@ class Render(unittest.TestCase):
     """HTML из канона — без браузера."""
 
     def env(self, root):
-        return {"daiver": {"version": "0", "role": "canonical", "sourceFormat": "pixso"}, "root": root}
+        return {"forge_ui": {"version": "0", "role": "canonical", "sourceFormat": "pixso"}, "root": root}
 
     def test_stamps_text_and_escaping(self):
         root = {"id": "1:1", "kind": "frame", "size": {"w": 300, "h": 100}, "layout": {"direction": "column", "gap": 8, "padding": {"top": 4, "right": 4, "bottom": 4, "left": 4}},
                 "children": [{"id": "1:2", "kind": "text", "text": "<script>alert('х')</script> & «ёлка»", "font": {"family": "Inter", "size": 14, "weight": 600},
                               "color": "rgba(1, 2, 3, 1)"}]}
         html_, info = RF.render_html(self.env(root))
-        self.assertIn('data-daiver-id="1:1"', html_)
-        self.assertIn('data-daiver-id="1:2"', html_)
+        self.assertIn('data-forge_ui-id="1:1"', html_)
+        self.assertIn('data-forge_ui-id="1:2"', html_)
         self.assertNotIn("<script>alert", html_)
         self.assertIn("&lt;script&gt;", html_)
         self.assertIn("«ёлка»", html_)
@@ -206,7 +206,7 @@ class Render(unittest.TestCase):
         self.assertEqual(RF.family("SB Sans Text, Arial"), 'font-family:"SB Sans Text",sans-serif;')
         root = {"id": "r", "kind": "frame", "size": {"w": 10, "h": 10}, "children": [{"id": "t", "kind": "text", "text": "ок", "font": {"family": 'X"; background:red; y="'}}]}
         html_, _ = RF.render_html(self.env(root))
-        style = html_.split('data-daiver-id="t" style="')[1].split('">ок</div>')[0]
+        style = html_.split('data-forge_ui-id="t" style="')[1].split('">ок</div>')[0]
         self.assertEqual(style.count("&quot;"), 2, "кавычек в атрибуте ровно пара вокруг имени шрифта")
         self.assertTrue(style.endswith("sans-serif;"))
         self.assertIn('">ок</div>', html_, "текст после style на месте")
@@ -218,14 +218,14 @@ class Render(unittest.TestCase):
         html_, info = RF.render_html(self.env(root), lambda slug: None)
         self.assertEqual(info["missingArt"], ["hero"])
         self.assertEqual(info["markedBlocks"], 3)
-        self.assertIn('data-daiver-marked="art: hero"', html_)
+        self.assertIn('data-forge_ui-marked="art: hero"', html_)
         self.assertIn(">art: hero</div>", html_)
         self.assertIn("outline:1px dashed #d0f", html_)
         self.assertNotIn("#ccc", html_)
         html_, info = RF.render_html(self.env(root), lambda slug: b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/>" if slug == "hero" else None)
         self.assertIn("data:image/svg+xml;base64,", html_)
         self.assertEqual((info["missingArt"], info["markedBlocks"]), ([], 2))
-        self.assertIn('<img data-daiver-id="a1"', html_)
+        self.assertIn('<img data-forge_ui-id="a1"', html_)
 
     def test_an_unattributed_instance_is_bounded_not_pinned_and_placeholders_are_marked(self):
         root = {"id": "r", "kind": "frame", "size": {"w": 200, "h": 100}, "layout": {"direction": "column"}, "children": [
@@ -235,12 +235,12 @@ class Render(unittest.TestCase):
             {"id": "i2", "kind": "instance", "size": {"w": 100, "h": 40}, "component": {"figmaName": "Btn", "origin": "library", "sized": "own", "textProps": {"l": "Ок"}}}]}
         html_, info = RF.render_html(self.env(root))
         self.assertEqual((info["bounded"], info["placeholders"]), (1, 1))
-        i1 = html_[html_.index('data-daiver-id="i1"'):html_.index('data-daiver-id="i2"')]
-        self.assertIn('data-daiver-bounded="1"', i1)
+        i1 = html_[html_.index('data-forge_ui-id="i1"'):html_.index('data-forge_ui-id="i2"')]
+        self.assertIn('data-forge_ui-bounded="1"', i1)
         self.assertNotIn("width:560px", i1, "размер мастера не прибивается")
-        self.assertIn('data-daiver-placeholder="1"', i1)
+        self.assertIn('data-forge_ui-placeholder="1"', i1)
         self.assertIn(">Копия</div>", i1)
-        self.assertIn("width:100px;height:40px;", html_[html_.index('data-daiver-id="i2"'):], "own-размер — заявка экрана, он остаётся")
+        self.assertIn("width:100px;height:40px;", html_[html_.index('data-forge_ui-id="i2"'):], "own-размер — заявка экрана, он остаётся")
         self.assertIn(">Ок</div>", html_, "textProps — слоты без content")
 
     def test_absolute_children_fill_and_occlusion(self):
@@ -251,7 +251,7 @@ class Render(unittest.TestCase):
         self.assertIn("position:absolute;left:10px;top:10px;", html_)
         self.assertIn("width:30px;height:20px;", html_)
         self.assertIn("border-radius:4px 4px 0px 0px;", html_)
-        self.assertNotIn('data-daiver-id="o"', html_)
+        self.assertNotIn('data-forge_ui-id="o"', html_)
         flex = {"id": "f", "kind": "frame", "size": {"w": 300, "h": 40}, "layout": {"direction": "row"}, "children": [
             {"id": "c1", "kind": "frame", "size": {"w": "fill", "h": 10}}, {"id": "c2", "kind": "frame", "size": {"w": 20, "h": "fill"}}]}
         html_, _ = RF.render_html(self.env(flex))
@@ -271,16 +271,16 @@ class Render(unittest.TestCase):
         html_, _ = RF.render_html(self.env(root))
         self.assertNotIn('onload="x', html_)
         self.assertNotIn("</style><", html_.split("<body>")[1])
-        self.assertIn('data-daiver-id="r&quot;x"', html_)
+        self.assertIn('data-forge_ui-id="r&quot;x"', html_)
 
     def test_deterministic_and_real_canon(self):
-        from daiver.ingest import pixso as PX
+        from forge_ui.ingest import pixso as PX
         from test_match import FIXTURE
         env = PX.normalize_doc(json.loads(FIXTURE.read_text(encoding="utf-8")), "sha")
         a, ia = RF.render_html(env)
         b, ib = RF.render_html(env)
         self.assertEqual((a, ia), (b, ib))
-        self.assertEqual(a.count("data-daiver-id"), ia["nodes"] + 2 + 0 if False else a.count("data-daiver-id"))
+        self.assertEqual(a.count("data-forge_ui-id"), ia["nodes"] + 2 + 0 if False else a.count("data-forge_ui-id"))
         for needle in ("2:153702", "2:153703", "22:63141", "2:153704", "Текст12 слово", "border-radius:16px;"):
             self.assertIn(needle, a, needle)
         self.assertEqual(ia["placeholders"], 1, "слот «Текст3» Modal Action — на плейсхолдере")
@@ -316,7 +316,7 @@ class Browser(World):
         TR.save(self.root, m)
 
     def diff(self, **kw):
-        return T.call("daiver_visual_diff", self.root, dict({"track": self.TB.TRACK, "iterationDir": self.it.relative_to(self.root).as_posix()}, **kw))
+        return T.call("forge_ui_visual_diff", self.root, dict({"track": self.TB.TRACK, "iterationDir": self.it.relative_to(self.root).as_posix()}, **kw))
 
     def test_identical_images_are_zero_with_files_and_no_zones(self):
         img = square(64, 48, 10, 10, 12)
@@ -461,7 +461,7 @@ class Browser(World):
     def test_missing_pieces_are_named(self):
         with self.assertRaises(T.ToolError) as cm:
             self.diff()
-        self.assertIn("daiver_screenshot", str(cm.exception))
+        self.assertIn("forge_ui_screenshot", str(cm.exception))
         self.actual(K.png_bytes(5, 5))
         with self.assertRaises(T.ToolError) as cm:
             self.diff(against="goal")
@@ -474,9 +474,9 @@ class Browser(World):
             self.diff()
         self.assertIn("не PNG", str(cm.exception))
         with self.assertRaises(T.ToolError):
-            T.call("daiver_visual_diff", self.root, {"track": self.TB.TRACK, "iterationDir": "src/x"})
+            T.call("forge_ui_visual_diff", self.root, {"track": self.TB.TRACK, "iterationDir": "src/x"})
         with self.assertRaises(T.ToolError):
-            T.call("daiver_visual_diff", self.root, {"track": self.TB.TRACK, "iterationDir": ".daiver/tracks/STOR-100/verify/iter-1", "against": "x"})
+            T.call("forge_ui_visual_diff", self.root, {"track": self.TB.TRACK, "iterationDir": ".forge-ui/tracks/STOR-100/verify/iter-1", "against": "x"})
 
     def test_no_browser_is_a_named_stop_with_a_skipped_gate(self):
         self.actual(K.png_bytes(5, 5))
@@ -495,7 +495,7 @@ class ReferenceInBrowser(World):
 
     def render(self):
         it = self.verify / "iter-1"
-        return it, T.call("daiver_render_reference", self.root, {"track": self.TB.TRACK, "iterationDir": it.relative_to(self.root).as_posix()})
+        return it, T.call("forge_ui_render_reference", self.root, {"track": self.TB.TRACK, "iterationDir": it.relative_to(self.root).as_posix()})
 
     def test_reference_is_rendered_and_snapshotted_at_the_frame_size(self):
         it, r = self.render()
@@ -514,14 +514,14 @@ class ReferenceInBrowser(World):
     def test_reference_is_diffed_against_itself_to_zero_and_pinning_does_not_apply(self):
         it, _ = self.render()
         (it / "actual.png").write_bytes((it / "reference.png").read_bytes())
-        r = T.call("daiver_visual_diff", self.root, {"track": self.TB.TRACK, "iterationDir": it.relative_to(self.root).as_posix(), "against": "reference"})
+        r = T.call("forge_ui_visual_diff", self.root, {"track": self.TB.TRACK, "iterationDir": it.relative_to(self.root).as_posix(), "against": "reference"})
         self.assertEqual((r["diffPixels"], r["diffPercent"]), (0, 0))
 
     def test_a_missing_canon_is_refused_and_the_dir_must_be_under_verify(self):
         with self.assertRaises(T.ToolError):
-            T.call("daiver_render_reference", self.root, {"track": self.TB.TRACK, "iterationDir": "src/x"})
+            T.call("forge_ui_render_reference", self.root, {"track": self.TB.TRACK, "iterationDir": "src/x"})
         with self.assertRaises(T.ToolError):
-            T.call("daiver_render_reference", self.root, {"track": "NOPE-1", "iterationDir": ".daiver/tracks/NOPE-1/verify/i"})
+            T.call("forge_ui_render_reference", self.root, {"track": "NOPE-1", "iterationDir": ".forge-ui/tracks/NOPE-1/verify/i"})
         canon = TR.frame_paths(self.root, TR.load(self.root, self.TB.TRACK), None)["canonical"]
         canon.unlink()
         with self.assertRaises(T.ToolError) as cm:

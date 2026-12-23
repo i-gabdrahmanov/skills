@@ -144,6 +144,9 @@ copy_tree() {  # $1=src-dir  $2=dst-dir (cp -a, не tar: см. память dep
   find "$2" -type f \( -name '*.pyc' -o -name '.DS_Store' \) -delete 2>/dev/null || true
 }
 copy_tree "$SRC/hooks" "$STAGE/hooks"
+if [ "$KIND" = "forge-ui" ]; then
+  copy_tree "$SRC/forge-ui/hooks" "$STAGE/hooks"
+fi
 rm -f "$STAGE/hooks/hooks.json"
 mkdir -p "$STAGE/skills"
 DEPLOYED_SKILLS=""

@@ -56,6 +56,7 @@ APPROVALS_FILE = "approvals.jsonl"
 # state-write-guard'ом, как раньше блокировались каталоги-маркеры.
 PRODUCERS = {
     "origin": "state-recorder",
+    "origin-delivery": "state-recorder",  # второй хук того же шага, не самостоятельное подтверждение
     "gate": "record_gate",
     "judge": "run_judge",
     "override": "override_judge",
@@ -421,6 +422,8 @@ CONSENT_PREFIXES = ("gate-override", "rollback", "skip-judges", "policy-repin",
                     # (привязано к sha256 resolution-report.md). Все четыре — решения, которые
                     # модель не вправе выписать себе сама.
                     "ui-plan", "ui-map", "ui-resolve", "ui-accept",
+                    # ui-dsl-scripts-<F>: обход штатного чтения макета скриптами, только с цитатой пользователя.
+                    "ui-dsl-scripts",
                     # spec-graph: graph-catalog-<K> — каталог узлов и scope (что вообще станет
                     # заметками; до нарезки); graph-edges-<K> — отчёт связей (какие рёбра граф
                     # утверждает); graph-accept-<K> — приёмка графа (после неё пользователь решает

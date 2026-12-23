@@ -1,7 +1,7 @@
 """test_decisions_ingest.py — приём файла решений и ручных меток (задача 5.4, спека §14.10–§14.11, INV-C34, D9, QG-P6).
 
 Пинит: отображение ответов в запись итерации по всем четырём видам (fix с заметкой дословно, skip → declined, false_positive → noise с именем решившего, reported — ручные метки)
-и ту же сводку в ответе `daiver_verify_report`; метка → пункт `source: review`, `zone: vision`, `severity: major`, `problem` = заметка ДОСЛОВНО, `pin` = рамка при `side: impl`
+и ту же сводку в ответе `forge_ui_verify_report`; метка → пункт `source: review`, `zone: vision`, `severity: major`, `problem` = заметка ДОСЛОВНО, `pin` = рамка при `side: impl`
 (`designPin` на макете), `nodeId` → `impl`; метка не блокирует clean (vision) и едет по итерациям со СВОИМ id; метка на несуществующую картинку, метка поверх чужого id и негодная метка
 (пустая заметка, чужая сторона, нечисловая рамка, чужой id) называются поимённо, а не молча теряются; метка другого кадра — в `foreign` и в этом проходе не применяется; позднее
 `decidedAt` выигрывает, при равных кадр сильнее трека; чужая версия схемы — отказ; решение, принятое про другой кадр, — `answeredElsewhere`.
@@ -10,15 +10,16 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _testkit as K  # noqa: E402
-from daiver import tools as T  # noqa: E402
-from daiver import track as TR  # noqa: E402
-from daiver.verify import decisions as DEC  # noqa: E402
+from forge_ui import tools as T  # noqa: E402
+from forge_ui import track as TR  # noqa: E402
+from forge_ui.verify import decisions as DEC  # noqa: E402
 from test_verify_state import World, defect  # noqa: E402
 
 
@@ -168,17 +169,82 @@ class Marks(World):
         self.assertEqual(d["c"]["decision"]["note"], "поправить дословно: отступ 16")
         self.assertFalse(d["d"].get("decision"))
         self.assertEqual(d["user-1-1"]["problem"], mark()["note"])
-        rep = T.call("daiver_verify_report", self.root, {"track": self.TB.TRACK, "iterationDir": it.relative_to(self.root).as_posix()})
+        rep = T.call("forge_ui_verify_report", self.root, {"track": self.TB.TRACK, "iterationDir": it.relative_to(self.root).as_posix()})
         self.assertEqual(rep["decisions"], dict(want, rejectedMarks=[]), "отчёт читает файл тем же кодом, что запись итерации")
 
     def test_the_report_names_rejected_marks_and_file_problems(self):
         it = self.iteration(1, picture=True)
         self.put([mark(1), mark(2, it=7, iteration="iter-7"), mark(3, note="")])
-        rep = T.call("daiver_verify_report", self.root, {"track": self.TB.TRACK, "iterationDir": it.relative_to(self.root).as_posix()})
+        rep = T.call("forge_ui_verify_report", self.root, {"track": self.TB.TRACK, "iterationDir": it.relative_to(self.root).as_posix()})
         self.assertEqual(rep["decisions"]["reported"], ["user-1-1"])
         self.assertEqual(len(rep["decisions"]["rejectedMarks"]), 1)
         self.assertIn("user-7-2", rep["decisions"]["rejectedMarks"][0])
         self.assertTrue(any("user-1-3" in p for p in rep["decisionProblems"]), rep.get("decisionProblems"))
+
+
+class MultiFrameSnapshots(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.manifest = TR.new_manifest("TEST-1")
+        for name in ("A", "B", "C"):
+            TR.upsert_frame(self.manifest, name, dir=f"frames/{name}")
+        TR.save(self.root, self.manifest)
+        self.track_file = TR.track_dir(self.root, "TEST-1") / DEC.FILE
+        self.frame_file = TR.frame_dir(self.root, self.manifest, "A") / DEC.FILE
+        self.frame_file.parent.mkdir(parents=True, exist_ok=True)
+
+    def put(self, path, decisions=(), marks=(), **extra):
+        path.write_text(json.dumps(dict(schema=1, decisions=list(decisions), marks=list(marks), **extra)), encoding="utf-8")
+
+    def test_cleared_false_positive_is_not_inherited_again_and_critical_is_blocking(self):
+        from forge_ui.verify.state import is_blocking
+        self.put(self.track_file, [{"id": "same", "frame": "A", "verdict": "false_positive"},
+                                   {"id": "other", "frame": "B", "verdict": "skip"}])
+        self.put(self.frame_file, reviewedFrames=["A"])
+        loaded = DEC.load(self.root, self.manifest, "A")
+        self.assertNotIn("same", loaded["decisions"])
+        item = defect("same", "critical")
+        DEC.apply([item], loaded)
+        self.assertTrue(is_blocking(item))
+        self.assertEqual(loaded["foreign"]["decisions"][0]["id"], "other")
+        self.assertEqual(DEC.load(self.root, self.manifest, "B")["decisions"]["other"]["verdict"], "skip")
+
+    def test_legacy_frame_decision_stays_scoped_when_exported_to_track(self):
+        self.put(self.frame_file, [{"id": "same", "verdict": "false_positive"}])
+        loaded = DEC.load(self.root, self.manifest, "A")
+        self.put(self.track_file, loaded["decisions"].values())
+        self.assertEqual(loaded["decisions"]["same"]["frame"], "A")
+        other = DEC.load(self.root, self.manifest, "B")
+        item = defect("same", "critical")
+        DEC.apply([item], other)
+        from forge_ui.verify.state import is_blocking
+        self.assertTrue(is_blocking(item))
+
+    def test_foreign_decisions_and_marks_are_unique_per_frame_and_id(self):
+        self.put(self.track_file, [{"id": "same", "frame": "B", "verdict": "skip", "decidedAt": "2026-12-01"},
+                                   {"id": "same", "frame": "C", "verdict": "fix"}],
+                 [mark(1, frame="B", note="old", decidedAt="2026-12-01")])
+        self.put(self.frame_file, [{"id": "same", "frame": "B", "verdict": "fix", "decidedAt": "2026-12-02"}],
+                 [mark(1, frame="B", note="new", decidedAt="2026-12-02")])
+        loaded = DEC.load(self.root, self.manifest, "A")
+        self.assertEqual([(d["frame"], d["id"]) for d in loaded["foreign"]["decisions"]], [("B", "same"), ("C", "same")])
+        self.assertEqual(loaded["foreign"]["decisions"][0]["verdict"], "fix")
+        self.assertEqual([m["note"] for m in loaded["foreign"]["marks"]], ["new"])
+
+    def test_frame_snapshot_removes_inherited_marks_and_overrides_track_timestamp(self):
+        self.put(self.track_file, [{"id": "same", "frame": "A", "verdict": "false_positive", "decidedAt": "2099-01-01"}],
+                 [mark(1, frame="A")])
+        self.put(self.frame_file, [{"id": "same", "frame": "A", "verdict": "fix"}], reviewedFrames=["A"])
+        loaded = DEC.load(self.root, self.manifest, "A")
+        self.assertEqual(loaded["decisions"]["same"]["verdict"], "fix")
+        self.assertEqual(loaded["marks"], {})
+
+    def test_old_foreign_copy_cannot_restore_a_cleared_newer_snapshot(self):
+        self.put(self.track_file, reviewedFrames=['B'], reviewRevisions={'B': 2})
+        self.put(self.frame_file, [{'id': 'stale', 'frame': 'B', 'verdict': 'false_positive'}])
+        self.assertEqual(DEC.load(self.root, self.manifest, 'A')['foreign']['decisions'], [])
 
 
 if __name__ == "__main__":
