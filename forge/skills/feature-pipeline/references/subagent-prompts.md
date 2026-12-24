@@ -11,8 +11,7 @@
 
 ```json
 {
-  "step_id": "...",
-  ...,
+  "status": "needs_input",
   "pending_questions": [
     {"id": "epic", "question": "К какому Epic привязать Story?"}
   ]
@@ -64,7 +63,7 @@ prompt:
 
 Верни JSON (ТОЛЬКО его — без brd.md в теле ответа, чтобы не раздувать контекст):
 {
-  "step_id": "00-brd-<slug>",
+  "step_id": "00-brd-<slug>", "feature_slug": "<slug>", "status": "completed",
   "brd_path": "docs/feature-pipeline/<slug>/brd.md",
   "summary": "3-5 строк: о чём BRD",
   "assumptions": ["ключевое допущение 1", "..."],
@@ -196,12 +195,11 @@ Gate (только когда написал sdd.md, перед завершен
   "entity_approval": ["<Имя>", …]; спросит оркестратор.
 
 Выходной JSON (ТОЛЬКО его, без текста sdd.md в теле):
-  - Есть неясности — **БЕЗ поля `step_id`** (иначе хук закроет шаг раньше времени; шаг
-    закрывается только финальным `completed`-ответом):
+  - Если нужны уточнения, верни вопросы без поля `step_id`. Оркестратор передаст их пользователю.
     {"status": "needs_input",
      "pending_questions": [{"id": "<краткий-id>", "question": "<вопрос>"}]}
   - Готово (неясностей нет / все закрыты answers) — с `step_id`:
-    {"step_id": "02-sdd", "status": "completed",
+    {"step_id": "02-sdd", "skill": "feature-pipeline", "feature_slug": "<slug>", "status": "completed",
      "path": "docs/feature-pipeline/<slug>/sdd.md",
      "summary": "3-5 строк: суть фичи, ключевые сценарии (вкл. ошибочные), новые API/данные, риск",
      "gates": {"sdd-judge": "PASS"}}
@@ -267,7 +265,7 @@ TDD, фаза RED. Реализации ещё НЕТ — твоя задача 
 5. Не запускай тесты и не пиши production-код. Только тесты.
 
 Верни JSON:
-{ "step_id": "04-test-<id>", "status": "unit-done", "test_files": ["src/test/java/.../FooServiceTest.java"],
+{ "step_id": "04-test-<id>", "skill": "feature-pipeline", "feature_slug": "<slug>", "status": "unit-done", "test_files": ["src/test/java/.../FooServiceTest.java"],
   "cases": [{"name":"...","acceptance":"<ID критерия>"}], "layer": "service-unit",
   "notes": "что НЕ покрыть без инфраструктуры" }
 ```
@@ -312,6 +310,11 @@ prompt:
 Лимит итераций тестописатель↔тестраннер — **3**. Не зелёное на третьей — стоп.
 
 ### Pre-commit (тот же тестраннер) — финальный полный прогон
+В фазе Verify при успешном прогоне добавь в отчёт поля
+`"step_id": "05-tests", "skill": "feature-pipeline", "feature_slug": "<slug>", "status": "unit-done"`.
+При ошибке верни тот же ключ задачи и шага со статусом `failed`. Шаг закрывает
+оркестратор после проверок. В промежуточных прогонах TDD поля шага Verify не передавай.
+
 После зелёных тестов — полный прогон: `./gradlew clean build` + линтеры (spotless/
 checkstyle, если есть — на падении форматирования предложи `spotlessApply`, не запускай
 молча) + JaCoCo. Детали — `../minor-defect-fix/references/coverage.md`. Сам коммит
@@ -351,7 +354,7 @@ Gate перед завершением — каждый критерий при�
 python3 <project>/.gigacode/skills/feature-pipeline/scripts/check_acceptance.py "<папка>/task-plan.json" --root <project> --task <taskId> --expect green
 
 Выходной JSON:
-  {"step_id": "04-build-<taskId>", "status": "completed", "tests_green": true}
+  {"step_id": "04-build-<taskId>", "skill": "feature-pipeline", "feature_slug": "<slug>", "status": "completed", "tests_green": true}
 ```
 
 ---
@@ -384,7 +387,7 @@ Gate:
 python3 <project>/.gigacode/skills/minor-defect-fix/scripts/check_coverage.py --base dev   # порог — quality.coverage_threshold прогона
 
 Выходной JSON:
-  {"step_id": "cover-gaps", "files_added": [...], "coverage_ok": true}
+  {"step_id": "cover-gaps", "feature_slug": "<slug>", "status": "completed", "files_added": [...], "coverage_ok": true}
 ```
 
 ---
@@ -479,14 +482,14 @@ structure.md). **НЕ редактируй `*/sdd.md`, `*/brd.md`, `*/tech-desig
    (коммитит пользователь сам после пайплайна).
 
 Верни JSON (`files_changed` НЕ должен содержать `sdd.md`/`brd.md`/`tech-design.md`):
-{"step_id":"06-spec","status":"completed","no_changes":false,
+{"step_id":"06-spec","skill":"feature-pipeline","feature_slug":"<slug>","status":"completed","no_changes":false,
  "files_changed":["system-analysis/api.md","system-analysis/domain.md"],"summary":"...","uncovered_in_spec":[]}
 ```
 
 Если правки не нужны, верни результат той же фазы:
 
 ```json
-{"step_id":"06-spec","status":"completed","no_changes":true,
+{"step_id":"06-spec","skill":"feature-pipeline","feature_slug":"<slug>","status":"completed","no_changes":true,
  "files_changed":[],"summary":"Разделы проверены","uncovered_in_spec":[]}
 ```
 

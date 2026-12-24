@@ -112,6 +112,22 @@ def _project_root(cwd: str) -> Path:
     return Path(cwd or os.getcwd())
 
 
+def _record_start(root: Path, data: dict) -> None:
+    """На старте ещё нет step_id. Фиксируем прогон и позицию до возможного отката."""
+    import forge_events as FE
+    from _project import live_runs, exclusive_lock
+
+    identity = FE.agent_identity(data)
+    if not identity.keys() - {"session_id"}:
+        return
+    runs = live_runs(root)
+    if len(runs) != 1:
+        return
+    run = (root, runs[0]["skill"], runs[0]["feature"])
+    with exclusive_lock(FE.events_path(*run).with_name("manifest.lock")):
+        FE.append_event(*run, "agent-start", **identity)
+
+
 def main() -> int:
     try:
         raw = sys.stdin.read()
@@ -132,6 +148,11 @@ def main() -> int:
             pass
 
         root = _project_root(data.get("cwd", ""))
+
+        try:
+            _record_start(root, data)
+        except Exception as exc:
+            print(f"[context-injector] не удалось записать запуск субагента: {exc}", file=sys.stderr)
 
         chunks: list[str] = []
         env_hint = _env_hint()
