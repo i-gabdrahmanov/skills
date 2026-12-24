@@ -60,6 +60,7 @@ PRODUCERS = {
     "judge": "run_judge",
     "override": "override_judge",
     "reopen": "rollback",
+    "revalidate": "add_steps",
     "approval": "record_approval",
     "approval-revoked": "rollback",
     "grounding": "grounding-evidence",
@@ -122,6 +123,9 @@ def append_approval(root: Path, key: str, /, **payload) -> dict:
 
 # ── Чтение ────────────────────────────────────────────────────────────────────
 
+_reported_invalid_logs: dict[Path, int] = {}
+
+
 def read_log(path: Path) -> list[dict]:
     """Строки лога как список dict. Битая строка пропускается с предупреждением, а не
     роняет чтение: лог append-only, повреждение одной строки не должно ослеплять гейт
@@ -135,22 +139,32 @@ def read_log(path: Path) -> list[dict]:
     except OSError:
         return []
     out: list[dict] = []
+    invalid: dict[str, list[int]] = {}
     for i, bline in enumerate(raw.splitlines(), 1):
         try:
             line = bline.decode("utf-8").strip()
         except UnicodeDecodeError:
-            print(f"[forge-events] {path}:{i}: строка не UTF-8 — пропущена (журнал повреждён)",
-                  file=sys.stderr)
+            invalid.setdefault("не UTF-8", []).append(i)
             continue
         if not line:
             continue
         try:
             rec = json.loads(line)
         except json.JSONDecodeError:
-            print(f"[forge-events] {path}:{i}: строка не JSON — пропущена", file=sys.stderr)
+            invalid.setdefault("не JSON", []).append(i)
             continue
         if isinstance(rec, dict):
             out.append(rec)
+    if invalid and _reported_invalid_logs.get(path) != hash(raw):
+        _reported_invalid_logs[path] = hash(raw)
+        summaries = []
+        for reason, numbers in invalid.items():
+            lines = ", ".join(map(str, numbers[:5]))
+            if len(numbers) > 5:
+                lines += f", …, {numbers[-1]}"
+            summaries.append(f"{reason} — {len(numbers)} (строки {lines})")
+        print(f"[forge-events] {path}: пропущены записи ({'; '.join(summaries)}). "
+              f"Прочитано объектов: {len(out)}.", file=sys.stderr)
     return out
 
 
@@ -178,7 +192,7 @@ def _reopen_boundary(events: Iterable[dict], *, step: Optional[str] = None,
     """
     boundary = -1
     for i, rec in enumerate(events):
-        if not _authentic(rec, "reopen"):
+        if not (_authentic(rec, "reopen") or _authentic(rec, "revalidate")):
             continue
         if step is not None and rec.get("step_id") == step:
             boundary = i

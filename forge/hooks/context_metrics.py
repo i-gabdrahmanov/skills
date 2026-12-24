@@ -120,6 +120,10 @@ def observations(record, pending, known):
         usage = record.get("usageMetadata") or {}
         model = record.get("model")
         yield {"kind": "request", "input_tokens": number(usage.get("promptTokenCount")),
+               "cached_input_tokens": number(usage.get("cachedContentTokenCount")),
+               "candidate_tokens": number(usage.get("candidatesTokenCount")),
+               "thought_tokens": number(usage.get("thoughtsTokenCount")),
+               "reported_total_tokens": number(usage.get("totalTokenCount")),
                "context_limit": number(record.get("contextWindowSize")),
                "model": model if isinstance(model, str) and re.fullmatch(r"[\w./:-]{1,128}", model) else None}
     message = record.get("message") or {}
@@ -173,7 +177,7 @@ def load_runs(root):
                         begin = max([start, *ends])
                 # If independent steps overlap we only know the phase when they agree.
                 phase = re.sub(r"^(04-(?:build|test))-.+$", r"\1", step["id"])
-                intervals.append((phase, begin, end))
+                intervals.append((phase, step["id"], begin, end))
             closed = steps and all(s.get("status") in ("completed", "skipped") for s in steps)
             end = instant(man.get("last_update")) if closed or archived_state else None
             if archived_state and end is None:
@@ -196,9 +200,11 @@ def location(runs, when):
     if len(matches) != 1:
         return {}
     key, mode, _, _, intervals = matches[0]
-    phases = {p for p, begin, end in intervals
-              if begin is not None and begin <= when and (end is None or when < end)}
-    return {"run": key, "branch": mode, "phase": phases.pop() if len(phases) == 1 else None}
+    active = [(phase, step) for phase, step, begin, end in intervals
+              if begin is not None and begin <= when and (end is None or when < end)]
+    phases = {phase for phase, _ in active}
+    return {"run": key, "branch": mode, "phase": phases.pop() if len(phases) == 1 else None,
+            "step": active[0][1] if len(active) == 1 else None}
 
 
 def scan(source, checkpoint, known, emit):
@@ -352,6 +358,10 @@ def summarize(rows):
     for row in rows:
         streams[row["stream"]].append(row)
     groups = {}
+    usage_by_run = defaultdict(lambda: defaultdict(dict))
+    unattributed_usage = {}
+    usage_fields = ("input_tokens", "cached_input_tokens", "candidate_tokens",
+                    "thought_tokens", "reported_total_tokens")
     unknown = Counter()
     seen_ranges = set()
     for stream, history in streams.items():
@@ -360,6 +370,17 @@ def summarize(rows):
         for row in history:
             run = row.get("run")
             kind = row["kind"]
+            if kind == "request":
+                role = row["role"]
+                step = row.get("step") or ("startup" if row.get("phase") == "startup" else "unknown")
+                by_role = usage_by_run[run][step] if run else unattributed_usage
+                totals = by_role.setdefault(role, {"requests": 0, "tokens": {}, "samples": {}})
+                totals["requests"] += 1
+                for field in usage_fields:
+                    value = row.get(field)
+                    if value is not None:
+                        totals["tokens"][field] = totals["tokens"].get(field, 0) + value
+                        totals["samples"][field] = totals["samples"].get(field, 0) + 1
             if not run:
                 unknown[kind] += 1
                 continue
@@ -416,7 +437,8 @@ def summarize(rows):
             "brief_bytes": dict(group["reads"].most_common()),
             "brief_estimated_tokens": dict(group["tokens"].most_common()),
             "repeated_brief_bytes": dict(group["repeated"].most_common())}
-    return {"branches": branches, "unattributed_events": dict(unknown)}
+    return {"branches": branches, "unattributed_events": dict(unknown),
+            "token_usage_by_run": usage_by_run, "unattributed_token_usage": unattributed_usage}
 
 
 def main():

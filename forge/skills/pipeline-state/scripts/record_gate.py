@@ -38,7 +38,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -64,6 +63,7 @@ from _util import (  # noqa: E402,F401
     safe_component,
 )
 import forge_events as FE
+from _project import exclusive_lock
 
 PRODUCED_BY = "record_gate"
 
@@ -198,7 +198,7 @@ def _check_cmd_substance(step_id: str, cmd: str, compile_cmd: str = "") -> "str 
     if not tokens:
         return None
     segs: "list[list[str]]" = []
-    for part in (cmd, compile_cmd):
+    for is_compile, part in ((False, cmd), (True, compile_cmd)):
         if not part:
             continue
         s, why = _cmd_segments(part)
@@ -207,7 +207,8 @@ def _check_cmd_substance(step_id: str, cmd: str, compile_cmd: str = "") -> "str 
                     f"  Получено: {part!r}\n"
                     f"  Запусти гейт как есть, без `|| true`, `;`, `|`, `&` и комментариев: его "
                     f"exit-код и есть evidence.")
-        segs += s
+        if not is_compile:
+            segs = s
     if any(_segment_runs(argv, t) for argv in segs for t in tokens):
         return None
     return (f"команда гейта шага '{step_id}' не содержит сам гейт "
@@ -217,6 +218,38 @@ def _check_cmd_substance(step_id: str, cmd: str, compile_cmd: str = "") -> "str 
             f"evidence с посторонней командой — это закрытие шага без гейта. Возьми команду из "
             f"брифа фазы. Гейт объективно неприменим — это решение пользователя (R4): "
             f"override_judge --judge gate-result-{step_id} после approval-маркера.")
+
+
+def _check_task_gate(step_id: str, cmd: str, expect: str) -> str | None:
+    if step_id.startswith("04-test-"):
+        task = step_id.removeprefix("04-test-")
+        script = "check_tests_red.py"
+    elif step_id.startswith("04-build-"):
+        task = step_id.removeprefix("04-build-")
+        script = "check_acceptance.py"
+    else:
+        return None
+    segments, _ = _cmd_segments(cmd)
+    gate_segments = [argv for argv in segments if _segment_runs(argv, script)]
+    if not gate_segments and script == "check_tests_red.py" and expect != "red":
+        return "Для прямого запуска RED-тестов нужны --expect red и --compile-cmd."
+    for argv in gate_segments:
+        if expect != "success":
+            return f"{script} возвращает итог RED сам. Используй record_gate --expect success."
+        if {"--help", "-h"}.intersection(argv):
+            return f"{script} в режиме справки не проверяет задачу."
+        flags = {"--task": task}
+        if script == "check_acceptance.py":
+            flags["--expect"] = "green"
+            if "--list" in argv:
+                return f"{script} --list только показывает критерии."
+        for flag, value in flags.items():
+            values = [arg.split("=", 1)[1] if arg.startswith(f"{flag}=")
+                      else argv[i + 1] if i + 1 < len(argv) else None
+                      for i, arg in enumerate(argv) if arg == flag or arg.startswith(f"{flag}=")]
+            if values != [value]:
+                return f"Для шага {step_id} команда {script} требует {flag} {value}."
+    return None
 
 
 def _red_gate_settings(project: Path, cli_allow: bool | None, cli_pattern: str | None
@@ -301,6 +334,12 @@ def main() -> int:
     if why:
         print(f"[record_gate] ОТКАЗ: {why}", file=sys.stderr)
         return 2
+    scope = (project, args.skill, args.feature)
+    started_boundary = FE._reopen_boundary(FE.read_events(*scope), step=args.step_id)
+    why = _check_task_gate(args.step_id, args.cmd, args.expect)
+    if why:
+        print(f"[record_gate] ОТКАЗ: {why}", file=sys.stderr)
+        return 2
 
     record: dict = {
         "produced_by": PRODUCED_BY,
@@ -324,14 +363,14 @@ def main() -> int:
             record["reason"] = "компиляция тестов упала — это не RED, чини сигнатуры/импорты"
             record["output_tail"] = compile_tail
         else:
-            started = time.time()
-            test_rc, test_tail = _run(args.cmd, project, args.timeout)
+            with junit_report.test_run_lock(project):
+                before = junit_report.snapshot(project, module_roots)
+                test_rc, test_tail = _run(args.cmd, project, args.timeout)
+                reports = junit_report.changed_reports(before, junit_report.snapshot(project, module_roots))
+                t = junit_report.tally(reports)
             record["exit_code"] = test_rc
             record["output_tail"] = test_tail
-            # ПО-ТЕСТОВЫЙ вердикт по JUnit XML текущего прогона (-2s — гранулярность mtime):
-            # exit-код недостаточен — 1 red + N green проходил как «RED».
-            t = junit_report.summarize(project, since=started - 2, roots=module_roots)
-            record["tests_total"] = len(t["red"]) + len(t["green"])
+            record["tests_total"] = len(t["red"]) + len(t["green"]) + len(t["errors"])
             record["tests_red"] = len(t["red"])
             record["tests_green"] = len(t["green"])
             if t["green"]:
@@ -339,6 +378,9 @@ def main() -> int:
             if test_rc == 0:
                 record["passed"] = False
                 record["reason"] = "тесты прошли — это GREEN, RED-гейт не выполнен"
+            elif test_rc == 124 or test_rc < 0:
+                record["passed"] = False
+                record["reason"] = "команда тестов прервана"
             else:
                 reason = junit_report.red_reason(
                     t, hint_scope="Gradle: --tests 'FooTest'; Maven: -Dtest=FooTest",
@@ -357,8 +399,13 @@ def main() -> int:
     # Evidence — строкой в журнал прогона (раньше: файл gates/<step_id>.json на каждый шаг).
     # produced_by проставляет сам журнал по kind, подделать записью мимо скрипта нельзя.
     record.pop("produced_by", None)
-    FE.append_event(project, args.skill, args.feature, "gate", **record)
-    out = FE.events_path(project, args.skill, args.feature)
+    out = FE.events_path(*scope)
+    with exclusive_lock(out.parent / "manifest.lock"):
+        if FE._reopen_boundary(FE.read_events(*scope), step=args.step_id) != started_boundary:
+            print(f"[record_gate] шаг '{args.step_id}' переоткрыт во время проверки. "
+                  "Повтори проверку для текущей итерации.", file=sys.stderr)
+            return 2
+        FE.append_event(*scope, "gate", **record)
 
     verdict = "PASSED" if record["passed"] else "FAILED"
     print(f"[record_gate] {args.step_id}: {verdict} → {out}")

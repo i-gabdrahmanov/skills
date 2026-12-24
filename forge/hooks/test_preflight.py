@@ -503,6 +503,15 @@ class TestAmbiguousActiveRun(unittest.TestCase):
             preflight._check_ambiguous_active_run(Path(td), warnings)
             self.assertEqual(warnings, [], warnings)
 
+    def test_silent_with_only_completed_runs(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._run(root, "feature-pipeline", "DONE-1", "completed")
+            self._run(root, "feature-pipeline", "DONE-2", "completed")
+            warnings = []
+            preflight._check_ambiguous_active_run(root, warnings)
+            self.assertEqual(warnings, [])
+
 
 if __name__ == "__main__":
     unittest.main()

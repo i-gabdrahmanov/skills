@@ -52,9 +52,10 @@ from _project import exclusive_lock, safe_component, install_rel as _install_rel
 # префикса в одном месте не отключало enforcement молча. Шаги плоских веток фолбэк берёт из
 # реестра _branches, а не из своей копии кортежа.
 _SUBAGENT_PREFIXES = ("02-sdd", "02-design", "04-test", "04-build", "05-tests",
-                      "06-spec") + BR.subagent_steps()
-_GATE_RESULT_PREFIXES = ("04-test", "04-build", "05-tests") + BR.gate_steps()
+                      "06-spec", "05-verify", "06-document") + BR.subagent_steps()
+_GATE_RESULT_PREFIXES = ("04-test", "04-build", "05-tests", "05-verify") + BR.gate_steps()
 _REQUIRED_STEP_PREFIXES = _SUBAGENT_PREFIXES
+_pp = None
 try:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1].parent / "feature-pipeline" / "scripts"))
     import pipeline_phases as _pp
@@ -148,6 +149,9 @@ def _check_judges(step: dict, project: Path, skill: str, feature: str):
     пользователя). См. _override_hint.
     """
     required = step.get("required_judges", [])
+    if (_pp and skill == "feature-pipeline"
+            and step["id"] in _pp.VERIFY_STEP_IDS[1:] + _pp.DOCUMENT_STEP_IDS[1:]):
+        required = list(dict.fromkeys([*required, *_pp.match_required_judges(step["id"])]))
     if not required:
         return
 
@@ -915,6 +919,13 @@ def _apply(args, project: Path, pdir: Path, manifest_path: Path) -> None:
     # если вердикты на месте, оно и пройдёт заново.
     design_inputs = None
     if not args.skip_judges and args.status == "completed":
+        if _pp and args.skill == "feature-pipeline":
+            final_ids = _pp.VERIFY_STEP_IDS + _pp.DOCUMENT_STEP_IDS
+            if args.step_id in final_ids:
+                status_by_id = {entry["id"]: entry.get("status") for entry in steps}
+                ready, missing = _pp.deps_satisfied(step, status_by_id)
+                if not ready:
+                    raise StepGateBlocked(f"Шаг {args.step_id} ждёт: {', '.join(missing)}")
         _check_subagent_origin(step, args.closed_by, project, args.skill, args.feature)
         _check_gate_result(step, project, args.skill, args.feature)
         design_inputs = _check_judges(step, project, args.skill, args.feature)

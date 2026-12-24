@@ -24,6 +24,7 @@ Usage:
 """
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -31,6 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import skill_paths  # find_project_root — ре-экспорт из hooks/_project
+import forge_events as FE
 from _project import locked_json_update  # noqa: E402 — skill_paths кладёт hooks/ в sys.path
 
 
@@ -169,7 +171,6 @@ def _validate_step_task_plan(steps: list, plan: dict, feature: str = "") -> str 
 
 
 EVAL_STEP = "02-eval-plan"
-VERIFY_STEP = "05-tests"
 DESIGN_STEP = "02-design"
 
 
@@ -240,24 +241,33 @@ def derive_steps_from_plan(plan: dict, cfg: dict) -> list:
     return steps
 
 
-def _rewire_verify_step(manifest: dict, derived: list) -> list:
-    """05-tests зависит от ВСЕХ 04-build-*. Возвращает список добавленных зависимостей.
+def _wire_verification(steps: dict, changed_tasks: set[str]) -> tuple[list, list]:
+    """Довязать итоговые шаги и вернуть шаги, которым нужны новые доказательства."""
+    verify = [steps[sid] for sid in pp.VERIFY_STEP_IDS if sid in steps]
+    document = [steps[sid] for sid in pp.DOCUMENT_STEP_IDS if sid in steps]
+    if len(verify) > 1 or len(document) > 1:
+        raise ValueError("В манифесте одновременно заданы два имени Verify или Document.")
 
-    Единственная правка существующего шага, которую делает этот скрипт, и она вынужденная:
-    контракт манифеста требует такой зависимости, но на init.py задач ещё нет — id build-шагов
-    становятся известны ровно здесь. Без неё 05-tests формально готов сразу после 02-design,
-    то есть полный прогон тестов мог стартовать до того, как код вообще написан.
-    """
-    verify = next((s for s in (manifest.get("steps") or [])
-                   if isinstance(s, dict) and s.get("id") == VERIFY_STEP), None)
-    if verify is None:
-        return []
-    have = list(verify.get("depends_on") or [])
-    added = [s["id"] for s in derived
-             if s["id"].startswith("04-build-") and s["id"] not in have]
-    if added:
-        verify["depends_on"] = have + added
-    return added
+    reset = [step for sid, step in steps.items()
+             if (pp.build_task_id(sid) or pp.test_task_id(sid)) in changed_tasks]
+    added = []
+    if verify:
+        verification = verify[0]
+        dependencies = verification.get("depends_on") or []
+        added = [sid for sid in steps if pp.is_build_step(sid) and sid not in dependencies]
+        if added:
+            verification["depends_on"] = [*dependencies, *added]
+        if added or changed_tasks:
+            reset.append(verification)
+        if document:
+            documentation = document[0]
+            dependencies = documentation.get("depends_on") or []
+            if verification["id"] not in dependencies:
+                documentation["depends_on"] = [*dependencies, verification["id"]]
+                reset.append(documentation)
+            elif added or changed_tasks:
+                reset.append(documentation)
+    return added, reset
 
 
 def _find_task_plan(skill: str, feature: str, project_root: Path) -> tuple[dict | None, bool]:
@@ -320,6 +330,12 @@ def add_steps(skill: str, feature: str, steps: list, task_plan: dict | None = No
     added = 0
     skipped = 0
     rewired: list = []
+    reset_ids: list = []
+    root = _resolve_root(project_root)
+    task_digests = {
+        task["id"]: hashlib.sha256(json.dumps(task, sort_keys=True).encode()).hexdigest()
+        for task in (task_plan or {}).get("tasks", []) if isinstance(task, dict) and task.get("id")
+    } if rewire_verify else {}
 
     def _merge(m: dict):
         """Шаги — в СВЕЖИЙ манифест, прочитанный под замком (см. ниже)."""
@@ -338,8 +354,27 @@ def add_steps(skill: str, feature: str, steps: list, task_plan: dict | None = No
             m["steps"].append(step)
             existing_ids.add(step["id"])
             added += 1
-        rewired = _rewire_verify_step(m, steps) if rewire_verify else []
-        if not (added or rewired):
+        snapshots_changed = False
+        if rewire_verify:
+            previous = m.get("task_plan_digests") or {}
+            changed_tasks = {tid for tid, digest in task_digests.items()
+                             if tid in previous and previous[tid] != digest}
+            rewired, reset = _wire_verification({step["id"]: step for step in m["steps"]},
+                                               changed_tasks)
+            snapshots_changed = previous != task_digests
+            if snapshots_changed:
+                m["task_plan_digests"] = task_digests
+            for step in reset:
+                sid = step["id"]
+                FE.append_event(root, skill, feature, "revalidate", step_id=sid,
+                                judges=step.get("required_judges") or pp.match_required_judges(sid),
+                                overrides=[f"gate-result-{sid}", f"step-skip-{sid}"])
+                step["status"] = "pending"
+                for field in ("started_at", "completed_at", "closed_by", "duration_ms",
+                              "output_file", "override_warnings", "error"):
+                    step.pop(field, None)
+                reset_ids.append(sid)
+        if not (added or rewired or reset_ids or snapshots_changed):
             return False                    # менять нечего — файл (и его mtime) не трогаем
         m["last_update"] = __import__("datetime").datetime.now(
             __import__("datetime").timezone.utc
@@ -353,8 +388,10 @@ def add_steps(skill: str, feature: str, steps: list, task_plan: dict | None = No
     except (json.JSONDecodeError, OSError) as e:
         return {"status": "error", "error_class": "infra",
                 "error": f"Manifest повреждён ({manifest_path}): {e}"}
+    except ValueError as e:
+        return {"status": "error", "error_class": "validation", "error": str(e)}
 
-    if added > 0 or rewired:
+    if added > 0 or rewired or reset_ids:
 
         # Фазовое состояние никуда не синхронизируется: оно ВЫЧИСЛЯЕТСЯ из манифеста
         # (pipeline_phases.live_state). Прежние gate.json/phase-defs.json были кэшем
@@ -370,6 +407,7 @@ def add_steps(skill: str, feature: str, steps: list, task_plan: dict | None = No
             "current_phase": decision["current_phase"],
             "phase_count": len(decision["phases"]),
             "verify_depends_on_added": rewired or None,
+            "revalidation_required": reset_ids,
         }
 
     return {

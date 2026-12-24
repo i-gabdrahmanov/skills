@@ -112,6 +112,15 @@ class TestReopen(Base):
         FE.append_event(self.p, S, F, "gate", step_id="s", passed=True)
         self.assertIsNotNone(FE.gate(self.p, S, F, "s"), "повторный прогон гейта не засчитан")
 
+    def test_revalidation_requires_a_fresh_verification(self):
+        FE.append_event(self.p, S, F, "gate", step_id="05-tests", passed=True)
+        FE.append_event(self.p, S, F, "judge", judge="coverage-judge", passed=True)
+        FE.append_event(self.p, S, F, "revalidate", step_id="05-tests", judges=["coverage-judge"])
+        self.assertIsNone(FE.gate(self.p, S, F, "05-tests"))
+        self.assertIsNone(FE.judge(self.p, S, F, "coverage-judge"))
+        FE.append_event(self.p, S, F, "gate", step_id="05-tests", passed=True)
+        self.assertTrue(FE.gate(self.p, S, F, "05-tests")["passed"])
+
     def test_reopen_invalidates_listed_judges(self):
         """Судья привязан к фазе, а не к шагу — reopen несёт список явно."""
         FE.append_event(self.p, S, F, "judge", judge="design-judge", passed=True, verdict="PASS")

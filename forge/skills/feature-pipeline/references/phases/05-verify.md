@@ -48,7 +48,7 @@ agent(
 ```bash
 python3 <project>/.gigacode/skills/feature-pipeline/scripts/run_judge.py coverage <slug> --refresh-coverage --recheck
 ```
-- **exit 0** — закрой `05-tests` (status completed).
+- **exit 0** — покрытие прошло проверку. Перейди к регрессии и архитектурным проверкам. Шаг `05-tests` закрывается в §8.4.
 - **exit 1** — покрытие ниже порога → верни тестописателя на доработку (в пределах лимита).
 - **exit 3** — лимит ре-итераций исчерпан → **СТОП, спроси пользователя** (§0.6). Не гоняй снова.
 
@@ -67,13 +67,13 @@ coverage исключает из проверки слои, непокрывае
 ```bash
 python3 <project>/.gigacode/skills/feature-pipeline/scripts/run_judge.py regression <slug> --recheck
 ```
-- **exit 0** — регрессий нет (ранее зелёные тесты по-прежнему зелёные). Можно закрывать `05-tests`.
+- **exit 0** — регрессий нет (ранее зелёные тесты по-прежнему зелёные). Перейди к архитектурным проверкам.
 - **exit 1** — **РЕГРЕССИЯ**: ты сломал ранее зелёный тест затронутого модуля. **Не правь тест/прод-код
   ради зелёного и не отрицай** — найди и устрани настоящую причину, затем перезапусти (лимит §0.6).
 - **exit 3** — лимит ре-итераций исчерпан → СТОП, спроси пользователя (§0.6).
 
 Пре-существующие/infra-падения (красные и в baseline) гейт НЕ блокирует — только НОВЫЕ регрессии.
-Если baseline не снят (`test-baseline.json` нет) — гейт fail-closed (exit 2): вернись в бриф `04-tdd.md` §7.0.
+Если baseline не снят (`test-baseline.json` нет), проверка регрессии не пройдёт: вернись в бриф `04-tdd.md` §7.0.
 
 **Второй сервис.** Гейт гоняет `--from-diff` и, кроме baseline-модулей, проверяет модули,
 затронутые твоим диффом, которых в baseline НЕ было (тронул второй сервис). Для них «зелёного
@@ -89,9 +89,8 @@ task-plan-модулей), тогда его падения классифици
 который по правилам проекта подключать нельзя. Гейт ловит **новые межмодульные зависимости**
 (Gradle `project(':...')` и Maven `<dependency>` на внутренний модуль в `pom.xml`, в diff
 build-файлов) и проверяет их против **архитектурного граунда** проекта
-(`architecture-ground.json` под резолвнутым system-analysis мастера — при separate-repo из
-`docs.master.repo_path`; что проект УЖЕ соединяет, эмитится на grounding бриф `01-grounding.md` §4;
-`check_architecture` читает его дефолтным путём через резолвер):
+(`ground/inventory/architecture-ground.json` в репозитории кода). Этот файл создаётся на шаге
+`01-grounding` и содержит уже существующие зависимости модулей. Для проверки выполните:
 ```bash
 python3 <project>/.gigacode/skills/feature-pipeline/scripts/check_architecture.py \
     --root "<project>" --pipeline-config "<project>/ground/policy.json"
@@ -140,7 +139,7 @@ regression + arch-гейт все PASS). Команда записи evidence и
 ```bash
 python3 <project>/.gigacode/skills/pipeline-state/scripts/record_gate.py \
     --project <project> --skill feature-pipeline --feature <slug> --step-id 05-tests \
-    --cmd "python3 <project>/.gigacode/skills/feature-pipeline/scripts/run_judge.py coverage <slug> --recheck"
+    --cmd "python3 <project>/.gigacode/skills/feature-pipeline/scripts/run_judge.py coverage <slug> --recheck && python3 <project>/.gigacode/skills/feature-pipeline/scripts/run_judge.py regression <slug> --recheck && python3 <project>/.gigacode/skills/feature-pipeline/scripts/check_architecture.py --root <project> --pipeline-config <project>/ground/policy.json"
 python3 <project>/.gigacode/skills/pipeline-state/scripts/update.py \
     --skill feature-pipeline --feature <slug> --step-id 05-tests --status completed
 ```

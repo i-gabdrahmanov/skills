@@ -383,6 +383,10 @@ def check_gate_override(command: str, root: Path) -> str | None:
         pat = policy.get("command_pattern", r"override_judge\.py")
         if not command or not re.search(pat, command):
             return None
+        # Справка отдельного вызова argparse. Остальные формы проходят общий разбор.
+        if re.fullmatch(r"[ \t]*(?:[\w./-]+/)?python3?[ \t]+"
+                        r"(?:[\w./-]+/)?override_judge\.py[ \t]+(?:-h|--help)[ \t]*", command):
+            return None
         # readonly (--list/--remove) свободны — но проверяем по РЕАЛЬНЫМ токенам-аргументам,
         # а не подстрокой: иначе `--reason "cleanup --list"` ложно трактуется как readonly (обход).
         argv = _gated_argv(command, pat)

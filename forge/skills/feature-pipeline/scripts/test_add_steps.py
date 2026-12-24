@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -277,6 +278,53 @@ class TestDeriveFromTaskPlan(unittest.TestCase):
     def test_verify_step_wired_to_builds(self):
         steps = self._derive({"tdd": True, "eval_enabled": True})
         self.assertEqual(sorted(steps["05-tests"]), ["04-build-T1", "04-build-T2"])
+
+    def test_init_from_active_phases_uses_manifest_step_ids(self):
+        project = self._project({"tdd": True, "eval_enabled": False})
+        self.addCleanup(shutil.rmtree, project)
+        shutil.rmtree(project / "ground/statements")
+        init = SCRIPT.parents[2] / "pipeline-state/scripts/init.py"
+        result = subprocess.run(
+            [sys.executable, "-B", str(init), "--project", str(project), "--skill", SKILL,
+             "--feature", "STOR-1", "--from-phases"], capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        path = project / "ground/statements" / SKILL / "STOR-1" / "manifest.json"
+        steps = {step["id"]: step for step in json.loads(path.read_text(encoding="utf-8"))["steps"]}
+        self.assertIn("02-design", steps)
+        self.assertEqual(steps["06-spec"]["depends_on"], ["05-tests"])
+        self.assertNotIn("04-tdd", steps)
+        self.assertNotIn("03-jira", steps)
+
+    def test_new_build_invalidates_legacy_verify_and_document_once(self):
+        project = self._project({"tdd": False, "eval_enabled": False})
+        self.addCleanup(shutil.rmtree, project)
+        run_dir = project / "ground/statements" / SKILL / FEATURE
+        path = run_dir / "manifest.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest["steps"] = [
+            {"id": "02-design", "status": "completed"},
+            {"id": "04-build-T1", "status": "completed"},
+            {"id": "05-verify", "status": "completed", "depends_on": ["04-build-T1"]},
+            {"id": "06-document", "status": "completed", "depends_on": ["05-verify"]},
+        ]
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        command = [sys.executable, "-B", str(SCRIPT), "--project-root", str(project),
+                   "--skill", SKILL, "--feature", FEATURE, "--from-task-plan"]
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        updated = {s["id"]: s for s in json.loads(path.read_text(encoding="utf-8"))["steps"]}
+        self.assertEqual(updated["05-verify"]["depends_on"], ["04-build-T1", "04-build-T2"])
+        self.assertEqual(updated["04-build-T1"]["status"], "completed")
+        self.assertEqual(updated["05-verify"]["status"], "pending")
+        self.assertEqual(updated["06-document"]["status"], "pending")
+        events = run_dir / "events.jsonl"
+        journal = events.read_bytes()
+        self.assertEqual([json.loads(line)["step_id"] for line in journal.splitlines()],
+                         ["05-verify", "06-document"])
+        retry = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertEqual(events.read_bytes(), journal)
 
     def test_no_dangling_deps_in_any_config(self):
         for quality in ({"tdd": True, "eval_enabled": True},

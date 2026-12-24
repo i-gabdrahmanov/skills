@@ -756,18 +756,26 @@ def _feature_test_classes(feature_dir: Path | None, slug: str, step_id: str | No
     return {key: sorted(selectors) for key, selectors in groups.items()}
 
 
-def _scoped_red_failures(root: Path, label: str, groups: dict, started: float) -> bool:
+def _run_scoped_red(root: Path, label: str, cmd: list[str], groups: dict):
     junit_scripts = Path(__file__).resolve().parents[2] / "pipeline-state" / "scripts"
     if str(junit_scripts) not in sys.path:
         sys.path.insert(0, str(junit_scripts))
     import junit_report
     keys = list(groups) if label == "maven" else [None if label == "root" else label]
-    for key in keys:
-        module_dir = root / (key or "").lstrip(":").replace(":", "/")
-        report = junit_report.summarize(root, since=started - 1, roots=[module_dir])
-        if any(state == "failed" and cls in groups[key] for cls, _, state in report["cases"]):
-            return True
-    return False
+    with junit_report.test_run_lock(root):
+        snapshots = {}
+        for key in keys:
+            module_dir = root / (key or "").lstrip(":").replace(":", "/")
+            snapshots[key] = (module_dir, junit_report.snapshot(root, [module_dir]))
+        result = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, timeout=300)
+        red, errors = [], []
+        for key, (module_dir, before) in snapshots.items():
+            reports = junit_report.changed_reports(before, junit_report.snapshot(root, [module_dir]))
+            tally = junit_report.tally((p for p in reports if junit_report.report_module(p) == module_dir),
+                                       classes=groups[key])
+            red.extend(tally["red"])
+            errors.extend(tally["errors"])
+    return result, red, errors
 
 
 def check_red(slug: str, feature_dir: Path | None) -> dict:
@@ -799,6 +807,23 @@ def check_red(slug: str, feature_dir: Path | None) -> dict:
     # Phase 0 v2 refactor: load_project_config — двойной рид policy.json → pipeline.json.
     _cfg = _load_project_config(project_root) or {}
     _tp = _load_json(feature_dir / "task-plan.json") if feature_dir else None
+    test_paths = _red_test_files(feature_dir, slug, JUDGE_STEP_ID) if JUDGE_STEP_ID else None
+    method_filters = {}
+    if _tp and JUDGE_STEP_ID and build_system == "gradle":
+        import check_acceptance as acceptance
+        task = _pp.test_task_id(JUDGE_STEP_ID)
+        found = acceptance.scan(project_root, slug)
+        rows = acceptance.analyze(_tp, slug, found, _cfg, task)["rows"]
+        marked = {row["id"]: found[row["id"]] for row in rows if row["status"] == "covered"}
+        selected = {entry["test"] for entries in marked.values() for entry in entries}
+        for entries in marked.values():
+            for entry in entries:
+                test_paths.setdefault(entry["file"], [])
+        if marked:
+            for module, classes in acceptance.gradle_test_groups(marked, selected).items():
+                feat_classes[module or None] = sorted(set(feat_classes.get(module or None, ())) | classes)
+            if not (_cfg.get("quality", {}).get("red_gate") or {}).get("allow_invariants"):
+                method_filters = acceptance.gradle_test_groups(marked, selected, methods=True)
     if _tp and not JUDGE_STEP_ID:
         _relevant = [t for t in _tp.get("tasks", [])
                      if _pp.task_touches_code(t) and not _pp.task_is_test_exempt(t, _cfg)]
@@ -820,7 +845,7 @@ def check_red(slug: str, feature_dir: Path | None) -> dict:
     # Блокирует ДО запуска gradle — быстрее и точнее.
     ann_checks, ann_blocking, ann_warnings = _check_forbidden_test_annotations(
         feature_dir, test_layer,
-        test_paths=_red_test_files(feature_dir, slug, JUDGE_STEP_ID) if JUDGE_STEP_ID else None,
+        test_paths=test_paths,
     )
     checks.extend(ann_checks)
     blocking_issues.extend(ann_blocking)
@@ -867,7 +892,7 @@ def check_red(slug: str, feature_dir: Path | None) -> dict:
         gradlew = "gradlew.bat" if sys.platform == "win32" else "./gradlew"
         for module in feat_classes:
             test_flags = []
-            for glob in feat_classes[module]:
+            for glob in sorted(method_filters.get(module or "", feat_classes[module])):
                 test_flags += ["--tests", glob]
             if module is None:
                 # Одномодульный проект — тесты в корне (без :module: префикса).
@@ -890,17 +915,16 @@ def check_red(slug: str, feature_dir: Path | None) -> dict:
     runner_name = "mvn" if build_system == "maven" else "gradlew"
     for label, cmd in jobs:
         try:
+            red, errors = [], []
             if JUDGE_STEP_ID:
-                from time import time
                 if build_system == "gradle":
                     task = cmd[1]
                     cmd.insert(1, task[:-4] + "cleanTest")
                 print(f"RED {JUDGE_STEP_ID}: {shlex.join(cmd)}", file=sys.stderr)
-                started = time()
-            r = subprocess.run(
-                cmd, cwd=str(project_root),
-                capture_output=True, text=True, timeout=300,
-            )
+                r, red, errors = _run_scoped_red(project_root, label, cmd, feat_classes)
+            else:
+                r = subprocess.run(cmd, cwd=str(project_root), capture_output=True,
+                                   text=True, timeout=300)
             # ПОЛЯРНОСТЬ RED. Судья фазы, чей смысл — «тесты обязаны падать», засчитывал
             # прогон при `returncode == 0`, то есть ровно при ЗЕЛЁНЫХ тестах. Корректное
             # RED-состояние он рубил, а состояние «RED не написан, всё зелено» — пропускал.
@@ -922,8 +946,12 @@ def check_red(slug: str, feature_dir: Path | None) -> dict:
                           "ещё не реализованном поведении")
                 blocking_issues.append(f"RED-judge {label}: {detail}")
                 all_passed = False
-            elif JUDGE_STEP_ID and not _scoped_red_failures(
-                    project_root, label, feat_classes, started):
+            elif errors:
+                passed = False
+                detail = "ошибки JUnit: " + ", ".join(errors[:5])
+                blocking_issues.append(f"RED-judge {label}: {detail}")
+                all_passed = False
+            elif JUDGE_STEP_ID and (not red or r.returncode < 0):
                 passed = False
                 detail = "команда завершилась с ошибкой, но свежего JUnit XML с падением теста задачи нет"
                 tail = (r.stderr or r.stdout or "").strip()[-1000:]

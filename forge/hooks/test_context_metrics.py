@@ -78,11 +78,19 @@ class ContextMetrics(unittest.TestCase):
                     "info": {"originalTokenCount": 880, "newTokenCount": 290, "newTokenCountIsEstimated": True}}})
         self.hook(self.data)
         subpath = self.root / "agent.jsonl"
-        self.append(request(24, 990), source=subpath)
+        sub_request = request(24, 990)
+        sub_request["usageMetadata"].update(candidatesTokenCount=17, cachedContentTokenCount=120)
+        self.append(sub_request, source=subpath)
         sub = dict(self.data, hook_event_name="SubagentStop", agent_id="worker", agent_transcript_path=str(subpath))
         with ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(self.hook, [self.data, sub, sub, self.data]))
-        group = json.loads(self.cli("report"))["branches"]["fix"]
+        report = json.loads(self.cli("report"))
+        group = report["branches"]["fix"]
+        usage = next(iter(report["token_usage_by_run"].values()))
+        sub_usage = usage["fix-diag"]["subagent"]
+        self.assertEqual(sub_usage["requests"], 1)
+        self.assertEqual(sub_usage["tokens"],
+                         {"input_tokens": 990, "candidate_tokens": 17, "cached_input_tokens": 120})
         self.assertEqual(group["first_input_tokens_median"], 150)
         self.assertEqual(group["entry_input_tokens_median"], 360)
         self.assertEqual(group["runs"], 1)

@@ -206,6 +206,12 @@
       "check_coverage.py",
       "gradlew",
       "mvn"
+    ],
+    "05-verify": [
+      "run_judge.py",
+      "check_coverage.py",
+      "gradlew",
+      "mvn"
     ]
   },
   "policy_repin": {

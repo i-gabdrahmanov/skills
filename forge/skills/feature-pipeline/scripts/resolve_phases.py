@@ -54,7 +54,7 @@ _LEGACY_DEPRECATION_MSG = (
 )
 
 
-def _load_policy(root):
+def _load_policy(root, *, with_snapshot=True):
     """ground/policy.json → ground/pipeline.json (legacy). Возвращает dict или None.
 
     None/пустой root / оба файла отсутствуют → None (вызывающий решает — exit 1).
@@ -67,11 +67,13 @@ def _load_policy(root):
         return None
     policy_path = Path(root) / "ground" / "policy.json"
     if policy_path.is_file():
-        return _with_run_snapshot(root, load_json(str(policy_path)))
+        config = load_json(str(policy_path))
+        return _with_run_snapshot(root, config) if with_snapshot else config
     legacy_path = Path(root) / "ground" / "pipeline.json"
     if legacy_path.is_file():
         warnings.warn(_LEGACY_DEPRECATION_MSG, DeprecationWarning, stacklevel=2)
-        return _with_run_snapshot(root, load_json(str(legacy_path)))
+        config = load_json(str(legacy_path))
+        return _with_run_snapshot(root, config) if with_snapshot else config
     return None
 
 
@@ -227,9 +229,9 @@ def mandatory_phase_ids() -> list:
     return [p["id"] for p in DEFAULT_PHASES if p.get("enabled_by") is None]
 
 
-def resolve_phases(project_root, feature_slug=None, gates_path=None):
+def resolve_phases(project_root, feature_slug=None, gates_path=None, *, initial_context=None):
     """Основная функция: возвращает список активных фаз."""
-    pipeline = _load_policy(project_root)
+    pipeline = _load_policy(project_root, with_snapshot=initial_context is None)
     if not pipeline:
         print("policy.json (or legacy pipeline.json) not found", file=sys.stderr)
         sys.exit(1)
@@ -239,8 +241,8 @@ def resolve_phases(project_root, feature_slug=None, gates_path=None):
         print(f"feature-gates.json not found at {gates_path}, using defaults", file=sys.stderr)
         gates = {"gates": {}}
 
-    feature_ctx = {}
-    if feature_slug:
+    feature_ctx = initial_context or {}
+    if feature_slug and initial_context is None:
         _path_skill, manifest = _find_manifest(project_root, feature_slug)
         if manifest:
             # manifest.inputs.mode ↔ manifest.skill: ловим «запустили forgefix-фичу с
@@ -309,6 +311,23 @@ def resolve_phases(project_root, feature_slug=None, gates_path=None):
         })
 
     return {"phases": result, "skipped": skipped, "total": len(result), "skipped_count": len(skipped)}
+
+
+def initial_steps(project_root: Path, context: dict) -> list:
+    """Манифест full до появления task-plan."""
+    from pipeline_phases import canonical_step_id
+
+    gates = project_root / "ground" / "feature-gates.json"
+    phases = resolve_phases(project_root, gates_path=gates if gates.is_file() else None,
+                            initial_context=context)["phases"]
+    steps = []
+    for phase in phases:
+        if phase["id"] in {"02-eval-plan", "04-tdd"}:
+            continue
+        step_id = canonical_step_id(phase["id"])
+        steps.append({"id": step_id, "title": phase["description"],
+                      "depends_on": [steps[-1]["id"]] if steps else []})
+    return steps
 
 
 def current_phase(project_root, feature_slug, gates_path=None):

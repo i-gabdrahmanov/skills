@@ -180,6 +180,16 @@ def unknown_deps(steps: list, known_ids=None) -> list:
 #    enforcement тихо отвалится.
 BUILD_STEP_PREFIX = "04-build-"      # 04-build-<taskId> — GREEN-фаза задачи (пишет src/main)
 TEST_STEP_PREFIX = "04-test-"        # 04-test-<taskId>  — RED-фаза задачи (пишет src/test)
+VERIFY_STEP_IDS = ("05-tests", "05-verify")
+DOCUMENT_STEP_IDS = ("06-spec", "06-document")
+
+
+def canonical_step_id(step_id: str) -> str:
+    if step_id in VERIFY_STEP_IDS:
+        return VERIFY_STEP_IDS[0]
+    if step_id in DOCUMENT_STEP_IDS:
+        return DOCUMENT_STEP_IDS[0]
+    return step_id
 
 # Фазы, ОБЯЗАННЫЕ исполняться субагентом (не inline). Совпадает с префиксами шагов.
 # Хвост — шаги плоских веток из реестра _branches (fix-diag…fix-spec, tech-diag…tech-record);
@@ -204,7 +214,7 @@ GATE_RESULT_PREFIXES = ("03-jira", "04-test", "04-build", "05-tests") + BR.gate_
 
 def requires_gate_result(step_id) -> bool:
     """Требует ли закрытие шага evidence-артефакта детерминированного гейта."""
-    return isinstance(step_id, str) and step_id.startswith(GATE_RESULT_PREFIXES)
+    return isinstance(step_id, str) and canonical_step_id(step_id).startswith(GATE_RESULT_PREFIXES)
 
 
 # Обязательные шаги: их НЕЛЬЗЯ тихо пропустить (status=skipped) без override — иначе fallback
@@ -215,7 +225,7 @@ REQUIRED_STEP_PREFIXES = SUBAGENT_PHASE_PREFIXES
 
 def requires_no_silent_skip(step_id) -> bool:
     """True — шаг обязательный, skip только через override (иначе exit 3 ESCALATE)."""
-    return isinstance(step_id, str) and step_id.startswith(REQUIRED_STEP_PREFIXES)
+    return isinstance(step_id, str) and canonical_step_id(step_id).startswith(REQUIRED_STEP_PREFIXES)
 
 
 # ── Освобождение задач от RED-теста/покрытия по типу (слои/флаг) ───────────────────────
@@ -339,11 +349,12 @@ def is_build_step(step_id) -> bool:
 
 def requires_subagent(step_id) -> bool:
     """Должен ли шаг исполняться субагентом (а не inline-оркестратором)."""
-    return isinstance(step_id, str) and step_id.startswith(SUBAGENT_PHASE_PREFIXES)
+    return isinstance(step_id, str) and canonical_step_id(step_id).startswith(SUBAGENT_PHASE_PREFIXES)
 
 
 def match_required_judges(step_id: str) -> list:
     """required_judges для шага по маске (точное совпадение → wildcard *)."""
+    step_id = canonical_step_id(step_id)
     if step_id in REQUIRED_JUDGES_MASK:
         return list(REQUIRED_JUDGES_MASK[step_id])
     for mask, judges in REQUIRED_JUDGES_MASK.items():
