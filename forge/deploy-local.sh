@@ -9,8 +9,8 @@
 # Что делает:
 #   1. Пересобирает манифест (gigacode-extension.json + qwen-extension.json) и hooks/hooks.json
 #      под текущее место проекта и найденный здоровый Python (hooks/forge_extension.py build).
-#   2. Ссылка в рантайме: имя extension'а зависит от пути проекта — после переезда снимает
-#      старую ссылку и ставит новую; включает extension только для этого workspace.
+#   2. Ссылка в рантайме: имя extension'а зависит от пути проекта — после переезда ставит
+#      новую ссылку. Старая может принадлежать рабочей копии в другом каталоге.
 #
 # Usage (из корня проекта):
 #   bash .gigacode/extensions/forge/deploy-local.sh             # forge (или forge-ui — свой каталог)
@@ -68,11 +68,8 @@ if [ "$NO_LINK" -eq 1 ]; then
   echo "  (--no-link: рантайм не тронут)"
   exit 0
 fi
-# Имя extension'а зависит от пути проекта: после переезда старая ссылка указывает в никуда — снять.
+# Копия проекта может содержать манифест оригинала.
 if [ -n "$OLD_NAME" ] && [ "$OLD_NAME" != "$NAME" ]; then
-  CLI="${RUNTIME:-$(command -v gigacode || command -v qwen || true)}"
-  if [ -n "$CLI" ]; then
-    "$CLI" extensions uninstall "$OLD_NAME" >/dev/null 2>&1 && echo "  ✓ снята старая ссылка $OLD_NAME" || true
-  fi
+  echo "  ⚠ Имя изменилось с $OLD_NAME на $NAME. Старая ссылка сохранена. Проверь /extensions list."
 fi
 exec "${PY[@]}" -X utf8 "$TOOL" link --ext "$DIR" --project "$PROJECT_ROOT" --runtime "$RUNTIME"

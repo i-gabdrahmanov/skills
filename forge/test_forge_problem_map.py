@@ -47,6 +47,17 @@ class ForgeContracts(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertTrue(marker.exists())
 
+            cli = Path(tmp) / "runtime stub"
+            cli.write_text("#!/bin/sh\nif [ \"$2\" = enable ]; then echo 'workspace denied' >&2; exit 7; fi\n")
+            cli.chmod(0o755)
+            result = install("--runtime", str(cli))
+            self.assertNotEqual(result.returncode, 0)
+            for detail in ("rc=7", "workspace denied", "enable --scope workspace", str(project),
+                           "подключение к рантайму", "восстановлена предыдущая поставка"):
+                self.assertIn(detail, result.stderr)
+            self.assertNotIn("Перезапусти", result.stdout + result.stderr)
+            self.assertTrue(marker.exists())
+
             (source / "hooks/settings.mcp.json").write_text("{")
             self.assertNotEqual(install("--no-link").returncode, 0)
             self.assertTrue(marker.exists())

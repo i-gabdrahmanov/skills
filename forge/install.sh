@@ -198,6 +198,9 @@ cp "$SRC/deploy-local.sh" "$STAGE/deploy-local.sh"
 copy_tree "$SRC/bin" "$STAGE/bin"
 [ "$PROFILE_FILE" = "$STAGE/.forge-profile" ] || cp "$PROFILE_FILE" "$STAGE/.forge-profile"
 FORGE_REV="$(git -C "$SRC" describe --tags --match 'forge/v*' --always --dirty 2>/dev/null || echo unknown)"
+if [ "$FORGE_REV" = unknown ] && [ -f "$SRC/VERSION" ]; then
+  FORGE_REV="forge/v$(cat "$SRC/VERSION")"
+fi
 {
   printf '# forge: реестр установки (kind=%s rev=%s)\n' "$KIND" "$FORGE_REV"
   for x in $DEPLOYED_SKILLS; do printf 'skills/%s\n' "$x"; done
@@ -214,9 +217,13 @@ if ! mkdir "$LOCK"; then
 fi
 OLD="$STAGE.previous"
 SWAPPED=0
+PHASE="замена каталога"
 finish_install() {
   local rc=$?
   trap - EXIT
+  if [ "$rc" -ne 0 ]; then
+    echo "install.sh: ошибка на этапе «${PHASE}» (rc=$rc, проект $TARGET, версия $FORGE_REV)" >&2
+  fi
   if [ "$rc" -ne 0 ] && [ -d "$OLD" ]; then
     if [ -d "$EXT" ]; then mv "$EXT" "$STAGE" || exit 1; fi
     mv "$OLD" "$EXT" || exit 1
@@ -242,17 +249,19 @@ done
 if [ -d "$EXT" ]; then mv "$EXT" "$OLD"; fi
 mv "$STAGE" "$EXT"
 SWAPPED=1
+PHASE="сборка манифеста и hooks.json"
 if ! BUILT="$("${PY[@]}" -X utf8 "$EXT/hooks/forge_extension.py" build --ext "$EXT" --project "$TARGET" \
                --kind "$KIND" --version "$FORGE_REV")"; then
-  echo "install.sh: манифест/hooks.json не собрались — поставка лежит в $EXT, но рантайму не подключена." >&2
+  echo "install.sh: не удалось собрать манифест/hooks.json в $EXT." >&2
   exit 1
 fi
 NAME="$("${PY[@]}" -X utf8 -c 'import json,sys; print(json.loads(sys.argv[1])["name"])' "$BUILT")"
-echo "  ✓ поставка на месте: skills [$(echo $DEPLOYED_SKILLS)], commands [$(echo $DEPLOYED_COMMANDS)]"
+echo "  ✓ файлы подготовлены: skills [$(echo $DEPLOYED_SKILLS)], commands [$(echo $DEPLOYED_COMMANDS)]"
 echo "  ✓ манифест и hooks/hooks.json собраны: extension $NAME (rev $FORGE_REV)"
 printf '  forge-config: export PATH=%q:"$PATH"\n' "$EXT/bin"
 
 # 4. .gitignore проекта (блок с маркерами — его снимает uninstall.sh)
+PHASE="обновление .gitignore"
 GI_BEGIN="# >>> forge: рабочие данные пайплайна >>>"
 GI_END="# <<< forge <<<"
 if git -C "$TARGET" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -286,13 +295,14 @@ fi
 
 # 4b. устаревшие per-feature поля policy.json (идемпотентно, с бэкапом; сбой установку не валит)
 if [ -f "$TARGET/ground/policy.json" ] && [ -f "$EXT/skills/config-helper/scripts/config.py" ]; then
-  "${PY[@]}" -X utf8 "$EXT/skills/config-helper/scripts/config.py" --project "$TARGET" migrate-deprecated >/dev/null 2>&1 \
+  "${PY[@]}" -X utf8 "$EXT/skills/config-helper/scripts/config.py" --project "$TARGET" migrate-deprecated >/dev/null \
     && echo "  ✓ policy.json: устаревшие per-feature поля сняты (если были)" \
     || echo "  (migrate-deprecated не выполнился — проверь: config.py validate)"
 fi
 
 # 5. Проверка файлов перед подключением
 echo
+PHASE="preflight"
 echo "== preflight =="
 if "${PY[@]}" -X utf8 "$EXT/hooks/preflight.py" --project "$TARGET"; then
   :
@@ -306,11 +316,11 @@ else
   fi
 fi
 
-# 6. ссылка в рантайме + включение только для этого workspace (+ взаимное выключение с другими
-#    forge-проектами машины) — hooks/forge_extension.py link
+# 6. Меняем настройки только своей поставки.
+PHASE="подключение к рантайму"
 if [ "$NO_LINK" -eq 1 ]; then
   echo "  (--no-link: рантайм не тронут; подключить: bash $EXT/deploy-local.sh)"
 else
   "${PY[@]}" -X utf8 "$EXT/hooks/forge_extension.py" link --ext "$EXT" --project "$TARGET" --runtime "$RUNTIME" \
-    || { echo "install.sh: подключение к рантайму не завершено" >&2; exit 1; }
+    || { echo "install.sh: подключение к рантайму не завершено. Проверь /extensions list в $TARGET. Настройки CLI автоматически не откатываются." >&2; exit 1; }
 fi

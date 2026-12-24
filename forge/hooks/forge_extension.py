@@ -30,8 +30,7 @@ extension-модели 2026-08-28: extension в ~/.gigacode/extensions, и ге�
     (переменная `${CLAUDE_PLUGIN_ROOT}` не нужна: установщик знает, где лежат файлы); каждый хук
     идёт через hooks/_run_hook.py — вне своего проекта хук молча не срабатывает;
   • ссылка в рантайме (link/unlink): `<cli> extensions link`, выключение под $HOME и включение
-    для своего workspace, и взаимное выключение с другими forge-проектами этой машины — правила
-    рантайма не покрывают проекты вне $HOME, и /forge двух проектов там конфликтовал бы;
+    для своего workspace. Проверка конфликтов с другими проектами не меняет их настройки.
   • тексты для модели (*.md): `.gigacode/skills/…`, `.gigacode/hooks/…`, `.gigacode/deploy-local.sh`
     → под каталог extension'а. Python-код не переписывается: он находит себя по __file__
     (_project.gigacode_dir), а подсказки строит через _project.install_rel.
@@ -291,7 +290,37 @@ def runtime_home(cli: str) -> Path:
 
 def _run(cli: str, args: list, cwd=None, stdin: str = "") -> subprocess.CompletedProcess:
     return subprocess.run([cli, "extensions", *args], cwd=str(cwd) if cwd else None, input=stdin,
-                          capture_output=True, text=True, encoding="utf-8", timeout=180)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+
+
+def _diagnostic(output) -> str:
+    if isinstance(output, bytes):
+        output = output.decode("utf-8", "replace")
+    text = re.sub(r"\x1b\[[0-9;]*m", "", output or "").strip()
+    text = re.sub(r"(?i)(bearer\s+|(?:token|api[_-]?key|password)\s*[:=]\s*)[^\s,]+", r"\1***", text)
+    return ("… " if len(text) > 1600 else "") + text[-1600:]
+
+
+def _step(lines, cli, root, args, stdin=""):
+    """Keep the CLI context even when a command times out or cannot start."""
+    try:
+        result = _run(cli, args, cwd=root, stdin=stdin)
+        if result.returncode == 0:
+            return result
+        reason = f"rc={result.returncode}"
+    except subprocess.TimeoutExpired as exc:
+        result, reason = exc, f"таймаут {exc.timeout} с"
+    except OSError as exc:
+        result, reason = None, str(exc)
+    command = shlex.join([cli, "extensions", *args])
+    lines.append(f"⚠ {reason}  (cd {shlex.quote(str(root))} && {command})")
+    for stream in ("stderr", "stdout"):
+        message = _diagnostic(getattr(result, stream, None))
+        if message:
+            lines.append(f"  {stream}: {message}")
+    if result is not None and not (result.stderr or result.stdout):
+        lines.append("  CLI не вывел сообщение об ошибке")
+    return None
 
 
 def links(home: Path) -> dict:
@@ -301,101 +330,133 @@ def links(home: Path) -> dict:
     if not root.is_dir():
         return out
     for d in sorted(root.iterdir()):
-        if not d.is_dir():
+        try:
+            files = sorted(d.glob(".*-extension-install.json")) if d.is_dir() else []
+        except OSError:
             continue
-        for meta in sorted(d.glob(".*-extension-install.json")):
+        for meta in files:
             try:
                 m = json.loads(meta.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            if m.get("type") == "link" and m.get("source"):
-                out[d.name] = str(m["source"])
+            if not isinstance(m, dict) or m.get("type") != "link":
+                continue
+            source = m.get("source")
+            if isinstance(source, str) and source and "\x00" not in source:
+                out[d.name] = source
     return out
 
 
-def forge_peers(home: Path, own: str) -> list:
-    """Другие forge-проекты этой машины: (имя, корень проекта) их ссылок."""
-    out = []
-    for name, src in links(home).items():
-        p = Path(src)
-        if name != own and p.name in KINDS and p.parent.name == "extensions" and p.parent.parent.name == ".gigacode":
-            out.append((name, p.parents[2]))
-    return out
+def _check_activation(lines, cli, root, ext, name, registry):
+    """Inspect other links without changing their activation or running in their projects."""
+    peers = {}
+    for peer, source in registry.items():
+        path = Path(source)
+        if (peer == name or path.name not in KINDS or path.parent.name != "extensions"
+                or path.parent.parent.name != ".gigacode"):
+            continue
+        try:
+            if not path.is_dir():
+                lines.append(f"⚠ {peer}: каталог ссылки недоступен ({path}), ссылка оставлена как есть")
+                continue
+            peers[peer] = [cmd for cmd in ("forge", "forge-graph")
+                           if (path / "commands" / (cmd + ".md")).is_file()]
+        except OSError as exc:
+            lines.append(f"⚠ Не удалось проверить ссылку {peer}: {exc}")
+    result = _step(lines, cli, root, ["list"])
+    # The format is runtime-specific. Only an explicit active marker confirms a conflict.
+    output = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout or "") if result else ""
+    states = {key: mark for mark, key in re.findall(
+        r"(?m)^[ \t]*(?:-[ \t]+)?\[?([✓✗])\]?[ \t]+([\w.-]+)(?=\s|$)", output)}
+    ok = True
+    if states.get(name) == "✗":
+        lines.append(f"⚠ {name} выключен в {root} после enable, проверь {cli} extensions list")
+        ok = False
+    unknown = sorted(({name} | peers.keys()) - states.keys())
+    if unknown:
+        lines.append(f"⚠ Не удалось определить статус: {', '.join(unknown)}. Проверь /extensions list в {root}.")
+    if states.get(name) == "✓":
+        lines.append(f"✓ {name} активен в {root} по данным extensions list")
+    for peer, commands in peers.items():
+        if states.get(peer) != "✓" or states.get(name) != "✓":
+            continue
+        for command in commands:
+            if (ext / "commands" / (command + ".md")).is_file():
+                lines.append(f"⚠ Конфликт /{command} в {root}: активны {name} и {peer}. "
+                             f"Чтобы отключить {peer} только здесь, выполни в {root}: "
+                             + shlex.join([cli, "extensions", "disable", "--scope", "workspace", peer]))
+                ok = False
+                break
+    return ok
 
 
 def link(ext: Path, project_root, preferred: str = "") -> "tuple[bool, list]":
-    """Поставить ссылку и включить extension только здесь. (ok, строки для человека)."""
+    """Поставить ссылку и настроить только расширение этого проекта."""
     ext, root = Path(ext), Path(project_root)
-    name = json.loads((ext / MANIFESTS[0]).read_text(encoding="utf-8"))["name"]
+    name = extension_name(ext.name, root)
+    if json.loads((ext / MANIFESTS[0]).read_text(encoding="utf-8"))["name"] != name:
+        return False, [f"⚠ Имя в манифесте не соответствует {root}. Запусти bash {ext}/deploy-local.sh"]
     cli = runtime_cli(preferred)
     if not cli:
-        return False, ["CLI рантайма (gigacode) не найден — подключить вручную:",
-                       f"  gigacode extensions link {ext}",
-                       f"  gigacode extensions disable --scope user {name}",
-                       f"  (cd {root} && gigacode extensions enable --scope workspace {name})"]
+        tool = preferred or os.environ.get("FORGE_RUNTIME") or "gigacode"
+        return False, [f"CLI {tool} не найден в PATH. Подключение вручную из {root}:",
+                       "  " + shlex.join([tool, "extensions", "link", str(ext)]),
+                       f"  {shlex.quote(tool)} extensions disable --scope user {name}",
+                       f"  {shlex.quote(tool)} extensions enable --scope workspace {name}"]
     tag = Path(cli).name
-    home = runtime_home(cli)
-    lines, ok = [], True
-    src = links(home).get(name)
-    if src and os.path.realpath(src) == os.path.realpath(str(ext)):
-        lines.append(f"✓ ссылка {name} уже стоит ({tag}) — файлы обновлены на месте")
+    lines = [f"Рантайм {cli}, проект {root}, расширение {name}"]
+    registry = links(runtime_home(cli))
+    src = registry.get(name)
+    if src and os.path.realpath(src) == os.path.realpath(ext):
+        lines.append(f"✓ ссылка {name} уже стоит ({tag})")
     else:
         if src:
-            _run(cli, ["uninstall", name], cwd=root)
-        r = _run(cli, ["link", str(ext)], cwd=root, stdin="y\n")
-        if r.returncode == 0:
-            lines.append(f"✓ {tag} extensions link: {name} → {ext}")
-        else:
-            ok = False
-            tail = (r.stderr or r.stdout or "").strip().splitlines()[-1:] or [""]
-            lines.append(f"⚠ {tag} extensions link не прошёл ({tail[0][:160]}) — вручную: {tag} extensions link {ext}")
-    a = _run(cli, ["disable", "--scope", "user", name], cwd=root)
-    b = _run(cli, ["enable", "--scope", "workspace", name], cwd=root)
-    if a.returncode == 0 and b.returncode == 0:
-        lines.append(f"✓ включён только для workspace {root}")
-    else:
-        ok = False
-        lines.append(f"⚠ не удалось ограничить extension этим workspace — вручную: {tag} extensions disable --scope user "
-                     f"{name}; (cd {root} && {tag} extensions enable --scope workspace {name})")
-    for peer, peer_root in forge_peers(home, name):
-        scopes = [(root, peer)]
-        if peer_root.is_dir():
-            scopes.append((peer_root, name))
-        peer_ok = True
-        for workspace, extension in scopes:
-            result = _run(cli, ["disable", "--scope", "workspace", extension], cwd=workspace)
-            if result.returncode:
-                ok = peer_ok = False
-                lines.append(f"⚠ не удалось отключить {extension} в {workspace} (rc={result.returncode})")
+            try:
+                Path(src).stat()
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                return False, lines + [f"⚠ Не удалось проверить ссылку {name}: {exc}"]
             else:
-                lines.append(f"✓ {extension} отключён в {workspace}")
-        if peer_ok and len(scopes) == 2:
-            lines.append(f"✓ {peer} и {name} выключены друг у друга")
-    home_s = str(Path.home())
-    if not os.path.realpath(str(root)).startswith(os.path.realpath(home_s) + os.sep):
-        lines.append(f"⚠ проект вне $HOME: в проектах вне $HOME без forge extension может остаться включённым "
-                     f"(хуки там молчат — _run_hook.py; /forge и MCP видны). Выключить там: {tag} extensions "
-                     f"disable --scope workspace {name}")
+                return False, lines + [f"⚠ Имя {name} занято другой ссылкой ({src}). Проверь {tag} extensions list."]
+            lines.append(f"⚠ Старая ссылка {name} указывает на отсутствующий каталог {src}")
+            if _step(lines, cli, root, ["uninstall", name]) is None:
+                return False, lines
+        if _step(lines, cli, root, ["link", str(ext)], stdin="y\n") is None:
+            return False, lines
+        lines.append(f"✓ {tag} extensions link: {name} → {ext}")
+    if _step(lines, cli, root, ["disable", "--scope", "user", name]) is None:
+        return False, lines + [f"⚠ {name} может остаться включённым в других проектах. Проверь {tag} extensions list."]
+    lines.append(f"✓ {name} выключен по умолчанию под $HOME")
+    if _step(lines, cli, root, ["enable", "--scope", "workspace", name]) is None:
+        return False, lines + [f"⚠ Не удалось включить {name} в {root}"]
+    lines.append(f"✓ enable --scope workspace для {name} выполнен. Настройки других расширений не менялись.")
+    if not _check_activation(lines, cli, root, ext, name, registry):
+        return False, lines
+    if not root.resolve().is_relative_to(Path.home().resolve()):
+        lines.append(f"⚠ Проект вне $HOME. Проверь /extensions list и в других проектах вне $HOME. "
+                     f"Чтобы скрыть {name} в ненужной папке, выполни там: "
+                     f"{tag} extensions disable --scope workspace {name}")
     lines.append(f"Перезапусти сессию {tag} в проекте — рантайм читает extensions на старте.")
-    return ok, lines
+    return True, lines
 
 
 def unlink(ext: Path, project_root, preferred: str = "") -> "tuple[bool, list]":
     ext, root = Path(ext), Path(project_root)
-    try:
-        name = json.loads((ext / MANIFESTS[0]).read_text(encoding="utf-8"))["name"]
-    except (OSError, ValueError, KeyError):
-        name = extension_name(ext.name, root)
+    name = extension_name(ext.name, root)
     cli = runtime_cli(preferred)
     if not cli:
         return False, [f"⚠ CLI рантайма не найден — снять ссылку вручную: gigacode extensions uninstall {name}"]
     tag = Path(cli).name
-    if name not in links(runtime_home(cli)):
+    source = links(runtime_home(cli)).get(name)
+    if not source:
         return True, [f"(ссылки {name} в {tag} нет — уже снята или ставилась вручную)"]
-    r = _run(cli, ["uninstall", name], cwd=root)
-    if r.returncode == 0:
-        return True, [f"✓ ссылка снята: {tag} extensions uninstall {name}"]
-    return False, [f"⚠ {tag} extensions uninstall {name} не прошёл — снять вручную"]
+    if os.path.realpath(source) != os.path.realpath(ext):
+        return False, [f"⚠ Ссылка {name} ведёт в другой каталог ({source}), оставлена как есть"]
+    lines = []
+    if _step(lines, cli, root, ["uninstall", name]) is None:
+        return False, lines
+    return True, [f"✓ ссылка снята: {tag} extensions uninstall {name}"]
 
 
 def main(argv=None) -> int:
@@ -421,7 +482,7 @@ def main(argv=None) -> int:
     if a.cmd in ("link", "unlink"):
         ok, lines = (link if a.cmd == "link" else unlink)(Path(a.ext), a.project, a.runtime)
         for line in lines:
-            print("  " + line)
+            print("  " + line, file=sys.stdout if ok else sys.stderr)
         return 0 if ok else 1
     if a.cmd == "name":
         print(extension_name(a.kind, a.project))
