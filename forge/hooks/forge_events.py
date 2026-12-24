@@ -56,6 +56,9 @@ APPROVALS_FILE = "approvals.jsonl"
 # state-write-guard'ом, как раньше блокировались каталоги-маркеры.
 PRODUCERS = {
     "origin": "state-recorder",
+    "agent-start": "context-injector",
+    "agent-failed": "state-recorder",
+    "retry": "update",
     "gate": "record_gate",
     "judge": "run_judge",
     "override": "override_judge",
@@ -192,7 +195,7 @@ def _reopen_boundary(events: Iterable[dict], *, step: Optional[str] = None,
     """
     boundary = -1
     for i, rec in enumerate(events):
-        if not (_authentic(rec, "reopen") or _authentic(rec, "revalidate")):
+        if not (_authentic(rec, "reopen") or _authentic(rec, "revalidate") or _authentic(rec, "retry")):
             continue
         if step is not None and rec.get("step_id") == step:
             boundary = i
@@ -201,6 +204,34 @@ def _reopen_boundary(events: Iterable[dict], *, step: Optional[str] = None,
         elif override_target is not None and override_target in (rec.get("overrides") or []):
             boundary = i
     return boundary
+
+
+def attempt_boundary(events: list[dict], step_id: str) -> int:
+    """Позиция в журнале, не время (несколько попыток возможны за одну секунду)."""
+    return _reopen_boundary(events, step=step_id)
+
+
+def agent_identity(data: dict) -> dict:
+    """Идентификаторы даёт рантайм. agent_type общий для нескольких одновременных вызовов."""
+    values = {"session_id": data.get("session_id"), "agent_id": data.get("agent_id"),
+              "tool_use_id": data.get("tool_use_id") or data.get("tool_call_id")}
+    # Берём именно файл субагента. Общий transcript_path одинаков для всей сессии.
+    if not values["agent_id"] and not values["tool_use_id"]:
+        values["agent_transcript_path"] = data.get("agent_transcript_path")
+    return {k: v for k, v in values.items() if isinstance(v, str) and v}
+
+
+def agent_events(events: list[dict], identity: dict):
+    """Ищем и до отката: повтор доставки не становится новым вызовом из-за смены попытки."""
+    for i, event in enumerate(events):
+        kind = event.get("kind")
+        if kind not in ("agent-start", "origin", "agent-failed") or not _authentic(event, kind):
+            continue
+        if (identity.get("session_id") and event.get("session_id")
+                and identity["session_id"] != event["session_id"]):
+            continue
+        if any(identity.get(k) and identity[k] == event.get(k) for k in ("agent_id", "tool_use_id", "agent_transcript_path")):
+            yield i, kind
 
 
 def _last(events: list[dict], kind: str, *, step_id: Optional[str] = None,

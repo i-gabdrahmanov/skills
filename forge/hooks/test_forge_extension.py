@@ -278,7 +278,7 @@ class Link(unittest.TestCase):
         stale = self.home / ".gigacode/extensions/forge-back-repo-d70ff7"
         stale.mkdir()
         (stale / ".gigacode-extension-install.json").write_text(json.dumps({
-            "type": "link", "source": str(FX.ext_dir(self.home / "gone", "forge"))}))
+            "type": "link", "source": str(FX.ext_dir(self.home / "gone", "forge"))}), encoding="utf-8")
         self.log.unlink()
         ok, lines = FX.link(FX.ext_dir(self.b, "forge-ui"), self.b)
         self.assertTrue(ok, lines)
@@ -356,7 +356,7 @@ class Link(unittest.TestCase):
         ext = FX.ext_dir(self.a, "forge")
         FX.link(ext, self.a)
         meta = self.home / ".gigacode/extensions" / FX.extension_name("forge", self.a) / ".gigacode-extension-install.json"
-        meta.write_text(json.dumps({"type": "link", "source": str(self.b)}))
+        meta.write_text(json.dumps({"type": "link", "source": str(self.b)}), encoding="utf-8")
         self.log.unlink()
         self.assertFalse(FX.link(ext, self.a)[0])
         self.assertFalse(FX.unlink(ext, self.a)[0])
