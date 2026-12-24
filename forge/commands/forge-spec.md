@@ -1,5 +1,5 @@
 ---
-description: "Требования-мастер: research [--confirm|--set|--ignore|--map-module] | status | diff <slug> | merge <slug>|--all | remove <ID> --reason R | check | migrate."
+description: "Требования-мастер: research | status | diff <slug> | merge <slug>|--all | edit --capability <сервис> --before <цитата> --after <замена> | remove <ID> --reason R | check | migrate."
 ---
 Работа с требованиями-мастером идёт через один скрипт — он сам разбирает подкоманду и аргументы,
 тебе парсить их не нужно.
@@ -17,10 +17,30 @@ python3 .gigacode/skills/system-analyst/scripts/spec_cli.py --project-root . {{a
 
 **Мастер в отдельном репо** (`docs.master.mode = separate-repo`): вместо shell — MCP-инструменты
 `forge-master` (`master_research`, `master_map_edit`, `master_map_confirm`, `master_status`,
-`master_diff`, `master_merge`, `master_read`). Рантайм не пускает Edit и shell за пределы
+`master_diff`, `master_merge`, `master_read`, `master_edit`). Рантайм не пускает Edit и shell за пределы
 каталога проекта. Инструментов нет или вызов отклонён — стоп и отчёт (чинится
 `bash .gigacode/deploy-local.sh` + перезапуск сессии). Обходных путей записи не ищи, своих
 обёрток и серверов не собирай.
+
+**Правка авторской спецификации.** Когда пользователь просит изменить существующий абзац,
+строку таблицы или формулировку в файле сервиса, используй `edit`. Выбери сервис из
+подтверждённой карты и прочитай нужный фрагмент (для соседнего репо — `master_read`).
+Передай точную цитату `before` и её замену `after`. Если цитата повторяется, включи
+соседнюю строку в оба фрагмента. Для MCP вызови `master_edit {capability, before, after}`.
+Для CLI вызови `edit --capability <сервис> --before=<цитата> --after=<замена>`
+с корректным shell-экранированием каждого аргумента.
+
+Покажи diff и спроси «Применить правку спецификации edit-plan-<plan_id>?» с вариантом
+«Да, применить правку спецификации». По ответу запиши согласие:
+
+```bash
+python3 .gigacode/skills/pipeline-state/scripts/record_approval.py --project . --key edit-plan-<plan_id> --reason "Правка спецификации" --evidence "<дословный ответ>"
+```
+
+Повтори тот же вызов с `dry_run=false, plan_id` в MCP или с `--plan-id <plan_id>` в CLI.
+При `stale-plan` прочитай актуальный текст, покажи новый diff и запроси согласие на него.
+Команда меняет только выбранный фрагмент. Сведение дельты и перенос прогона в архив
+выполняются отдельно через `/forge-merge`.
 
 Дальше:
 - Покажи вывод скрипта пользователю **как есть**, не пересказывая своими словами.

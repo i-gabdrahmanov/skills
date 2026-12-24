@@ -207,6 +207,16 @@ class RedSignature(unittest.TestCase):
             (root / target).write_text(signature, encoding="utf-8")
             self.assertEqual(send("tdd-guard.py", signature).returncode, 2)
 
+    def test_existing_type_can_add_one_throwing_overload(self):
+        from _tdd_stub import _adds_signature
+
+        source = 'package x; public interface Mapper { String NAME = "}"; int map(int x); }'
+        stub = "default int map(int x, int y) { throw new java.lang.UnsupportedOperationException(); }"
+        changed = source[:-1] + stub + " }"
+        self.assertTrue(_adds_signature(source, changed, "Mapper"))
+        self.assertFalse(_adds_signature(source, changed.replace("NAME", "OTHER"), "Mapper"))
+        self.assertFalse(_adds_signature(source, changed.replace(stub, "int map();"), "Mapper"))
+        self.assertFalse(_adds_signature(source, changed + "\nclass Other {}", "Mapper"))
 
 class PerTaskBindingWithoutInProgress(unittest.TestCase):
     """Регресс: привязка блока к КОНКРЕТНОЙ задаче держалась на статусе `in_progress`, которого

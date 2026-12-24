@@ -404,6 +404,16 @@ def main() -> int:
     if not manifest_path.exists():
         print(f"ERROR: manifest not found: {manifest_path}", file=sys.stderr)
         return 2
+    if args.list or args.dry_run:
+        return _apply(args, project, fdir, manifest_path)
+
+    # Сериализуем смену попытки с записью origin и update.py.
+    from _project import exclusive_lock
+    with exclusive_lock(fdir / "manifest.lock"):
+        return _apply(args, project, fdir, manifest_path)
+
+
+def _apply(args, project, fdir, manifest_path):
     manifest = safe_load_json(manifest_path, what="manifest")
     steps = manifest.get("steps", [])
 

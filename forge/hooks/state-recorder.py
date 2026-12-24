@@ -22,7 +22,6 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
 # Используем _project.py для стабильного разрешения путей
@@ -70,54 +69,59 @@ def _extract_json(text: str) -> dict | None:
     становился он. `step_id` в нём нет → хук молча не делал НИЧЕГО: ни origin-evidence, ни
     закрытия шага. Фаза оставалась открытой, хотя субагент отработал.
 
-    Вложенные объекты отбрасываются по СПАНУ (а не по длине): иначе `{"step_id": …,
-    "coverage": {…}}` мог отдать внутренний объект и потерять и step_id, и status.
+    После корректного объекта продолжаем с его конца, включая вложенные поля и строки.
     """
     if not text:
         return None
-    parsed: list[dict] = []
     decoder = json.JSONDecoder()
-    pos = 0
-    while pos < len(text):
-        # Decode complete values, including escaped quotes/braces in strings.
-        # Skip an entire valid container so its nested objects cannot impersonate a result.
-        m = re.search(r"[\[{]", text[pos:])
-        if m is None:
-            break
-        start = pos + m.start()
+    end = 0
+    parsed: list[dict] = []
+    for candidate in re.finditer(r"\{", text):
+        if candidate.start() < end:
+            continue
         try:
-            obj, end = decoder.raw_decode(text, start)
-        except ValueError:
-            pos = start + 1
+            obj, end = decoder.raw_decode(text, candidate.start())
+        except (ValueError, RecursionError):
             continue
         if isinstance(obj, dict):
             parsed.append(obj)
-        pos = end
     if not parsed:
         return None
-    contract = [o for o in parsed if o.get("step_id")]
+    contract = [o for o in parsed if o.get("step_id") or o.get("pending_questions")
+                or o.get("status") in ("needs_input", "needs_scope")]
     return contract[-1] if contract else parsed[-1]
 
 
-def _read_transcript_tail(path: str, limit: int = 20000) -> str:
+def _read_transcript_tail(path: str, limit: int = 256 * 1024) -> str:
+    """Достаёт последний текст ассистента из ограниченного хвоста JSONL."""
     try:
-        data = Path(path).read_text(encoding="utf-8", errors="replace")
-        messages = []
-        for line in data.splitlines():
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(event, dict):
-                continue
-            message = event.get("message") if isinstance(event.get("message"), dict) else event
-            if event.get("type") == "assistant" or message.get("role") == "assistant":
-                value = _message_text(message.get("content"))
-                messages.append(value)
-        # An earlier assistant result must not close the current step.
-        return messages[-1][-limit:] if messages else data[-limit:]
-    except Exception:
+        with Path(path).open("rb") as stream:
+            start = max(0, stream.seek(0, os.SEEK_END) - limit)
+            stream.seek(start)
+            lines = stream.read(limit).splitlines()
+    except OSError:
         return ""
+    for line in reversed(lines[1:] if start else lines):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get("type") not in {"assistant", "model"}:
+            continue
+        message = record.get("message", record)
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if isinstance(content, str) and content:
+            return content
+        blocks = message.get("parts") or content or []
+        if isinstance(blocks, list):
+            text = "\n".join(part["text"] for part in blocks
+                             if isinstance(part, dict) and isinstance(part.get("text"), str)
+                             and not part.get("thought") and part.get("type", "text") == "text")
+            if text:
+                return text
+    return ""
 
 
 def _message_text(value) -> str:
@@ -134,38 +138,62 @@ def _message_text(value) -> str:
 _UNIT_STATUSES = frozenset(("unit", "unit-done", "progress"))
 
 
-def _status_from(obj: dict) -> str:
+def _status_from(obj: dict) -> str | None:
+    status = str(obj.get("status") or "").strip().lower()
+    if obj.get("pending_questions") or status in ("needs_input", "needs_scope"):
+        return None
     for key in ("status", "result", "ok", "passed"):
         v = obj.get(key)
         if isinstance(v, str) and v.strip().lower() in _FAIL_WORDS:
             return "failed"
         if isinstance(v, bool) and v is False:
             return "failed"
-    return "completed"
+    if status in _UNIT_STATUSES:
+        return "unit"
+    if status == "completed":
+        return "completed"
+    # Два старых контракта возвращали предметный результат без status.
+    if "status" not in obj:
+        if obj.get("step_id") == "cover-gaps" and obj.get("coverage_ok") is True:
+            return "completed"
+        if str(obj.get("step_id")).startswith("00-brd") and obj.get("brd_path"):
+            return "completed"
+    return None
 
 
-def _owner_run(root: Path, step_id: str) -> "tuple[str, str] | None":
-    """(skill, feature) прогона, в манифесте которого ЕСТЬ этот шаг; None — такого нет."""
+def _step_active(manifest_path: Path, step_id: str) -> bool:
+    from _config_loader import run_is_live
+    try:
+        manifest = json.loads(manifest_path.read_bytes())
+    except (OSError, ValueError):
+        return False
+    steps = manifest.get("steps") if isinstance(manifest, dict) else None
+    return isinstance(steps, list) and any(
+        isinstance(step, dict) and step.get("id") == step_id and run_is_live({"steps": [step]})
+        for step in steps)
+
+
+def _owner_run(root: Path, step_id: str, *, owner_slug: str | None = None,
+               owner_skill: str | None = None) -> "tuple[str, str] | None":
+    """Однозначный владелец шага, с учётом namespace из ответа субагента."""
     try:
         from _project import iter_runs
-        from _config_loader import run_is_live
         owners = []
-        for _mt, skill, feature, mp in iter_runs(root):           # свежие первыми
-            try:
-                man = json.loads(mp.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+        for _mt, skill, feature, mp in iter_runs(root):
+            if (owner_slug and owner_slug != feature) or (owner_skill and owner_skill != skill):
                 continue
-            steps = man.get("steps") if isinstance(man, dict) else None
-            if isinstance(steps, list) and any(isinstance(s, dict) and s.get("id") == step_id
-                                               for s in steps):
-                owners.append((run_is_live(man), skill, feature))
+            if _step_active(mp, step_id):
+                owners.append((skill, feature))
     except Exception:  # noqa: BLE001
         return None
     if not owners:
         return None
-    live = [o for o in owners if o[0]]
-    _, skill, feature = (live or owners)[0]
-    return skill, feature
+    if len(owners) != 1:
+        names = ", ".join(f"{skill}/{feature}" for skill, feature in owners)
+        print(f"[state-recorder] шаг '{step_id}' неоднозначен ({names}); "
+              "укажи feature_slug и skill в ответе субагента", file=sys.stderr)
+        return None
+    return owners[0]
 
 
 def _ui_spec_owner(root: Path, obj: dict) -> tuple[str, bool] | None:
@@ -271,7 +299,7 @@ def main() -> int:
             return 0
 
         step_id = obj.get("step_id")
-        if step_id:
+        if isinstance(step_id, str) and step_id:
             status = _status_from(obj)
             # Единица работы шага (spec-graph: черновик файла, связи заметки, карточка): субагент
             # отчитывается о своей части, а шаг закрывает оркестратор по гейту. Origin пишем —
@@ -283,56 +311,76 @@ def main() -> int:
                     _direct_update(root, "forgeui", feature, step_id, status, obj)
                 return 0
             run = _owner_run(root, str(step_id))
+            if status is None:
+                return 0
+            feature_slug = obj.get("feature_slug")
+            run = _owner_run(root, step_id, owner_slug=feature_slug, owner_skill=obj.get("skill"))
             if run is None:
                 # Шага нет ни в одном читаемом манифесте: писать некуда. Раньше запись уходила
                 # в активный прогон (чужой журнал засорялся origin'ом шага, которого у него
                 # нет), а на пустом проекте — в фантомный feature-pipeline/pipeline, который
                 # хук сам и создавал (боевой прогон v0.4.6, track F P3-1/P3-2).
-                print(f"[state-recorder] шаг '{step_id}' не найден ни в одном манифесте "
-                      f"прогона — evidence не записано", file=sys.stderr)
+                print(f"[state-recorder] не удалось однозначно определить прогон шага '{step_id}'. "
+                      "Origin не записан.", file=sys.stderr)
                 return 0
             skill, feature = run
-            # Evidence-маркер происхождения: пишем ДО update.py, т.к. его _check_subagent_origin
-            # теперь требует наличия _origins/<step_id>.json (а не доверяет --closed-by).
-            # Это единственное место, где маркер рождается — на реальном SubagentStop.
-            _write_origin_marker(root, skill, feature, step_id, data, obj)
-            if unit:
-                return 0
-            # SubagentStop вызывается отдельным процессом на каждый шаг — буферизация
-            # между вызовами невозможна (была мёртвая абстракция FlushGate). Пишем напрямую.
-            _direct_update(root, skill, feature, step_id, status, obj)
+            attempt = _record_delivery(root, skill, feature, step_id, data, obj, status)
+            if attempt is not None and status != "unit":
+                _direct_update(root, skill, feature, step_id, status, obj, attempt)
             return 0
 
         # No contract: diagnostic only, never invent origin evidence or a namespace.
         print("[state-recorder] финальный JSON не содержит step_id; origin не записан", file=sys.stderr)
         return 0
-    except Exception as e:
-        print(f"[state-recorder] ошибка обработки SubagentStop: {type(e).__name__}: {e}", file=sys.stderr)
-        return 0
+    except Exception as exc:
+        print(f"[state-recorder] ошибка обработки ответа: {exc}", file=sys.stderr)
     return 0
 
 
-def _write_origin_marker(root: Path, skill: str, feature: str, step_id: str, data: dict, output: dict | None = None) -> None:
-    """Записать evidence «шаг закрыл реальный SubagentStop» — строкой в журнал прогона.
-    update._check_subagent_origin требует его для subagent-фаз.
+def _record_delivery(root: Path, skill: str, feature: str, step_id: str,
+                     data: dict, obj: dict, status: str) -> int | None:
+    """Засчитать вызов один раз и только в попытке, в которой он начался."""
+    from _project import exclusive_lock, iter_runs, run_paused
+    run = (root, skill, feature)
+    identity = FE.agent_identity(data)
+    identified = identity.keys() - {"session_id"}
+    folder = FE.events_path(*run).parent
+    with exclusive_lock(folder / "manifest.lock"):
+        if run_paused(folder) or not _step_active(folder / "manifest.json", step_id):
+            return None
+        events = FE.read_events(*run)
+        boundary = FE.attempt_boundary(events, step_id)
+        for index, kind in FE.agent_events(events, identity):
+            if kind != "agent-start" or index <= boundary:
+                return None
 
-    Раньше это был отдельный файл _origins/<step_id>.json — по файлу на шаг, содержимое
-    которого читатель не смотрел вовсе (чистый .exists()). Теперь одна строка с провенансом,
-    и свёртка её проверяет. Никогда не роняет прогон (хук пост-событийный)."""
-    test_files = (output or {}).get("test_files") if step_id.startswith("04-test-") else None
-    extra = {"test_files": [p for p in test_files if isinstance(p, str)]} if isinstance(test_files, list) else {}
-    try:
-        FE.append_event(root, skill, feature, "origin",
-                        step_id=step_id,
-                        agent_id=data.get("agent_id"),
-                        agent_type=data.get("agent_type"),
-                        agent_transcript_path=data.get("agent_transcript_path"), **extra)
-    except Exception as e:
-        print(f"[state-recorder] не удалось записать origin-evidence для '{step_id}': {e}",
-              file=sys.stderr)
+        # В старых клиентах нет Start. Даже после закрытия или паузы задачи её Stop
+        # не может стать подтверждением для следующей задачи с таким же step_id.
+        for _, sk, key, path in iter_runs(root, include_paused=True):
+            if (sk, key) == (skill, feature):
+                continue
+            if identified:
+                if any(FE.agent_events(FE.read_events(root, sk, key), identity)):
+                    return None
+            elif not obj.get("feature_slug"):
+                other = json.loads(path.read_bytes())
+                if any(isinstance(s, dict) and s.get("id") == step_id for s in other.get("steps", [])):
+                    print("[state-recorder] нет ID вызова, укажи feature_slug в ответе", file=sys.stderr)
+                    return None
+        if not identified and boundary >= 0:
+            print("[state-recorder] для повторной попытки нужен идентификатор вызова", file=sys.stderr)
+            return None
+
+        test_files = obj.get("test_files") if step_id.startswith("04-test-") else None
+        extra = {"test_files": [p for p in test_files if isinstance(p, str)]} if isinstance(test_files, list) else {}
+        identity.setdefault("agent_transcript_path", data.get("agent_transcript_path"))
+        FE.append_event(*run, "agent-failed" if status == "failed" else "origin", step_id=step_id,
+                        agent_type=data.get("agent_type"), **identity, **extra)
+        return boundary
 
 
-def _direct_update(root: Path, skill: str, feature: str, step_id: str, status: str, obj: dict) -> None:
+def _direct_update(root: Path, skill: str, feature: str, step_id: str, status: str, obj: dict,
+                   attempt: int) -> None:
     """Прямая запись в pipeline-state (fallback, когда FlushGate неактивен).
 
     Пишет в namespace прогона, которому принадлежит шаг (--skill/--feature, см. _owner_run),
@@ -344,7 +392,7 @@ def _direct_update(root: Path, skill: str, feature: str, step_id: str, status: s
             r = subprocess.run(
                 [sys.executable, "-X", "utf8", str(UPDATE),
                  "--project", str(root), "--skill", skill, "--feature", feature,
-                 "--step-id", str(step_id), "--status", status,
+                 "--step-id", str(step_id), "--status", status, "--expected-attempt", str(attempt),
                  # SubagentStop → запись пришла ОТ субагента: снимает блок «фаза должна идти
                  # через agent()» в update._check_subagent_origin (бывший subagent-enforcer).
                  "--closed-by", "subagent",

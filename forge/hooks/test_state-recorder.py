@@ -125,6 +125,10 @@ class ExtractFinalJson(unittest.TestCase):
     def test_prose_braces_do_not_break(self):
         self.assertIsNone(self.m._extract_json("используй {скобки} в тексте"))
 
+    def test_brace_in_json_string_does_not_cut_off_the_contract(self):
+        body = '{"step_id":"04-build-T6","note":"closed brace }","status":"completed"}'
+        self.assertEqual(self.m._extract_json(body)["status"], "completed")
+
 
 if __name__ == "__main__":
     unittest.main()

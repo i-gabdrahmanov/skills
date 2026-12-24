@@ -120,8 +120,8 @@ bash install.sh spec-graph /path/to/spec-repo
 
 `install.sh` снимает старую раскладку (если была), собирает поставку по профилю и подменяет ею
 каталог extension'а целиком, пишет манифест и `hooks/hooks.json` (`forge_extension.py build`),
-ставит ссылку и включает extension только для этого workspace (`forge_extension.py link`; с другими
-forge-проектами машины — взаимно выключен), кладёт блок в `.gitignore`, прогоняет `preflight.py`
+ставит ссылку и включает extension в этом workspace (`forge_extension.py link`).
+Настройки других проектов сохраняются. Установщик кладёт блок в `.gitignore`, прогоняет `preflight.py`
 и продолжает установку при кодах 0 и 2. При ошибке проверки обновление восстанавливает
 предыдущий каталог поставки. [Установка](../INSTALL.md#1-установка).
 

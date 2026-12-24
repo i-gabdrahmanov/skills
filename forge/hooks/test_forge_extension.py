@@ -10,8 +10,8 @@
   • check(): свежая сборка чистая; переезд проекта, пропавший хук, хук вне extension'а — названы;
   • _run_hook.py: в своём проекте (и подкаталоге) хук исполняется, в чужом — молча 0, нет файла
     хука — 2 (громко, как `python <нет файла>`);
-  • link/unlink на поддельном CLI: ссылка, «выключен под $HOME / включён здесь», взаимное
-    выключение с другими forge-проектами, повтор узнаёт свою ссылку, без CLI — ручные команды.
+  • link/unlink на поддельном CLI: ссылка, «выключен под $HOME / включён здесь», проверка
+    конфликтов без изменения других проектов, повтор узнаёт свою ссылку, без CLI — ручные команды.
 """
 from __future__ import annotations
 
@@ -333,31 +333,94 @@ class Link(unittest.TestCase):
         en = [x for x in c if x["args"] == ["extensions", "enable", "--scope", "workspace", name]]
         self.assertEqual([os.path.realpath(x["cwd"]) for x in en], [os.path.realpath(self.a)])
 
-    def test_a_second_forge_project_is_disabled_both_ways(self):
+    def test_only_own_settings_change_even_with_a_stale_link(self):
         FX.link(FX.ext_dir(self.a, "forge"), self.a)
+        stale = self.home / ".gigacode/extensions/forge-back-repo-d70ff7"
+        stale.mkdir()
+        (stale / ".gigacode-extension-install.json").write_text(json.dumps({
+            "type": "link", "source": str(FX.ext_dir(self.home / "gone", "forge"))}), encoding="utf-8")
         self.log.unlink()
         ok, lines = FX.link(FX.ext_dir(self.b, "forge-ui"), self.b)
         self.assertTrue(ok, lines)
-        na, nb = FX.extension_name("forge", self.a), FX.extension_name("forge-ui", self.b)
-        dis = {(tuple(x["args"]), os.path.realpath(x["cwd"])) for x in self.calls() if x["args"][1] == "disable"}
-        self.assertIn((("extensions", "disable", "--scope", "workspace", na), os.path.realpath(self.b)), dis)
-        self.assertIn((("extensions", "disable", "--scope", "workspace", nb), os.path.realpath(self.a)), dis)
-        self.assertTrue(any("выключены друг у друга" in l for l in lines))
+        self.assertTrue(any(stale.name in line for line in lines))
+        self.assertTrue(all(Path(x["cwd"]).resolve() == self.b.resolve() for x in self.calls()))
+        name = FX.extension_name("forge-ui", self.b)
+        self.assertEqual([x["args"][1:] for x in self.calls()], [
+            ["link", str(FX.ext_dir(self.b, "forge-ui"))],
+            ["disable", "--scope", "user", name], ["enable", "--scope", "workspace", name], ["list"]])
 
-    def test_peer_disable_failure_is_reported(self):
+    def test_confirmed_command_conflict_requires_manual_choice(self):
+        a, b = FX.ext_dir(self.a, "forge"), FX.ext_dir(self.b, "forge-ui")
+        FX.link(a, self.a)
+        FX.link(b, self.b)
+        for ext in (a, b):
+            (ext / "commands").mkdir()
+            (ext / "commands/forge.md").touch()
+        peer, own = FX.extension_name("forge", self.a), FX.extension_name("forge-ui", self.b)
+        for output, success in [(f"✓ {peer} (1)\n✓ {own} (2)", False),
+                                (f"  - [✓] {peer} [1 MCP]\n  - [✓] {own}", False),
+                                (f"✗ {peer}\n✓ {own}", True), (f"✗ {peer}\n✗ {own}", False),
+                                ("unknown format", True)]:
+            with self.subTest(output=output), mock.patch.object(
+                    FX, "_run", return_value=subprocess.CompletedProcess([], 0, output)) as run:
+                ok, lines = FX.link(b, self.b)
+                self.assertEqual(ok, success, lines)
+                self.assertFalse(any(peer in c.args[1] for c in run.call_args_list))
+                if not success:
+                    self.assertFalse(any("Перезапусти" in l for l in lines))
+                if "✓ " + peer in output or "[✓] " + peer in output:
+                    self.assertIn("disable --scope workspace " + peer, "\n".join(lines))
+        (a / "commands/forge.md").rename(a / "commands/forge-graph.md")
+        with mock.patch.object(FX, "_run", return_value=subprocess.CompletedProcess([], 0, f"✓ {peer}\n✓ {own}")):
+            self.assertTrue(FX.link(b, self.b)[0])
+
+    def test_list_failure_is_diagnostic_only(self):
         FX.link(FX.ext_dir(self.a, "forge"), self.a)
         run = FX._run
 
-        def fail_peer(cli, args, **kwargs):
-            if args[:3] == ["disable", "--scope", "workspace"]:
-                return subprocess.CompletedProcess(args, 1)
+        def fail_list(cli, args, **kwargs):
+            if args == ["list"]:
+                return subprocess.CompletedProcess(args, 1, stderr="list unsupported")
             return run(cli, args, **kwargs)
 
-        with mock.patch.object(FX, "_run", side_effect=fail_peer):
+        with mock.patch.object(FX, "_run", side_effect=fail_list):
             ok, lines = FX.link(FX.ext_dir(self.b, "forge-ui"), self.b)
-        self.assertFalse(ok)
-        self.assertTrue(any("не удалось отключить" in line for line in lines))
-        self.assertFalse(any("выключены друг у друга" in line for line in lines))
+        self.assertTrue(ok, lines)
+        self.assertIn("list unsupported", "\n".join(lines))
+
+    def test_own_failure_stops_and_prints_cli_context(self):
+        for index in range(3):
+            success = subprocess.CompletedProcess([], 0)
+            failure = subprocess.CompletedProcess([], 9, "error details", "denied token=secret")
+            with mock.patch.object(FX, "_run", side_effect=[success] * index + [failure]) as run:
+                ok, lines = FX.link(FX.ext_dir(self.a, "forge"), self.a)
+            self.assertFalse(ok)
+            self.assertEqual(run.call_count, index + 1)
+            message = "\n".join(lines)
+            for part in ("rc=9", str(self.a), "stdout: error details", "stderr: denied",
+                         "extensions " + ["link", "disable --scope user", "enable --scope workspace"][index]):
+                self.assertIn(part, message)
+            self.assertNotIn("secret", message)
+            self.assertNotIn("Перезапусти", message)
+
+    def test_timeout_and_start_failure(self):
+        for exc, text in [(subprocess.TimeoutExpired("cli", 180, stderr=b"timeout details"), "timeout details"),
+                          (OSError("cannot execute"), "cannot execute")]:
+            with mock.patch.object(FX, "_run", side_effect=exc):
+                ok, lines = FX.link(FX.ext_dir(self.a, "forge"), self.a)
+            self.assertFalse(ok)
+            self.assertIn(text, "\n".join(lines))
+            self.assertIn("extensions link", "\n".join(lines))
+
+    def test_live_link_with_same_name_is_never_uninstalled(self):
+        ext = FX.ext_dir(self.a, "forge")
+        FX.link(ext, self.a)
+        meta = self.home / ".gigacode/extensions" / FX.extension_name("forge", self.a) / ".gigacode-extension-install.json"
+        meta.write_text(json.dumps({"type": "link", "source": str(self.b)}), encoding="utf-8")
+        self.log.unlink()
+        self.assertFalse(FX.link(ext, self.a)[0])
+        self.assertFalse(FX.unlink(ext, self.a)[0])
+        self.assertEqual(self.calls(), [])
 
     def test_relink_recognises_its_own_link_and_replaces_a_stale_one(self):
         FX.link(FX.ext_dir(self.a, "forge"), self.a)
@@ -370,6 +433,23 @@ class Link(unittest.TestCase):
         ok, lines = FX.link(FX.ext_dir(self.a, "forge"), self.a)
         self.assertTrue(ok, lines)
         self.assertEqual(FX.links(self.home / ".gigacode")[name], str(FX.ext_dir(self.a, "forge")))
+
+    def test_deploy_copy_keeps_original_registration(self):
+        original = FX.ext_dir(self.a, "forge")
+        FX.link(original, self.a)
+        target = self.home / "copy"
+        copy = FX.ext_dir(target, "forge")
+        shutil.copytree(original, copy)
+        for file in ("deploy-local.sh", "hooks/_pick_python.sh"):
+            shutil.copy(REPO / file, copy / file)
+        self.log.unlink()
+        result = subprocess.run(["bash", str(copy / "deploy-local.sh")], cwd=target,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(any(c["args"][1] == "uninstall" for c in self.calls()))
+        self.assertEqual(FX.links(self.home / ".gigacode"), {
+            FX.extension_name("forge", self.a): str(original),
+            FX.extension_name("forge", target): str(copy)})
 
     def test_unlink(self):
         FX.link(FX.ext_dir(self.a, "forge"), self.a)

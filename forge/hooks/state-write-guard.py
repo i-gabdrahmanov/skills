@@ -516,7 +516,7 @@ def _docs_removals(cmd: str, cwd: str) -> "list[str]":
 def _master_files(cwd: str) -> "set[str]":
     """Файлы требований-мастера из карты (`ground/spec-map.json`): realpath каждого.
 
-    Мастер пишет только merge (`/forge-merge`, MCP master_merge) — под замком и с пост-проверкой.
+    Операции merge и edit меняют мастер под замком после согласования плана.
     Боевой прогон KIDPPRB-10815: после not-confirmed модель правила мастер руками по симлинку,
     удаляла записанное, пересоздавала симлинк до кольца и коммитила копию — ни один хук не мешал."""
     try:
@@ -539,9 +539,9 @@ def _master_files(cwd: str) -> "set[str]":
 
 def _master_hint(target: str) -> str:
     return (f"[state-write-guard] DENY: '{target}' — файл требований-мастера (карта ground/spec-map.json). "
-            f"Его пишет только слияние: /forge-merge (MCP master_merge) — под замком и с проверкой после "
-            f"записи. Руками его не правь, симлинки на него не пересоздавай и не удаляй. «not-confirmed» — "
-            f"мастер уже записан: покажи отчёт пользователю, решает он (правка мастера вручную — его работа).")
+            f"Для слияния используй /forge-merge (MCP master_merge), для правки абзаца — "
+            f"/forge-spec edit (MCP master_edit). При «not-confirmed» мастер уже записан. "
+            f"Покажи отчёт пользователю.")
 
 
 def _resolved(target: str, cwd: str) -> str:

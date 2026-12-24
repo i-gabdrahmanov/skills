@@ -52,9 +52,10 @@ from _project import exclusive_lock, safe_component, install_rel as _install_rel
 # префикса в одном месте не отключало enforcement молча. Шаги плоских веток фолбэк берёт из
 # реестра _branches, а не из своей копии кортежа.
 _SUBAGENT_PREFIXES = ("02-sdd", "02-design", "04-test", "04-build", "05-tests",
-                      "06-spec") + BR.subagent_steps()
-_GATE_RESULT_PREFIXES = ("04-test", "04-build", "05-tests") + BR.gate_steps()
+                      "06-spec", "05-verify", "06-document") + BR.subagent_steps()
+_GATE_RESULT_PREFIXES = ("04-test", "04-build", "05-tests", "05-verify") + BR.gate_steps()
 _REQUIRED_STEP_PREFIXES = _SUBAGENT_PREFIXES
+_pp = None
 try:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1].parent / "feature-pipeline" / "scripts"))
     import pipeline_phases as _pp
@@ -148,6 +149,9 @@ def _check_judges(step: dict, project: Path, skill: str, feature: str):
     пользователя). См. _override_hint.
     """
     required = step.get("required_judges", [])
+    if (_pp and skill == "feature-pipeline"
+            and step["id"] in _pp.VERIFY_STEP_IDS[1:] + _pp.DOCUMENT_STEP_IDS[1:]):
+        required = list(dict.fromkeys([*required, *_pp.match_required_judges(step["id"])]))
     if not required:
         return
 
@@ -863,6 +867,7 @@ def main():
     g.add_argument("--output-json", help="Inline JSON string of subagent's output")
     g.add_argument("--output-stdin", action="store_true", help="Read JSON output from stdin")
     p.add_argument("--error", help="Error message (use with status=failed)")
+    p.add_argument("--expected-attempt", type=int, help=argparse.SUPPRESS)
     p.add_argument("--skip-judges", action="store_true", help="Skip judge check (use when restoring state after init --force)")
     p.add_argument("--closed-by", default="inline", choices=["inline", "subagent"],
                    help="Кто закрывает шаг: subagent (от SubagentStop/state-recorder) или inline (оркестратор). "
@@ -910,6 +915,12 @@ def _apply(args, project: Path, pdir: Path, manifest_path: Path) -> None:
 
     now = iso_now()
     prev_status = step.get("status")
+    if args.expected_attempt is not None:
+        # Между записью origin и запуском этого процесса возможны откат и новая попытка.
+        events = FE.read_events(project, args.skill, args.feature)
+        if (prev_status in ("completed", "skipped")
+                or FE.attempt_boundary(events, args.step_id) != args.expected_attempt):
+            raise StepGateBlocked(f"Шаг {args.step_id} уже закрыт или переоткрыт после ответа субагента")
 
     # Обход всех гейтов закрытия — только с явным согласием пользователя (R4)
     skip_consent = _check_skip_judges(project, args.feature) if args.skip_judges else None
@@ -920,9 +931,22 @@ def _apply(args, project: Path, pdir: Path, manifest_path: Path) -> None:
     # обходился бесконечным числом итераций (ни один транзишен петли не подпадал под условие:
     # у completed→skipped целевой статус не pending/in_progress, а у skipped→pending
     # предыдущий не был closed-статусом).
-    if (not args.skip_judges and args.status in ("pending", "in_progress")
-            and prev_status in ("completed", "failed", "skipped")):
-        _check_reopen_limit(step, project, args.skill, args.feature)
+    if args.status in ("pending", "in_progress") and prev_status in ("completed", "failed", "skipped"):
+        step.pop("override_warnings", None)
+        if not args.skip_judges:
+            _check_reopen_limit(step, project, args.skill, args.feature)
+        judges = set(step.get("required_judges") or [])
+        if _pp and args.skill == "feature-pipeline":
+            judges.update(_pp.match_required_judges(args.step_id))
+        # Сначала обнуляем старые доказательства, затем публикуем открытый шаг.
+        overrides = {f"{name}-{args.step_id}" for name in
+                     ("gate-result", "step-skip", "doc-approved", "grounding-substance", "artifacts")}
+        overrides.update(judges - FE.SCOPED_JUDGES)
+        FE.append_event(project, args.skill, args.feature, "retry", step_id=args.step_id,
+                        judges=sorted(judges), overrides=sorted(overrides))
+        for field in ("started_at", "completed_at", "duration_ms", "closed_by", "output_file",
+                      "checkpoint", "error"):
+            step.pop(field, None)
 
     # Детерминированная блокировка: не даём закрыть шаг без судей и без субагентного
     # происхождения. Условия `prev_status != "completed"` здесь БЫТЬ НЕ ДОЛЖНО: с ним повторный
@@ -933,6 +957,13 @@ def _apply(args, project: Path, pdir: Path, manifest_path: Path) -> None:
     # если вердикты на месте, оно и пройдёт заново.
     design_inputs = None
     if not args.skip_judges and args.status == "completed":
+        if _pp and args.skill == "feature-pipeline":
+            final_ids = _pp.VERIFY_STEP_IDS + _pp.DOCUMENT_STEP_IDS
+            if args.step_id in final_ids:
+                status_by_id = {entry["id"]: entry.get("status") for entry in steps}
+                ready, missing = _pp.deps_satisfied(step, status_by_id)
+                if not ready:
+                    raise StepGateBlocked(f"Шаг {args.step_id} ждёт: {', '.join(missing)}")
         _check_subagent_origin(step, args.closed_by, project, args.skill, args.feature)
         _check_gate_result(step, project, args.skill, args.feature)
         design_inputs = _check_judges(step, project, args.skill, args.feature)

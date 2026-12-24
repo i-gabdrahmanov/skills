@@ -234,7 +234,7 @@ description: >
 Когда тебя вызвал оркестратор как субагента, верни **только JSON** (без текста sdd.md):
 
 - **Есть неясности** (первый или повторный проход, см. «Сбор неясностей»): НЕ пиши `sdd.md`
-  и НЕ гоняй gate. Верни **без поля `step_id`** (иначе хук закроет шаг раньше времени) —
+  и НЕ гоняй gate. Верни вопросы **без поля `step_id`**.
   ```json
   {"status": "needs_input",
    "pending_questions": [{"id": "retention", "question": "Хранить данные у себя или проксировать?"}]}
@@ -242,7 +242,7 @@ description: >
 - **Неясностей нет** (или все закрыты `answers`): пиши `sdd.md`, прогони gate, верни
   (с `step_id`) —
   ```json
-  {"step_id": "02-sdd", "status": "completed",
+  {"step_id": "02-sdd", "skill": "feature-pipeline", "feature_slug": "<slug>", "status": "completed",
    "path": "docs/feature-pipeline/<slug>/sdd.md",
    "summary": "3-5 строк …", "gates": {"sdd-judge": "PASS"}}
   ```

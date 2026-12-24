@@ -342,7 +342,7 @@ def _check_ambiguous_active_run(project_root, warnings: list) -> None:
         run = resolve_active_run(Path(project_root))
     except Exception:  # noqa: BLE001 — диагностика не должна ронять preflight
         return
-    if not run["ambiguous"]:
+    if len(run["live"]) < 2:
         return
     names = ", ".join(f"{s}/{f}" for s, f in run["live"]) or "(живых нет)"
     warnings.append(

@@ -99,6 +99,14 @@ class ResolveRunByStep(unittest.TestCase):
         self._run("feature-pipeline", "NEW", [("02-sdd", "pending")], now - 100)
         self.assertEqual(SR._owner_run(self.root, "02-sdd"), ("feature-pipeline", "NEW"))
 
+    def test_explicit_feature_disambiguates_two_live_runs(self):
+        now = time.time()
+        for feature in ("A", "B"):
+            self._run("feature-pipeline", feature, [("04-build-T6", "pending")], now)
+        self.assertIsNone(SR._owner_run(self.root, "04-build-T6"))
+        self.assertEqual(SR._owner_run(self.root, "04-build-T6", owner_slug="A"),
+                         ("feature-pipeline", "A"))
+
     def test_unknown_step_has_no_owner(self):
         """Шага нет ни в одном манифесте — evidence писать некуда. Фолбэк на активный прогон
         засорял его журнал чужим origin'ом, а на пустом проекте хук сам создавал фантомный

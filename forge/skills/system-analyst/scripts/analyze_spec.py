@@ -104,14 +104,15 @@ def _candidates(root: Path) -> List[Path]:
 
 
 def fingerprint(paths: List[Path]) -> dict:
-    """Отпечаток кандидатов: состав + самый свежий mtime. Тот же приём, что у ensure_inventory."""
-    newest = 0.0
+    """Состав и версии всех кандидатов."""
+    versions = {}
     for p in paths:
         try:
-            newest = max(newest, p.stat().st_mtime)
+            stat = p.stat()
+            versions[str(p)] = [stat.st_mtime_ns, stat.st_size]
         except OSError:
             continue
-    return {"files": len(paths), "newest": round(newest, 3)}
+    return versions
 
 
 # ── гипотезы формы ─────────────────────────────────────────────────────
@@ -384,7 +385,7 @@ def analyze(root: Path) -> dict:
         result["warnings"].append("no_master")
         return result
 
-    # Мастер — кандидат с наибольшим числом требований по лучшей гипотезе.
+    # Явный путь учитывается первым, если в этом файле распознаны требования.
     scored = []
     for p in cands:
         try:
@@ -393,11 +394,17 @@ def analyze(root: Path) -> dict:
             continue
         hyps = _hypotheses(text)
         scored.append((hyps[0]["score"] if hyps else 0, p, text, hyps))
-    scored.sort(key=lambda t: (t[0], t[1] == configured), reverse=True)
-    top_n, spec, text, hyps = scored[0]
+    if not scored:
+        result["warnings"].append("no_master")
+        return result
+    scored.sort(key=lambda t: (t[1] == configured and t[0] > 0, t[0], t[1] == configured),
+                reverse=True)
+    _, spec, text, hyps = scored[0]
     result["source"]["spec"] = str(spec)
 
     result.update(analyze_text(text, spec, hyps))
+    if spec != configured:
+        result["warnings"].append(f"configured_master_unavailable: {configured}; selected: {spec}")
     if "no_requirements_found" in result["warnings"]:
         return result
     result["spec_path"] = _spec_path_tpl(spec, base, root)
@@ -497,7 +504,9 @@ def is_fresh(cached: Optional[dict], root: Path) -> bool:
     """Свежесть — по отпечатку кандидатов: мастер не менялся, пересканировать нечего."""
     if not cached or cached.get("schema_version") != SCHEMA_VERSION:
         return False
-    return cached.get("fingerprint") == fingerprint(_candidates(root))
+    configured, _ = _resolve_master(Path(root).resolve())
+    return (cached.get("source", {}).get("configured") == str(configured)
+            and cached.get("fingerprint") == fingerprint(_candidates(root)))
 
 
 def write(result: dict, path: Path) -> None:
@@ -516,7 +525,8 @@ def ensure(root: Path, *, refresh: bool = False, out: Optional[str] = None) -> d
     if not refresh and is_fresh(cached, Path(root)):
         return cached
     result = analyze(Path(root))
-    if cached and isinstance(cached.get("research"), dict):
+    if (cached and isinstance(cached.get("research"), dict)
+            and cached.get("source", {}).get("spec") == result["source"]["spec"]):
         result["research"] = cached["research"]       # разбор субагента переживает рескан
         result = _apply_research(result, cached["research"])
     write(result, path)

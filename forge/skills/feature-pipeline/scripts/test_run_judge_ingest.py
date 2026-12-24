@@ -73,7 +73,8 @@ class Ingest(unittest.TestCase):
     def test_reuse_considers_untracked_and_invalid_revision(self):
         path = self.proj / "src/main/java/Resolver.java"
         path.parent.mkdir(parents=True)
-        (self.proj / "reuse.json").write_text('{"dependencies": [{"artifact": "commons-collections4"}]}', encoding="utf-8")
+        (self.proj / "reuse.json").write_text('{"dependencies": [{"artifact": "commons-collections4"}]}',
+                                              encoding="utf-8")
         path.write_text("class Resolver { boolean empty(java.util.List<?> xs) "
                         "{ return xs == null || xs.isEmpty(); } }\n", encoding="utf-8")
         base_args = ["reuse", "feat", "--from-output", "-", "--project-root", self.proj,

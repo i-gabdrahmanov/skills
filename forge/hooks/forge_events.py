@@ -57,10 +57,14 @@ APPROVALS_FILE = "approvals.jsonl"
 PRODUCERS = {
     "origin": "state-recorder",
     "origin-delivery": "state-recorder",  # второй хук того же шага, не самостоятельное подтверждение
+    "agent-start": "context-injector",
+    "agent-failed": "state-recorder",
+    "retry": "update",
     "gate": "record_gate",
     "judge": "run_judge",
     "override": "override_judge",
     "reopen": "rollback",
+    "revalidate": "add_steps",
     "approval": "record_approval",
     "approval-revoked": "rollback",
     "grounding": "grounding-evidence",
@@ -123,6 +127,9 @@ def append_approval(root: Path, key: str, /, **payload) -> dict:
 
 # ── Чтение ────────────────────────────────────────────────────────────────────
 
+_reported_invalid_logs: dict[Path, int] = {}
+
+
 def read_log(path: Path) -> list[dict]:
     """Строки лога как список dict. Битая строка пропускается с предупреждением, а не
     роняет чтение: лог append-only, повреждение одной строки не должно ослеплять гейт
@@ -136,22 +143,32 @@ def read_log(path: Path) -> list[dict]:
     except OSError:
         return []
     out: list[dict] = []
+    invalid: dict[str, list[int]] = {}
     for i, bline in enumerate(raw.splitlines(), 1):
         try:
             line = bline.decode("utf-8").strip()
         except UnicodeDecodeError:
-            print(f"[forge-events] {path}:{i}: строка не UTF-8 — пропущена (журнал повреждён)",
-                  file=sys.stderr)
+            invalid.setdefault("не UTF-8", []).append(i)
             continue
         if not line:
             continue
         try:
             rec = json.loads(line)
         except json.JSONDecodeError:
-            print(f"[forge-events] {path}:{i}: строка не JSON — пропущена", file=sys.stderr)
+            invalid.setdefault("не JSON", []).append(i)
             continue
         if isinstance(rec, dict):
             out.append(rec)
+    if invalid and _reported_invalid_logs.get(path) != hash(raw):
+        _reported_invalid_logs[path] = hash(raw)
+        summaries = []
+        for reason, numbers in invalid.items():
+            lines = ", ".join(map(str, numbers[:5]))
+            if len(numbers) > 5:
+                lines += f", …, {numbers[-1]}"
+            summaries.append(f"{reason} — {len(numbers)} (строки {lines})")
+        print(f"[forge-events] {path}: пропущены записи ({'; '.join(summaries)}). "
+              f"Прочитано объектов: {len(out)}.", file=sys.stderr)
     return out
 
 
@@ -179,7 +196,7 @@ def _reopen_boundary(events: Iterable[dict], *, step: Optional[str] = None,
     """
     boundary = -1
     for i, rec in enumerate(events):
-        if not _authentic(rec, "reopen"):
+        if not (_authentic(rec, "reopen") or _authentic(rec, "revalidate") or _authentic(rec, "retry")):
             continue
         if step is not None and rec.get("step_id") == step:
             boundary = i
@@ -188,6 +205,34 @@ def _reopen_boundary(events: Iterable[dict], *, step: Optional[str] = None,
         elif override_target is not None and override_target in (rec.get("overrides") or []):
             boundary = i
     return boundary
+
+
+def attempt_boundary(events: list[dict], step_id: str) -> int:
+    """Позиция в журнале, не время (несколько попыток возможны за одну секунду)."""
+    return _reopen_boundary(events, step=step_id)
+
+
+def agent_identity(data: dict) -> dict:
+    """Идентификаторы даёт рантайм. agent_type общий для нескольких одновременных вызовов."""
+    values = {"session_id": data.get("session_id"), "agent_id": data.get("agent_id"),
+              "tool_use_id": data.get("tool_use_id") or data.get("tool_call_id")}
+    # Берём именно файл субагента. Общий transcript_path одинаков для всей сессии.
+    if not values["agent_id"] and not values["tool_use_id"]:
+        values["agent_transcript_path"] = data.get("agent_transcript_path")
+    return {k: v for k, v in values.items() if isinstance(v, str) and v}
+
+
+def agent_events(events: list[dict], identity: dict):
+    """Ищем и до отката: повтор доставки не становится новым вызовом из-за смены попытки."""
+    for i, event in enumerate(events):
+        kind = event.get("kind")
+        if kind not in ("agent-start", "origin", "agent-failed") or not _authentic(event, kind):
+            continue
+        if (identity.get("session_id") and event.get("session_id")
+                and identity["session_id"] != event["session_id"]):
+            continue
+        if any(identity.get(k) and identity[k] == event.get(k) for k in ("agent_id", "tool_use_id", "agent_transcript_path")):
+            yield i, kind
 
 
 def _last(events: list[dict], kind: str, *, step_id: Optional[str] = None,
@@ -440,7 +485,7 @@ CONSENT_PREFIXES = ("gate-override", "rollback", "skip-judges", "policy-repin",
                     # внешнем трекере (необратимо), fix-plan — утверждение фикс-плана, brd/sdd-approved —
                     # закрытие документных гейтов. UI-ключи (ui-spec-approved-*) — отдельной задачей.
                     "jira-plan", "fix-plan", "brd-approved", "sdd-approved", "design-approved",
-                    "merge-plan")
+                    "merge-plan", "edit-plan")
 
 
 def consent_required(key: str) -> bool:

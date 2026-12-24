@@ -88,7 +88,7 @@ class Base(unittest.TestCase):
         (self.root / "report.xml").write_text(_junit(cases), encoding="utf-8")
         (self.root / "runner.py").write_text(
             "import pathlib, shutil, sys\n"
-            "d = pathlib.Path('build/test-results/test'); d.mkdir(parents=True, exist_ok=True)\n"
+            "d = pathlib.Path('app/build/test-results/test'); d.mkdir(parents=True, exist_ok=True)\n"
             "shutil.copy('report.xml', d / 'TEST-com.x.ReportServiceTest.xml')\n"
             f"sys.exit({exit_code})\n", encoding="utf-8")
         return f'"{sys.executable}" runner.py'
@@ -180,6 +180,29 @@ class TestGreen(Base):
         rc, out = self._main("--task", "T1", "--expect", "green", "--test-cmd", cmd)
         self.assertEqual(rc, 2)
         self.assertIn("shouldRejectEmptyPeriod (not-run)", out)
+
+    def test_existing_reports_do_not_count_when_runner_leaves_them_unchanged(self):
+        cmd = self._runner([("com.x.ReportServiceTest", "shouldBuildReport()", "green"),
+                            ("com.x.ReportServiceTest", "shouldRejectEmptyPeriod()", "green")])
+        self.assertEqual(self._main("--task", "T1", "--expect", "green", "--test-cmd", cmd)[0], 0)
+        (self.root / "runner.py").write_text("pass\n", encoding="utf-8")
+        rc, out = self._main("--task", "T1", "--expect", "green", "--test-cmd", cmd)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("shouldBuildReport (not-run)", out)
+
+    def test_same_test_class_in_a_different_module_does_not_count(self):
+        cmd = self._runner([("com.x.ReportServiceTest", "shouldBuildReport()", "green"),
+                            ("com.x.ReportServiceTest", "shouldRejectEmptyPeriod()", "green")])
+        runner = self.root / "runner.py"
+        runner.write_text(runner.read_text(encoding="utf-8").replace("app/build/", "other/build/"),
+                          encoding="utf-8")
+        rc, out = self._main("--task", "T1", "--expect", "green", "--test-cmd", cmd)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("shouldBuildReport (not-run)", out)
+
+    def test_test_filter_precedes_a_following_gradle_task(self):
+        self.assertEqual(CA._test_cmd({}, ["x.FooTest"], "./gradlew :app:itKafka jacocoTestReport"),
+                         "./gradlew :app:itKafka --tests x.FooTest jacocoTestReport")
 
     def test_missing_artifact_fails_gate(self):
         (self.root / "app/src/main/java/com/x/service/ReportService.java").unlink()

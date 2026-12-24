@@ -484,7 +484,8 @@ class TestLayerDiff(unittest.TestCase):
                 "-c", "commit.gpgsign=false", "commit", "-qm", "base")
             cmd = [sys.executable, str(Path(__file__).with_name("check_architecture.py")),
                    "--root", directory, "--package-root", ROOT, "--json"]
-            path.write_text(_java("ru.x.app.entity", imports + "class Entity { int value; }"), encoding="utf-8")
+            path.write_text(_java("ru.x.app.entity", imports + "class Entity { int value; }"),
+                            encoding="utf-8")
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("Existing", json.loads(result.stdout)["inherited"][0]["detail"])

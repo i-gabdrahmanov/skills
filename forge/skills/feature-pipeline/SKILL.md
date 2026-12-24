@@ -272,7 +272,7 @@ python <project>/.gigacode/skills/pipeline-state/scripts/read.py --skill feature
 **Инициализируй state** (после входа и скоуп-чека §2, до первого субагента) — с `--feature <slug>`:
 ```bash
 python <project>/.gigacode/skills/pipeline-state/scripts/init.py \
-    --skill feature-pipeline --feature <slug> --steps '<...>' --context '{"feature":"<slug>","iteration":N}'
+    --skill feature-pipeline --feature <slug> --from-phases --context '{"feature":"<slug>","iteration":N}'
 ```
 
 **Сразу после `init.py` запиши путь прогона** (per-feature решения живут в `manifest.json`, и до
@@ -298,7 +298,7 @@ python3 <project>/.gigacode/skills/config-helper/scripts/config.py --project <to
 | `02-sdd` | SDD specification (sdd.md) | `01-grounding` |
 | `02-design` | Tech design + task plan | `02-sdd` |
 | `03-jira` | Jira issues created — УСЛОВНЫЙ: только при `jira.enabled=true` (по умолчанию false, resolve_phases фазу пропустит — тогда шаг в манифест не включай) | `02-design` |
-| `05-tests` | Полный прогон + coverage | `[]` (довяжет `add_steps --from-task-plan`) |
+| `05-tests` | Полный прогон + coverage | Предыдущий активный шаг и все build-шаги после `add_steps --from-task-plan` |
 | `06-spec` | Spec updated | `05-tests` |
 
 Шаги фазы Build (`02-eval-plan`, `04-test-<taskId>`, `04-build-<taskId>`) **в этот набор не
@@ -354,9 +354,9 @@ python3 <project>/.gigacode/skills/config-helper/scripts/config.py --project <to
    НЕ повторяй эти ошибки. Проверь, что каждая из них исправлена.
    iteration=NN из 3 max.
    ```
-   Субагент **обязан вернуть тот же финальный JSON с `step_id`**, что и в первичном прогоне —
-   иначе `state-recorder` уйдёт в ветку «нет step_id — не угадываем» и **не запишет** fix-прогон
-   (ни `_origins`, ни вывод). НЕ отправляй один лишь блок ошибок без контракта фазы.
+   Субагент **обязан вернуть тот же финальный JSON с `step_id`**, `skill` и `feature_slug`.
+   Для уточнений верни `needs_input` и `pending_questions` без `step_id`.
+   После переоткрытия шага заново вызови субагента, прогони гейт и получи свежие вердикты.
 5. **Запусти субагента той же фазы повторно** этим контрактом. Субагент НЕ пишет артефакты
    с нуля — он **исправляет** ошибки из списка.
 6. Запусти judge снова. **FAIL → loop на шаг 2.** **PASS → закрой шаг явной командой**
