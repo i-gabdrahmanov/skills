@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import struct
@@ -267,6 +268,46 @@ def _fonts_of(design: Optional[Dict[str, Any]]) -> List[str]:
     return seen[:MAX_FONTS_CHECKED]
 
 
+def _expects_text(design: Optional[dict]) -> bool:
+    stack = [design["root"]] if design else []
+    while stack:
+        node = stack.pop()
+        if node.get("occluded") or (node.get("style") or {}).get("opacity") == 0:
+            continue
+        if isinstance(node.get("text"), str) and node["text"].strip():
+            return True
+        stack.extend(node.get("children") or [])
+    return False
+
+
+def _solid_png(chrome: Any, png: bytes) -> bool:
+    """Проверяем сам снимок в чистой вкладке. DOM не показывает перекрывающий слой или маску."""
+    page = chrome.new_page("about:blank")
+    try:
+        # Читаем полосами, чтобы не создавать ещё один холст размером с длинную страницу.
+        probe = """async encoded => {
+          const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+          const image = await createImageBitmap(new Blob([bytes], {type: 'image/png'}));
+          const canvas = document.createElement('canvas');
+          canvas.width = image.width;
+          canvas.height = Math.min(128, image.height);
+          const ctx = canvas.getContext('2d', {willReadFrequently: true});
+          let first;
+          for (let y = 0; y < image.height; y += canvas.height) {
+            const h = Math.min(canvas.height, image.height - y);
+            ctx.drawImage(image, 0, y, image.width, h, 0, 0, image.width, h);
+            const pixels = new Uint32Array(ctx.getImageData(0, 0, image.width, h).data.buffer);
+            if (y === 0) first = pixels[0];
+            for (const pixel of pixels) if (pixel !== first) return false;
+          }
+          return true;
+        }"""
+        return page.evaluate(f"({probe})({_js(base64.b64encode(png).decode('ascii'))})",
+                             await_promise=True, timeout=CD.NAV_TIMEOUT)
+    finally:
+        page.close()
+
+
 def _design_count(design: Optional[Dict[str, Any]]) -> Optional[int]:
     if not design:
         return None
@@ -381,6 +422,20 @@ def run(root: Path, track: str, frame: Optional[str], url: str, iteration_dir: P
         except CN.CanonError as e:
             notes.append(f"каноническая модель кадра не прочитана ({e}) — число элементов и шрифты макета не сверены")
 
+    if baseline and target == "implementation":
+        try:
+            backup = PB.begin_migration(root, paths, f)
+        except (OSError, ValueError) as exc:
+            raise CaptureError(f"Не удалось сохранить исходную базу страницы: {exc}") from exc
+        if backup:
+            notes.append(f"Исходная база сохранена в {_rel(root, backup)}. Заверши перенос через forge_ui_verify_compare и forge_ui_code_compare.")
+    # До запуска сервера и Chrome отменяем и заменяемый снимок, и прежний вердикт цикла.
+    # На самом первом вызове без браузера по-прежнему нечего отменять.
+    invalidate = (snap_path.exists() or (iteration_dir / names["png"]).exists()
+                  or (target == "implementation" and not baseline and paths["verifyState"].is_file()))
+    if invalidate:
+        iteration_dir.mkdir(parents=True, exist_ok=True)
+        _atomic_write(marker, b"pending")
     server = None
     if target == "implementation":
         from .. import run as RUN
@@ -400,11 +455,17 @@ def run(root: Path, track: str, frame: Optional[str], url: str, iteration_dir: P
             return stop
         iteration_dir.mkdir(parents=True, exist_ok=True)
         with chrome:
+            # Не закрываем цикл по прежней итерации, если первый захват новой оборвался.
+            if not invalidate:
+                _atomic_write(marker, b"pending")
             try:
                 got = _capture(chrome, url, viewport, wait_ms, recipe, _fonts_of(design))
+                if got["ready"] and _expects_text(design) and _solid_png(chrome, got["png"]):
+                    raise CaptureError("Получен однотонный PNG, хотя в макете есть текст. Проверь область захвата, "
+                                       "прозрачность, маски и перекрывающие слои. Повтори forge_ui_screenshot.")
             except CD.UrlRefused as e:
                 raise CaptureError(f"адрес не пропущен: {e}")
-            except CD.BrowserError as e:
+            except (CD.BrowserError, CD.JsException) as e:
                 raise CaptureError(f"браузер оборвал захват: {e}")
     finally:
         if server is not None:
@@ -438,8 +499,6 @@ def run(root: Path, track: str, frame: Optional[str], url: str, iteration_dir: P
     snap["inputs"] = measured
     snap["capture"] = capture_meta
 
-    # До последней замены снимок не принимается. После сбоя можно повторить даже тот же вызов.
-    _atomic_write(marker, b"pending")
     if target == "implementation" or (iteration_dir / names["png"]).is_file():
         if (iteration_dir / "visual-diff.json").is_file() or (iteration_dir / "visual-review.json").is_file():
             warnings.append("Снимок заменён. Для нового изображения повтори forge_ui_visual_diff и forge_ui_visual_review")
@@ -551,8 +610,12 @@ def _capture(chrome: Any, url: str, viewport: Tuple[int, int], wait_ms: int, rec
         snap = json.loads(snap_text)
         if snap.get("rootMissing"):
             raise CaptureError(f"clipSelector «{clip_sel}» исчез между замерами")
+        if snap.get("rootClipped"):
+            raise CaptureError("Область снимка или её содержимое полностью скрыты. Проверь overflow, clip-path, "
+                               "filter: opacity(0) и clipSelector, затем повтори forge_ui_screenshot")
         if snap.get("rootTransparent"):
-            raise CaptureError("Область снимка скрыта. У корня или его предка opacity: 0. Проверь состояние страницы и clipSelector")
+            raise CaptureError("Область снимка скрыта. У корня или его предка opacity: 0 или filter: opacity(0). "
+                               "Проверь состояние страницы и clipSelector")
         html = d.call(f"html({_js(clip_sel)})", timeout=CD.NAV_TIMEOUT)
         if html is None:
             raise CaptureError(f"clipSelector «{clip_sel}» исчез или стал неоднозначным во время съёмки")
@@ -567,7 +630,6 @@ def _capture(chrome: Any, url: str, viewport: Tuple[int, int], wait_ms: int, rec
 def _shot(page: Any, clip: Optional[Dict[str, Any]]) -> bytes:
     if clip is None:
         return page.screenshot(timeout=CD.NAV_TIMEOUT)
-    import base64
     res = page.send("Page.captureScreenshot",
                     {"format": "png", "captureBeyondViewport": True,
                      "clip": {"x": clip["x"], "y": clip["y"], "width": clip["width"], "height": clip["height"], "scale": 1}},

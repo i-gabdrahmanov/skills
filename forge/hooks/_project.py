@@ -31,7 +31,9 @@ try:
     import fcntl  # POSIX
 except ImportError:  # Windows
     fcntl = None
+    import errno
     import msvcrt
+    import time
 
 
 def gigacode_dir() -> Path:
@@ -152,6 +154,33 @@ def git_toplevel(cwd: str = "") -> str:
     return cwd or os.getcwd()
 
 
+@contextmanager
+def _file_lock(f):
+    if fcntl:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+    else:
+        # LK_LOCK делает всего одну попытку в секунду. При одновременном завершении
+        # многих агентов часть писателей не успевает даже для коротких записей JSONL.
+        f.seek(0)
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
+    try:
+        yield
+    finally:
+        if fcntl:
+            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        else:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 def append_locked(path, text: str) -> None:
     """Конкурентно-безопасный append под flock (POSIX) / msvcrt.locking (Windows).
 
@@ -160,24 +189,9 @@ def append_locked(path, text: str) -> None:
     """
     path = str(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "a", encoding="utf-8") as f:
-        try:
-            if fcntl:
-                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-            else:
-                f.seek(0)
-                msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
-            f.write(text)
-            f.flush()
-        finally:
-            try:
-                if fcntl:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-                else:
-                    f.seek(0)
-                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-            except Exception:
-                pass
+    with open(path, "a", encoding="utf-8") as f, _file_lock(f):
+        f.write(text)
+        f.flush()
 
 
 @contextmanager
@@ -189,23 +203,20 @@ def exclusive_lock(path):
     у append_locked (flock на POSIX, msvcrt.locking на Windows)."""
     path = str(path)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "a+", encoding="utf-8") as f:
-        if fcntl:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-        else:
-            f.seek(0)
-            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+    with open(path, "a+", encoding="utf-8") as f, _file_lock(f):
+        yield
+
+
+def replace_file(tmp, path) -> None:
+    """На Windows даже краткое чтение без FILE_SHARE_DELETE мешает атомарной замене."""
+    for attempt in range(11):
         try:
-            yield
-        finally:
-            try:
-                if fcntl:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-                else:
-                    f.seek(0)
-                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-            except Exception:
-                pass
+            os.replace(tmp, path)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 10:
+                raise
+            time.sleep(0.01 * (attempt + 1))
 
 
 def locked_json_update(path, mutate) -> dict:
@@ -222,7 +233,7 @@ def locked_json_update(path, mutate) -> dict:
             return data
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
+        replace_file(tmp, path)
     return data
 
 

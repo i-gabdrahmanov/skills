@@ -21,7 +21,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -44,7 +46,8 @@ def main(argv=None) -> int:
         print(f"✗ нет файла {p} — спека стори пишется под именем {uispec.SPEC_NAME}", file=sys.stderr)
         return 2
     try:
-        text = p.read_text(encoding="utf-8")
+        raw = p.read_bytes()
+        text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     except (OSError, UnicodeDecodeError) as e:
         print(f"✗ не читается {p}: {e}", file=sys.stderr)
         return 2
@@ -61,6 +64,13 @@ def main(argv=None) -> int:
         if res["ok"]:
             print(f"  кадров: {len(res['frames'])}, сценариев: {len(res['scenarios'])}, "
                   f"бэк-часть: {res['fields'].get('back', '?')}")
+    expected = os.environ.get("FORGE_UI_SPEC_GATE_FILE")
+    if expected and res["ok"]:
+        if p.resolve() != Path(expected).resolve():
+            print("Проверен ui-spec.md другой стори", file=sys.stderr)
+            return 2
+        # Хеш именно прочитанных байтов. Не перечитываем файл после проверки.
+        print("forge-ui-spec-sha256=" + hashlib.sha256(raw).hexdigest(), file=sys.stderr)
     return 0 if res["ok"] else 1
 
 

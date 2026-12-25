@@ -41,11 +41,11 @@ if _cached_util is not None and getattr(_cached_util, "__file__", None) and \
     del sys.modules["_util"]
 
 from _util import (gate_result_path, judges_dir, load_project_config, origins_dir,  # noqa: E402
-                   overrides_dir, repo_root, safe_load_json,
+                   overrides_dir, repo_root, safe_load_json, CHECKPOINT_FIELDS, doc_approval_steps,
                    task_docs_dir as _task_docs_dir)
 import forge_events as FE  # журнал evidence (импорт _util уже положил hooks/ в sys.path)
 import _branches as BR  # реестр плоских веток (fix, tech) — hooks/, как forge_events
-from _project import exclusive_lock, safe_component, install_rel as _install_rel, run_paused  # noqa: E402
+from _project import exclusive_lock, replace_file, safe_component, install_rel as _install_rel, run_paused  # noqa: E402
 
 # Соглашение «какие фазы обязаны идти через субагента» — ЕДИНЫЙ источник pipeline_phases
 # (co-located feature-pipeline). best-effort импорт + inline-fallback, чтобы переименование
@@ -314,8 +314,7 @@ def _check_subagent_origin(step: dict, closed_by: str, project: Path, skill: str
 # Доко-фазы, закрытие которых требует человеческого утверждения документа.
 # Префикс id шага → имя дока. Ключ маркера: <doc>-approved-<feature>. Плоские ветки
 # (ui-spec → ui-spec-approved-<feature>) — из реестра _branches, не копией здесь.
-_DOC_APPROVAL_STEPS = (("00-brd", "brd"), ("02-sdd", "sdd"),
-                       ("02-design", "design")) + tuple(BR.doc_approvals().items())
+_DOC_APPROVAL_STEPS = doc_approval_steps()
 
 
 def _approval_marker_valid(project: Path, key: str) -> bool:
@@ -365,6 +364,17 @@ def _check_doc_approval(step: dict, project: Path, skill: str, feature: str, des
                 if approval.get("design_sha256") == current:
                     return
                 problem = f"маркер '{key}' не подтверждает текущие tech-design.md и task-plan.json"
+    elif doc == "ui-spec":
+        version_hint = "Покажи пользователю текущую версию ui-spec.md. "
+        if approval:
+            try:
+                current = FE.file_sha256(FE.ui_spec_file(project, key))
+            except (OSError, ValueError) as exc:
+                problem = f"не удалось сверить версию ui-spec.md: {exc}"
+            else:
+                if approval.get("bound_sha256") == current:
+                    return
+                problem = f"маркер '{key}' не подтверждает текущую версию ui-spec.md"
     elif approval:
         return
     ov = _load_override(project, skill, feature, f"doc-approved-{step_id}")
@@ -477,6 +487,14 @@ def _check_gate_result(step: dict, project: Path, skill: str, feature: str):
                    "не пиши его руками")
     elif rec.get("passed") is not True:
         problem = f"гейт шага НЕ пройден (passed:false): {rec.get('reason', 'exit code != 0')}"
+    elif step_id == "ui-spec":
+        try:
+            current = FE.file_sha256(FE.ui_spec_file(project, FE.UI_SPEC_APPROVAL + feature))
+        except (OSError, ValueError) as exc:
+            problem = f"не удалось сверить файл ui-spec.md: {exc}"
+        else:
+            if rec.get("ui_spec_sha256") != current:
+                problem = "гейт не подтверждает текущую версию ui-spec.md. Повтори check_ui_spec.py через record_gate.py"
     if problem is None:
         return
     ov = _load_override(project, skill, feature, f"gate-result-{step_id}")
@@ -921,6 +939,13 @@ def _apply(args, project: Path, pdir: Path, manifest_path: Path) -> None:
         if (prev_status in ("completed", "skipped")
                 or FE.attempt_boundary(events, args.step_id) != args.expected_attempt):
             raise StepGateBlocked(f"Шаг {args.step_id} уже закрыт или переоткрыт после ответа субагента")
+        if args.step_id == "ui-spec":
+            if FE.ui_spec_conflict(events):
+                raise StepGateBlocked("Ответы ui-spec расходятся. Проверь спеку и закрой шаг явно через update.py.")
+            origin = FE.origin(project, args.skill, args.feature, args.step_id, events) or {}
+            gate = FE.gate(project, args.skill, args.feature, args.step_id, events) or {}
+            if not origin.get("ui_spec_sha256") or origin["ui_spec_sha256"] != gate.get("ui_spec_sha256"):
+                raise StepGateBlocked("Ответ субагента не привязан к проверенной версии ui-spec.md. Сверь спеку и закрой шаг явно через update.py.")
 
     # Обход всех гейтов закрытия — только с явным согласием пользователя (R4)
     skip_consent = _check_skip_judges(project, args.feature) if args.skip_judges else None
@@ -945,7 +970,7 @@ def _apply(args, project: Path, pdir: Path, manifest_path: Path) -> None:
         FE.append_event(project, args.skill, args.feature, "retry", step_id=args.step_id,
                         judges=sorted(judges), overrides=sorted(overrides))
         for field in ("started_at", "completed_at", "duration_ms", "closed_by", "output_file",
-                      "checkpoint", "error"):
+                      *CHECKPOINT_FIELDS, "error"):
             step.pop(field, None)
 
     # Детерминированная блокировка: не даём закрыть шаг без судей и без субагентного
@@ -1023,7 +1048,7 @@ def _apply(args, project: Path, pdir: Path, manifest_path: Path) -> None:
         tmp = out_file.with_suffix(".json.tmp")
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(output_data, f, indent=2, ensure_ascii=False)
-        os.replace(tmp, out_file)
+        replace_file(tmp, out_file)
         step["output_file"] = out_file.name
 
     # Handle artifacts mapping
@@ -1072,7 +1097,7 @@ def _apply(args, project: Path, pdir: Path, manifest_path: Path) -> None:
     tmp = manifest_path.with_name(f"manifest.json.{os.getpid()}.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2, ensure_ascii=False)
-    os.replace(tmp, manifest_path)
+    replace_file(tmp, manifest_path)
 
     if skip_consent:
         FE.revoke_approval(project, skip_consent,

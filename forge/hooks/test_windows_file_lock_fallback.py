@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import errno
 import importlib.util
 import sys
 import tempfile
@@ -25,7 +26,7 @@ HOOKS = Path(__file__).resolve().parent
 
 
 class _FakeMsvcrt(types.ModuleType):
-    LK_LOCK = 1
+    LK_NBLCK = 2
     LK_UNLCK = 0
 
     def __init__(self):
@@ -45,6 +46,23 @@ def _load_module_without_fcntl(name: str, path: Path, fake_msvcrt: _FakeMsvcrt):
 
 
 class TestProjectLockFallback(unittest.TestCase):
+    def test_replace_retries_windows_sharing_errors_only_and_stops_on_persistent_error(self):
+        mod = _load_module_without_fcntl("project", HOOKS / "_project.py", _FakeMsvcrt())
+        busy = PermissionError("open reader")
+        busy.winerror = 5
+        with mock.patch.object(mod.time, "sleep"), mock.patch.object(mod.os, "replace") as replace:
+            replace.side_effect = [busy, None]
+            mod.replace_file("tmp", "manifest")
+            self.assertEqual(replace.call_count, 2)
+            replace.reset_mock()
+            replace.side_effect = PermissionError("no write access")
+            with self.assertRaises(PermissionError):
+                mod.replace_file("tmp", "manifest")
+            replace.assert_called_once()
+            replace.side_effect = busy
+            with self.assertRaises(PermissionError):
+                mod.replace_file("tmp", "manifest")
+
     def test_loads_without_fcntl_and_uses_msvcrt(self):
         fake = _FakeMsvcrt()
         mod = _load_module_without_fcntl("project", HOOKS / "_project.py", fake)
@@ -57,8 +75,23 @@ class TestProjectLockFallback(unittest.TestCase):
             p = str(Path(td) / "sub" / "agents.log")  # dirname создаётся append_locked
             mod.append_locked(p, "line1\n")
             self.assertEqual(Path(p).read_text(encoding="utf-8"), "line1\n")
-        self.assertIn((mock.ANY, fake.LK_LOCK, 1), fake.calls)
+        self.assertIn((mock.ANY, fake.LK_NBLCK, 1), fake.calls)
         self.assertIn((mock.ANY, fake.LK_UNLCK, 1), fake.calls)
+
+    def test_contention_retries_but_does_not_write_after_timeout(self):
+        fake = _FakeMsvcrt()
+        mod = _load_module_without_fcntl("project", HOOKS / "_project.py", fake)
+        busy = OSError(errno.EACCES, "locked")
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "events.jsonl"
+            with mock.patch.object(fake, "locking", side_effect=[busy, None, None]) as lock:
+                mod.append_locked(path, "first\n")
+                self.assertEqual([c.args[1] for c in lock.call_args_list], [fake.LK_NBLCK, fake.LK_NBLCK, fake.LK_UNLCK])
+            with mock.patch.object(fake, "locking", side_effect=busy) as lock, \
+                    mock.patch.object(mod.time, "monotonic", side_effect=[0, 11]), self.assertRaises(OSError):
+                mod.append_locked(path, "late\n")
+            lock.assert_called_once()
+            self.assertEqual(path.read_text(encoding="utf-8"), "first\n")
 
 
 if __name__ == "__main__":

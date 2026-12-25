@@ -49,6 +49,35 @@ def _mock_imports(tokens, imports):
             yield tokens.t[i + 2].v
 
 
+def _expression(tokens, a, b):
+    """Снимаем внешние скобки и приведения TS, не заходя в аргументы и тело функции."""
+    while a < b:
+        cut = tokens.find_top(a, b, lambda t: t.t == lex.ID and t.v in ("as", "satisfies"))
+        if cut > a and not tokens.is_p(cut - 1, "."):
+            b = cut
+        if not tokens.is_p(a, "(") or tokens.close(a) != b - 1:
+            break
+        a, b = a + 1, b - 1
+    return a, b
+
+
+def _handler_arrays(tokens, handlers):
+    """Только литерал массива из общих импортов в const на уровне модуля."""
+    for start, end in tokens.statements():
+        if tokens.is_id(start, "export"):
+            start += 1
+        if not tokens.is_id(start, "const"):
+            continue
+        for name, (a, b) in csf.declarators(tokens, start + 1, end):
+            a, b = _expression(tokens, a, b)
+            if not tokens.is_p(a, "[") or tokens.close(a) != b - 1:
+                continue
+            items = tokens.split_top(a + 1, b - 1)
+            if items and all(j - i == (2 if tokens.is_p(i, "...") else 1)
+                             and tokens.is_id(j - 1) and tokens.t[j - 1].v in handlers for i, j in items):
+                yield name
+
+
 def _shared_registration(tokens, imports, path, shared):
     """Реестр вне папки моков передаёт импортированные из неё обработчики в MSW."""
     if not shared or any(t.t == lex.JSX for t in tokens.t):
@@ -61,15 +90,50 @@ def _shared_registration(tokens, imports, path, shared):
             target = (path.parent / item["from"]).resolve()
             if target == shared or shared in target.parents:
                 handlers.add(name)
+    arrays = set(_handler_arrays(tokens, handlers))
     for i, token in enumerate(tokens.t):
         if token.t == lex.ID and token.v in setup and tokens.is_p(i + 1, "("):
-            if any(t.t == lex.ID and t.v in handlers for t in tokens.t[i + 2:tokens.close(i + 1)]):
+            end = tokens.close(i + 1)
+            if any(t.t == lex.ID and t.v in handlers for t in tokens.t[i + 2:end]):
+                return True
+            if any(b == a + 2 and tokens.is_p(a, "...") and tokens.is_id(a + 1) and tokens.t[a + 1].v in arrays
+                   for a, b in tokens.split_top(i + 2, end)):
                 return True
     return False
 
 
-def _jsx_components(tokens):
+_WRAPPERS = {"memo", "forwardRef", "observer"}
+
+
+def _jsx_function(tokens, a, b, wrappers):
+    """Снимаем скобки и обёртки компонента, оставляя колбэки map и других вызовов внутри них."""
+    while a < b:
+        a, b = _expression(tokens, a, b)
+        wrapper = a + 2 if tokens.is_id(a) and tokens.is_p(a + 1, ".") else a
+        if not tokens.is_id(wrapper) or tokens.t[wrapper].v not in (wrappers if wrapper == a else _WRAPPERS):
+            break
+        call = wrapper + 1
+        if tokens.is_p(call, "<"):
+            call = tokens.skip_angle(call)
+        if not tokens.is_p(call, "(") or tokens.close(call) != b - 1:
+            return False
+        args = tokens.split_decls(call + 1, b - 1)
+        if not args:
+            return False
+        a, b = args[0]
+    if tokens.is_id(a, "async"):
+        a += 1
+    if not tokens.is_id(a, "function"):
+        arrow = tokens.find_top(a, b, lambda t: t.t == lex.P and t.v == "=>")
+        if arrow < 0:
+            return False
+        a = arrow + 1
+    return any(t.t == lex.JSX for t in tokens.t[a:b])
+
+
+def _jsx_components(tokens, imports):
     """Проверяем JSX в теле самого объявления, включая стрелки и обёртки memo/forwardRef."""
+    wrappers = _WRAPPERS | {local for local, item in imports.items() if item["named"] in _WRAPPERS}
     for i, token in enumerate(tokens.t):
         if token.t != lex.ID or token.v not in ("function", "class", "const", "let", "var"):
             continue
@@ -81,16 +145,9 @@ def _jsx_components(tokens):
             if start >= 0 and any(t.t == lex.JSX for t in tokens.t[start:tokens.close(start)]):
                 yield tokens.t[i + 1].v
             continue
-        for a, b in tokens.split_decls(i + 1, end):
-            if not tokens.is_id(a):
-                continue
-            eq = tokens.find_top(a + 1, b, lambda t: t.t == lex.P and t.v == "=")
-            if eq < 0:
-                continue
-            value = tokens.t[eq + 1:b]
-            if (any(t.t == lex.JSX for t in value)
-                    and any((t.t == lex.P and t.v == "=>") or (t.t == lex.ID and t.v == "function") for t in value)):
-                yield tokens.t[a].v
+        for name, (a, b) in csf.declarators(tokens, i + 1, end):
+            if _jsx_function(tokens, a, b, wrappers):
+                yield name
 
 
 def output_problems(root: Path, frame: dict, outputs: list) -> list:
@@ -121,7 +178,7 @@ def output_problems(root: Path, frame: dict, outputs: list) -> list:
             if (libraries and libraries <= {"msw/browser", "msw/node"} and rel in outputs
                     and not source and _shared_registration(tokens, imports, path, shared)):
                 libraries.clear()
-            names = [] if source or not any(t.t == lex.JSX for t in tokens.t) else list(_jsx_components(tokens))
+            names = [] if source or not any(t.t == lex.JSX for t in tokens.t) else list(_jsx_components(tokens, imports))
         except (OSError, *tsx_scan.PARSE_ERRORS):
             continue
         if libraries:

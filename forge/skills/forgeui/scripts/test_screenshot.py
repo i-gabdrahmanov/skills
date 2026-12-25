@@ -866,9 +866,12 @@ class SnapshotScript(unittest.TestCase):
         self.assertGreater(s["elements"], 7000)
         self.assertEqual(s["domElements"] > 8100, True)
 
-    def test_text_cap_sets_a_flag_and_cuts_to_2000(self):
-        s = self.snap("<p id=long>" + "x" * 3000 + "</p><p id=short>ok</p>")
-        self.assertEqual(len(self.node(s, "p#long")["text"]), 2000)
+    def test_long_text_uses_bounded_shared_space_without_splitting_unicode(self):
+        long = "x" * 1999 + "🙂" + "y" * 33000
+        s = self.snap("<p id=long>" + long + "</p><p id=extra>" + long + "</p><p id=short>ok</p>")
+        self.assertEqual(self.node(s, "p#long")["text"], long)
+        self.assertEqual(self.node(s, "p#extra")["text"], "x" * 1999)
+        self.assertEqual(self.node(s, "p#short")["text"], "ok")
         self.assertEqual(s["truncated"]["text"], 1)
         self.assertFalse(s["truncated"]["nodes"])
 
@@ -1251,12 +1254,33 @@ class CaptureRun(unittest.TestCase):
         with self.assertRaisesRegex(CP.CaptureError, "такого элемента нет"):
             self.shoot("<header>Outside</header>")
 
+    def test_clipping_and_invisible_text_do_not_count_as_a_rendered_block(self):
+        main = '<main><h1>Title</h1><p>Body</p></main>'
+        for html in ('<div style="height:0;overflow:hidden">' + main + '</div>',
+                     '<div style="height:4px;overflow:hidden"><style>main{padding-top:20px}</style>' + main + '</div>',
+                     '<div style="clip-path:inset(100%)">' + main + '</div>',
+                     '<style>h1,p{filter:opacity(0)}</style>' + main):
+            with self.subTest(html=html), self.assertRaisesRegex(CP.CaptureError, "повтори forge_ui_screenshot"):
+                self.shoot(html, clip_selector="main")
+        visible = self.shoot('<div style="clip-path:inset(2%);overflow:hidden"><style>h1,p{filter:opacity(50%)}</style>'
+                             + main + '</div>', clip_selector="main")
+        self.assertTrue(visible["ready"])
+
+    def test_out_of_flow_dialog_in_page_respects_its_actual_containing_block(self):
+        dialog = '<main style="position:absolute;top:0;left:0">Visible</main>'
+        self.shoot('<div style="height:0;overflow:hidden">' + dialog + '</div>')
+        self.assertIn("Visible", [n.get("text") for n in walk(self.snapshot_file()["root"])])
+        with self.assertRaisesRegex(CP.CaptureError, "скрыты"):
+            self.shoot('<div style="position:relative;height:0;overflow:hidden">' + dialog + '</div>', clip_selector="main")
+
     def test_fully_transparent_root_or_parent_is_not_a_capture(self):
         for html in ('<div id="root" style="opacity:0">Orders</div>',
-                     '<div style="opacity:0"><div id="root">Orders</div></div>'):
+                     '<div style="opacity:0"><div id="root">Orders</div></div>',
+                     '<div id="root" style="filter:opacity(0)">Orders</div>',
+                     '<div style="filter:blur(1px) opacity(0%)"><div id="root">Orders</div></div>'):
             with self.assertRaisesRegex(CP.CaptureError, "opacity"):
                 self.shoot(html, clip_selector="#root")
-        visible = self.shoot('<div style="opacity:0.5"><div id="root">Orders</div></div>', clip_selector="#root")
+        visible = self.shoot('<div style="opacity:0.5;filter:opacity(50%)"><div id="root">Orders</div></div>', clip_selector="#root")
         self.assertTrue(visible["ready"])
 
     def test_clip_beyond_the_viewport_and_below_the_fold_is_captured_whole(self):
@@ -1364,6 +1388,12 @@ document.getElementById('pick').onchange=function(e){document.getElementById('pi
         out = self.shoot("<p id=t>0</p><script>var n=0;setInterval(function(){document.getElementById('t').textContent=++n},80)</script>", wait_ms=2600)
         self.assertFalse(out["ready"])
         self.assertTrue(any("DOM менялся" in r or "содержимое менялось" in r for r in out["readiness"]["reasons"]), out["readiness"])
+
+    def test_solid_capture_is_allowed_when_the_design_has_no_visible_text(self):
+        env = CN.new_envelope({"id": "root", "kind": "frame", "children": [
+            {"id": "hidden", "kind": "text", "text": "Hidden", "occluded": True}]}, "pixso")
+        CN.write_canonical(self.r["paths"]["canonical"], env)
+        self.assertTrue(self.shoot('<main style="height:100px;background:white"></main>', clip_selector="main")["ready"])
 
     def test_an_under_rendered_page_is_flagged_against_the_mockup_node_count(self):
         kids = [{"id": f"n{i}", "kind": "text", "text": f"t{i}", "font": {"family": "Zzz Not Installed Font"}} for i in range(40)]

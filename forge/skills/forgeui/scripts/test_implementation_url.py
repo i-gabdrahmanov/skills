@@ -397,13 +397,18 @@ class Recipes(World):
         self.assertEqual(IMPL.pin_problems(None, {"clipSelector": "x"}, {"width": 1, "height": 1}), [])
         self.assertEqual(IMPL.pin_problems({"recipe": OPEN, "viewport": {"width": 1, "height": 2}}, OPEN, {"width": 1, "height": 2}), [])
 
-    def test_a_record_with_a_drifted_capture_warns(self):
+    def test_prepared_iteration_cannot_change_pinned_parameters(self):
         self.fake(1, OPEN)
         self.rec(1)
-        self.fake(2, {"clipSelector": ".other"})
-        res = self.rec(2)
-        self.assertTrue(any("INV-C23" in w for w in res["warnings"]))
+        for key, value in (("clipSelector", ".other"), ("actions", []),
+                           ("waitForGone", ".loading"), ("waitForSelector", ".ready")):
+            with self.subTest(key=key):
+                self.fake(2, {**OPEN, key: value})
+                self.assertIn(key, self.opened()["nextStep"])
+                with self.assertRaisesRegex(T.ToolError, key):
+                    self.rec(2)
         self.assertEqual(self.state()["capture"]["recipe"], OPEN, "пин не перезаписывается")
+        self.assertEqual(len(self.state()["history"]), 1)
 
     def test_pin_read_ignores_a_broken_state_file(self):
         p = self.root / "bad.json"

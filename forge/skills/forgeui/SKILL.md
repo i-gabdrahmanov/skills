@@ -130,11 +130,13 @@ prompt:
 ```
 Есть `pending_questions` — задай их пользователю и перезапусти субагента с `answers`.
 
-Если рантайм пропустил `SubagentStop`, хук `PostToolUse(agent)` запишет `origin` по финальному ответу
-субагента. Для прогона, начатого до обновления, при отсутствии `origin` поручи субагенту повторно
-проверить существующую спеку по п. 5 без редактирования и вернуть тот же JSON с ключом стори.
-При неизменной спеке и действующем утверждении повтори только команду `update.py` из §2.1.
-Если спека изменилась, согласуй её заново.
+Во всех шагах `ui-*` указывай `feature`. Если шаг есть в нескольких стори, включая завершённые, ответ без ключа не засчитывается.
+Для `ui-spec` оба хука принимают только `completed` без открытых вопросов.
+При конфликте ответов автоматическое закрытие остановится. Сверь спеку, повтори её проверку и закрой шаг явно по §2.1.
+При пропуске `SubagentStop` хук `PostToolUse(agent)` запишет `origin` по финальному ответу субагента.
+Если `origin` отсутствует, поручи субагенту проверить спеку по п. 5 без правок и вернуть тот же JSON с ключом стори.
+После переоткрытия для автоматического закрытия нужен старт текущего вызова или совпадающий ответ `PostToolUse`.
+Гейт и согласие привязаны к SHA-256 `ui-spec.md`. После правок или отката повтори п. 5 и §2.1. Для старого гейта без хеша повтори п. 5.
 
 ### 2.1. Утверждение спеки (ОБЯЗАТЕЛЬНО, enforced)
 
@@ -230,7 +232,7 @@ prompt:
 10. Конец. `signed:true` — гейт через раннер, затем `status:"completed"`:
    `python3 <forge>/skills/pipeline-state/scripts/record_gate.py --project <toplevel> --skill forgeui --feature <KEY> --step-id ui-design --cmd "python3 <forge>/skills/forgeui/scripts/ui_gate.py design --project <toplevel> --feature <KEY>"`
    Раннер причин не печатает: упал — запусти `ui_gate.py design` напрямую, исправь и повтори. Шаг не обходи.
-Верни JSON: {"step_id":"ui-design","status":"needs_input|blocked|completed|failed","frames":["<кадр> (<stage>)"],"warnings":["…"],
+Верни JSON: {"step_id":"ui-design","feature":"<KEY>","status":"needs_input|blocked|completed|failed","frames":["<кадр> (<stage>)"],"warnings":["…"],
 "blocked":"<причина>|null","pending_questions":[{"id":"…","kind":"map-rule|confirm-resolutions|plan-question|sign-plan|other","question":"…","rule":{…}}]}
 ```
 
@@ -304,7 +306,7 @@ prompt:
    python3 <forge>/skills/pipeline-state/scripts/record_gate.py --project <toplevel> --skill forgeui --feature <KEY> --step-id ui-build --cmd "python3 <forge>/skills/forgeui/scripts/ui_gate.py build --project <toplevel> --feature <KEY>"
    Раннер причин не печатает: упал — запусти `python3 <forge>/skills/forgeui/scripts/ui_gate.py build --project <toplevel> --feature <KEY>` сам: он назовёт неготовые секции или
    напечатает хвост вывода сборки. Проект не собирается — чини код сам (это не вопрос человеку) и повтори; шаг не обходи.
-Верни JSON: {"step_id":"ui-build","status":"completed|failed|needs_input","frames":["<кадр> (<готово>/<всего> секций)"],"warnings":["…"],"pending_questions":[{"id":"…","question":"…"}]}
+Верни JSON: {"step_id":"ui-build","feature":"<KEY>","status":"completed|failed|needs_input","frames":["<кадр> (<готово>/<всего> секций)"],"warnings":["…"],"pending_questions":[{"id":"…","question":"…"}]}
 ```
 
 `needs_input` — задай каждый вопрос через `ask_user_question` дословно и перезапусти субагента с `<id>: <ответ>`: сборка продолжится с `next`, а не с нуля; согласий этот шаг не пишет.
@@ -323,7 +325,7 @@ prompt:
 скачивай, не ставь (ни `npx playwright install`, ни brew/apt) и не запускай сам; `warnings` перескажи. 1) `forge_ui_verify_state` — номер, `iterationDir`, `priorReview`,
 `goalImage`, `implementation`, `declinedSoFar`; `unrecordedIterations` — сначала выполни `nextStep` для незавершённой итерации и запиши её. Нет goal image, адреса страницы или рецепта открытия (`implementation.need`) — спроси человека ОДИН раз (`needs_input`) и запиши ответ `forge_ui_track_manifest`, не
 выдумывай; dev-сервер сам не запускай; `blocked` — останов, назови причину; рецепт, clip и viewport закреплены (`pinned`) и одинаковы во всех итерациях. 2) `forge_ui_screenshot` в `iterationDir`. 3) `forge_ui_verify_compare`. 4) `forge_ui_code_compare`. 5) Визуальный дифф: нет картинки дизайна у кадра — сначала `forge_ui_render_reference`, затем `forge_ui_visual_diff` — это СИГНАЛ, не вердикт (дефектов не создаёт, гейт не валит): `diffPercent` — ПРОЦЕНТ (3.18 = 3.18 %), записывай как есть, зоны без `explainedBy` — материал для обзора. Визуальный обзор — `forge_ui_visual_review` ДВУМЯ вызовами: первый отдаёт `images` (дизайн ПЕРВОЙ) и `prompt`, картинки открываешь САМ и отвечаешь только по тому, что на них видно (после доказанных дефектов — только остаток и БЕЗ значений); второй (`review` по форме, `opened` — пути как есть) пишет `visual-review.md`; не открыл картинки — `review: {skipped: причина}`, ничего не описывай по имени файла; находки (`zone: vision`) НЕПОДТВЕРЖДЁННЫЕ — показывай, они не блокируют. e2e: `forge_ui_e2e_plan` (имена файлов из `file`; сценарии со `skip` — REMOVED — НЕ пиши, но скажи, что скипнуты) → напиши тесты playwright по ОДНОМУ файлу на сценарий (ассерты по данным глобальных моков запросов и текстам макета; только в каталог `dir`, вне outputDir) → `forge_ui_e2e_run`; `gate: skipped` / `skipped` (нет сценариев, файлов, `@playwright/test`) — причину скажи ОДИН раз, ничего не ставь; падения — дефекты `zone: e2e` и блокируют, тесты не глуши. 6) `forge_ui_verify_state_record(iteration, gates{compare, code, visualDiff, review, e2e})` СРАЗУ, до слов человеку: статусы
-compare/code и дефекты движок берёт из артефактов итерации сам; у кадра-состояния сравнение несёт `state.verdict` (reached | not-reached | ambiguous | unknown): not-reached — страница в другом состоянии, чини рецепт открытия, не код; у ревизии — `baseline.verdict` (current | previous | ambiguous | unknown): previous — на странице прежняя версия, сначала убедись, что dev-сервер отдаёт свежую сборку (это не жёсткий гейт); у правки страницы — `standing` дефекта (change | pre-existing | regression, три числа — в `nextStep`): pre-existing при scope change не блокирует, регрессия блокирует всегда. 7) `forge_ui_verify_report(iterationDir, date)` (interactive; автономно не рендерится): путь `report.html` — человеку ВСЕГДА, до слов о результате; `stateRecorded: false` — сначала запись; на странице человек отвечает на дефекты и ставит метки «Пометить проблему», сохраняет `report.reviewed.html` кнопкой «Сохранить»; после его сообщения извлеки решения скриптом по `references/saved-review.md` (скачивание JSON — запасной способ). 8) Верни JSON: `{"step_id":"ui-verify","status":"completed|needs_input|failed","iteration":N,"clean":bool,
+compare/code и дефекты движок берёт из артефактов итерации сам; у кадра-состояния сравнение несёт `state.verdict` (reached | not-reached | ambiguous | unknown): not-reached — страница в другом состоянии, чини рецепт открытия, не код; у ревизии — `baseline.verdict` (current | previous | ambiguous | unknown): previous — на странице прежняя версия, сначала убедись, что dev-сервер отдаёт свежую сборку (это не жёсткий гейт); у правки страницы — `standing` дефекта (change | pre-existing | regression, три числа — в `nextStep`): pre-existing при scope change не блокирует, регрессия блокирует всегда. 7) `forge_ui_verify_report(iterationDir, date)` (interactive; автономно не рендерится): путь `report.html` — человеку ВСЕГДА, до слов о результате; `stateRecorded: false` — сначала запись; на странице человек отвечает на дефекты и ставит метки «Пометить проблему», сохраняет `report.reviewed.html` кнопкой «Сохранить»; после его сообщения извлеки решения скриптом по `references/saved-review.md` (скачивание JSON — запасной способ). 8) Верни JSON: `{"step_id":"ui-verify","feature":"<KEY>","status":"completed|needs_input|failed","iteration":N,"clean":bool,
 "report":"<путь verify-report.md>","html":"<путь report.html>","blocking":["<id>"],"pending_questions":[…]}`.
 
 **Сохранение разметки:** выполняй `references/saved-review.md`: человек сохраняет `report.reviewed.html` кнопкой «Сохранить»; затем скрипт извлекает JSON в файл решений кадра/трека, не придумывая ответов. Прямое скачивание JSON — альтернатива.

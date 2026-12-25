@@ -49,9 +49,10 @@ if _cached_util is not None and getattr(_cached_util, "__file__", None) and \
         Path(_cached_util.__file__).resolve().parent != _HERE:
     del sys.modules["_util"]
 
-from _util import repo_root, safe_load_json, safe_slug  # noqa: E402
+from _util import CHECKPOINT_FIELDS, doc_approval_steps, repo_root, safe_load_json, safe_slug  # noqa: E402
 import checkpoint  # noqa: E402
 import forge_events as FE  # noqa: E402
+from _project import replace_file  # noqa: E402
 
 # Динамические шаги / фазы — единый источник pipeline_phases (best-effort, как в update.py).
 _DYNAMIC_PREFIXES = ("04-test-", "04-build-")
@@ -306,7 +307,7 @@ def archive_evidence(project: Path, skill: str, feature: str, reset_steps: list[
         for name in (f"{o}.json" for o in step_overrides):
             _archive_move(fdir / "overrides" / name, dest, f"overrides/{name}", moved)
         # doc-approvals: утверждение дока снимается вместе с откатом его фазы
-        for prefix, doc in (("00-brd", "brd"), ("02-sdd", "sdd"), ("02-design", "design")):
+        for prefix, doc in doc_approval_steps():
             if sid.startswith(prefix):
                 for marker in (f"{doc}-approved-{feature}", f"{doc}-review-{feature}"):
                     FE.revoke_approval(project, marker, reason=f"откат шага {sid}")
@@ -525,7 +526,7 @@ def _apply(args, project, fdir, manifest_path):
                                   "failures": step.get("failures", 0)}
         step["status"] = "pending"
         for f in ("completed_at", "started_at", "duration_ms", "closed_by", "output_file",
-                  "artifacts", "error", "override_warnings", "checkpoint", "checkpoint_status", "checkpoint_warning",
+                  "artifacts", "error", "override_warnings", *CHECKPOINT_FIELDS,
                   "reopens", "failures"):
             step.pop(f, None)
         kept_steps.append(step)
@@ -566,7 +567,7 @@ def _apply(args, project, fdir, manifest_path):
     tmp = manifest_path.with_suffix(".json.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2, ensure_ascii=False)
-    os.replace(tmp, manifest_path)
+    replace_file(tmp, manifest_path)
 
     # 4. Откат кода
     code_errors: list[str] = []

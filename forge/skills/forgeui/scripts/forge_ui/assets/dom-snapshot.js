@@ -38,6 +38,7 @@
   var MAX_VISITED = 20000;    // элементов, которые мы вообще трогаем
   var MAX_DEPTH = 120;
   var MAX_TEXT = 2000;
+  var EXTRA_TEXT = 65536;     // общий запас для длинных строк, чтобы не умножать его на MAX_NODES
   var MAX_CHAIN = 6;
   var SKIP = { script: 1, style: 1, link: 1, meta: 1, title: 1, noscript: 1, template: 1, head: 1, base: 1, datalist: 1 };
   var FORM_LEAF = { input: 1, textarea: 1, select: 1 };
@@ -307,7 +308,14 @@
     return raw.replace(/[ \t\n\r\f]+/g, " ").trim();
   }
   function capText(s, ctx) {
-    if (s.length > MAX_TEXT) { ctx.truncated.text++; return s.slice(0, MAX_TEXT); }
+    if (s.length <= MAX_TEXT) return s;
+    var extra = s.length - MAX_TEXT;
+    if (extra > ctx.extraText) {
+      ctx.truncated.text++;
+      // Не разрываем суррогатную пару на границе диагностического префикса.
+      return s.slice(0, MAX_TEXT).replace(/[\uD800-\uDBFF]$/, "");
+    }
+    ctx.extraText -= extra;
     return s;
   }
   function runBox(node, sx, sy) {
@@ -359,7 +367,8 @@
   function build(sx, sy) {
     return function (rootEl, opts) {
       var ctx = {
-        count: 0, visited: 0, stamps: {}, bgImages: 0, hiddenText: 0,
+        count: 0, visited: 0, stamps: {}, bgImages: 0, hiddenText: 0, extraText: EXTRA_TEXT,
+        clipped: false, content: false,
         truncated: { nodes: false, depth: false, text: 0 },
         react: { fibers: 0, named: 0, minified: 0 }, families: {}
       };
@@ -383,12 +392,18 @@
         return n;
       }
 
-      function textNodeFor(run, parentCs, parentPath, childIdx, hidden) {
+      function textNodeFor(run, parentCs, parentPath, childIdx, hidden, clip) {
         if (hidden) return null;
         var text = cleanText(run.data, parentCs);
         if (!text) return null;
         var box = runBox(run, sx, sy);
         if (!box) { ctx.hiddenText++; return null; }
+        if (!intersects(box, clip, sx, sy)) {
+          ctx.clipped = true;
+          ctx.hiddenText++;
+          return null;
+        }
+        ctx.content = true;
         if (ctx.count >= MAX_NODES) { ctx.truncated.nodes = true; return null; }
         ctx.count++;
         var f = fontOf(parentCs);
@@ -398,15 +413,25 @@
         return n;
       }
 
-      function visit(el, path, depth) {
+      function visit(el, path, depth, clip) {
         if (ctx.visited >= MAX_VISITED) { ctx.truncated.nodes = true; return null; }
         ctx.visited++;
         var tag = el.localName;
         if (SKIP[tag]) return null;
         var cs = getComputedStyle(el);
         if (cs.display === "none") return null;
+        if (filterHidden(cs)) {
+          ctx.clipped = true;
+          return null;
+        }
+        // Внутри обрезанного контейнера может быть видимый диалог вне потока.
+        if (el !== rootEl && (cs.position === "absolute" || cs.position === "fixed")) {
+          clip = ancestorClip(el, opts.bounds).clip;
+        }
+        if (clip) clip = clipRegion(el, cs, clip);
+        if (!clip) ctx.clipped = true;
         if (ctx.count >= MAX_NODES) { ctx.truncated.nodes = true; return null; }
-        var hidden = cs.visibility !== "visible";
+        var hidden = !clip || cs.visibility !== "visible";
         var box = elementBox(el, sx, sy);
         var comps = componentsOf(el, ctx);
         var node;
@@ -414,6 +439,7 @@
         // svg — одной нодой, внутрь не идём
         if (tag === "svg" && el.namespaceURI === "http://www.w3.org/2000/svg") {
           if (hidden || (!box.w && !box.h)) return null;
+          ctx.content = true;
           node = mk(path, "vector", el, box);
           var sv = styleOf(cs, box.w, box.h); if (sv.style && sv.style.opacity !== undefined) node.style = { opacity: sv.style.opacity };
           if (comps) node.components = comps;
@@ -424,6 +450,7 @@
 
         if (REPLACED[tag]) {
           if (hidden || (!box.w && !box.h)) return null;
+          ctx.content = true;
           node = mk(path, tag === "iframe" ? "frame" : "image", el, box);
           var sr = styleOf(cs, box.w, box.h); if (sr.style) node.style = sr.style;
           var ar = attrsOf(el); if (ar) node.attrs = ar;
@@ -435,7 +462,8 @@
         var st = hidden ? { style: null, paint: false, bgImage: false } : styleOf(cs, box.w, box.h);
 
         if (FORM_LEAF[tag]) {
-          if (hidden && !box.w && !box.h) return null;
+          if (!clip || (hidden && !box.w && !box.h)) return null;
+          if (!hidden) ctx.content = true;
           node = mk(path, "frame", el, box);
           if (st.style) node.style = st.style;
           var ft = capText(formText(el), ctx);
@@ -456,10 +484,10 @@
             if (c.nodeType === 1) {
               rawElems++;
               var elIdx = Array.prototype.indexOf.call(el.children, c);
-              var k = visit(c, path + "." + elIdx, depth + 1);
+              var k = visit(c, path + "." + elIdx, depth + 1, clip);
               if (k) kids.push(k);
             } else if (c.nodeType === 3) {
-              var tn = textNodeFor(c, cs, path, i, hidden);
+              var tn = textNodeFor(c, cs, path, i, hidden, clip);
               if (tn) { kids.push(tn); runs++; }
             }
           }
@@ -513,7 +541,7 @@
 
       var root = null;
       if (rootEl) {
-        var tree = visit(rootEl, elementIndexPath(rootEl), 0);
+        var tree = visit(rootEl, elementIndexPath(rootEl), 0, opts.clip);
         root = tree;
       }
       return { root: root, ctx: ctx };
@@ -521,11 +549,56 @@
   }
 
   // ── публичное: snapshot ────────────────────────────────────────────────────
-  function transparentRoot(el) {
-    for (var node = el; node; node = node.parentElement) {
-      if (fin(getComputedStyle(node).opacity, 1) === 0) return true;
+  function filterHidden(cs) {
+    return /(?:^|\s)opacity\(\s*0(?:\.0+)?%?\s*\)/i.test(cs.filter);
+  }
+
+  function intersects(box, clip, sx, sy) {
+    var x = box.x - sx, y = box.y - sy;
+    return x < clip.right && x + box.w > clip.left && y < clip.bottom && y + box.h > clip.top;
+  }
+
+  // Пересекаем реальные границы отсечения. Размер самого потомка при этом может остаться ненулевым.
+  function clipRegion(el, cs, parent, skipOverflow) {
+    var x = !skipOverflow && cs.overflowX !== "visible", y = !skipOverflow && cs.overflowY !== "visible";
+    var inset = /^inset\(([^)]+)\)/.exec(cs.clipPath);
+    if ((!x && !y && !inset) || cs.display === "contents") return parent;
+    var r = el.getBoundingClientRect();
+    var left = x ? Math.max(parent.left, r.left) : parent.left;
+    var top = y ? Math.max(parent.top, r.top) : parent.top;
+    var bottom = y ? Math.min(parent.bottom, r.bottom) : parent.bottom;
+    var right = x ? Math.min(parent.right, r.right) : parent.right;
+    if (inset) {
+      var v = inset[1].split(" round ")[0].trim().split(/\s+/);
+      function offset(s, size) { return s.endsWith("%") ? parseFloat(s) * size / 100 : parseFloat(s); }
+      if (v.every(function (s) { return /^-?[\d.]+(px|%)$/.test(s); })) {
+        top = Math.max(top, r.top + offset(v[0], r.height));
+        right = Math.min(right, r.right - offset(v[1] || v[0], r.width));
+        bottom = Math.min(bottom, r.bottom - offset(v[2] || v[0], r.height));
+        left = Math.max(left, r.left + offset(v[3] || v[1] || v[0], r.width));
+      }
     }
-    return false;
+    return left < right && top < bottom ? { left: left, right: right, top: top, bottom: bottom } : null;
+  }
+
+  // Между позиционированным блоком и его содержащим блоком overflow предков не действует.
+  // У fixed относительно окна offsetParent равен null. Прозрачность и clip-path действуют и там.
+  function ancestorClip(el, bounds) {
+    var clip = bounds, outsideFlow = false, containingBlock = null;
+    for (var node = el; node; node = node.parentElement) {
+      var cs = getComputedStyle(node);
+      if (fin(cs.opacity, 1) === 0 || filterHidden(cs)) return { rootTransparent: true };
+      if (node === containingBlock) outsideFlow = false;
+      if (node !== el) {
+        clip = clipRegion(node, cs, clip, outsideFlow);
+        if (!clip) return { rootClipped: true };
+      }
+      if (!outsideFlow && (cs.position === "absolute" || cs.position === "fixed")) {
+        outsideFlow = true;
+        containingBlock = node.offsetParent;
+      }
+    }
+    return { clip: clip, bounds: bounds };
   }
 
   function snapshot(opts) {
@@ -537,13 +610,17 @@
     } else {
       rootEl = document.body;
     }
-    if (transparentRoot(rootEl)) return JSON.stringify({ rootTransparent: true });
+    var bounds = opts.rootSelector && rootEl ? rootEl.getBoundingClientRect() :
+      { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
+    var region = ancestorClip(rootEl, bounds);
+    if (!region.clip) return JSON.stringify(region);
     var sx = fin(window.pageXOffset), sy = fin(window.pageYOffset);
     var built;
     mut.muted = true;                                  // проба line-height временно кладёт элемент в документ — это не «DOM меняется»
-    try { built = build(sx, sy)(rootEl, opts); }
+    try { built = build(sx, sy)(rootEl, region); }
     finally { if (mut.observer) mut.observer.takeRecords(); mut.muted = false; }
     var ctx = built.ctx;
+    if (ctx.clipped && !ctx.content) return JSON.stringify({ rootClipped: true });
     var de = document.documentElement;
     var react = { found: ctx.react.named > 0, fibers: ctx.react.fibers, named: ctx.react.named, minified: ctx.react.minified };
     var fams = Object.keys(ctx.families).sort(function (a, b) { return ctx.families[b] - ctx.families[a] || (a < b ? -1 : 1); });

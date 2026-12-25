@@ -276,11 +276,11 @@ def _red_gate_settings(project: Path, cli_allow: bool | None, cli_pattern: str |
     return allow, pattern
 
 
-def _run(cmd: str, cwd: Path, timeout: int) -> tuple[int, str]:
+def _run(cmd: str, cwd: Path, timeout: int, *, env=None) -> tuple[int, str]:
     """Запуск команды гейта. Хвост вывода идёт в артефакт для диагностики."""
     try:
         r = subprocess.run(cmd, shell=True, cwd=str(cwd), capture_output=True,
-                           text=True, timeout=timeout)
+                           text=True, timeout=timeout, env=env)
         tail = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()[-2000:]
         return r.returncode, tail
     except subprocess.TimeoutExpired:
@@ -349,6 +349,19 @@ def main() -> int:
         "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
 
+    spec = None
+    if args.step_id == "ui-spec":
+        if args.expect != "success":
+            print("[record_gate] ui-spec требует --expect success", file=sys.stderr)
+            return 2
+        try:
+            spec = FE.ui_spec_file(project, FE.UI_SPEC_APPROVAL + args.feature)
+            spec_mtime = spec.stat().st_mtime_ns
+            record["ui_spec_sha256"] = FE.file_sha256(spec)
+        except (OSError, ValueError) as exc:
+            print(f"[record_gate] не удалось прочитать ui-spec.md: {exc}", file=sys.stderr)
+            return 2
+
     if args.expect == "red":
         if not args.compile_cmd:
             print("ERROR: --expect red требует --compile-cmd", file=sys.stderr)
@@ -391,7 +404,8 @@ def main() -> int:
                 if reason:
                     record["reason"] = reason
     else:
-        rc, tail = _run(args.cmd, project, args.timeout)
+        env = dict(os.environ, FORGE_UI_SPEC_GATE_FILE=str(spec)) if spec else None
+        rc, tail = _run(args.cmd, project, args.timeout, env=env)
         record["exit_code"] = rc
         record["passed"] = rc == 0
         record["output_tail"] = tail
@@ -405,6 +419,14 @@ def main() -> int:
             print(f"[record_gate] шаг '{args.step_id}' переоткрыт во время проверки. "
                   "Повтори проверку для текущей итерации.", file=sys.stderr)
             return 2
+        if spec and record["passed"]:
+            digest = record["ui_spec_sha256"]
+            try:
+                unchanged = spec.stat().st_mtime_ns == spec_mtime and FE.file_sha256(spec) == digest
+            except OSError:
+                unchanged = False
+            if not unchanged or f"forge-ui-spec-sha256={digest}" not in tail.splitlines():
+                record.update(passed=False, reason="Версия ui-spec.md изменилась или не подтверждена check_ui_spec.py. Повтори проверку.")
         FE.append_event(*scope, "gate", **record)
 
     verdict = "PASSED" if record["passed"] else "FAILED"

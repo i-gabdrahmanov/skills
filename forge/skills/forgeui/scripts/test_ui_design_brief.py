@@ -170,6 +170,9 @@ class Commands(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
+        spec = root / "docs/feature-pipeline/STOR-1/ui-spec.md"
+        spec.parent.mkdir(parents=True)
+        spec.write_text("# STOR-1\n", encoding="utf-8")
         report = root / ".forge-ui" / "tracks" / "STOR-1" / RR.REPORT_NAME
         report.parent.mkdir(parents=True)
         report.write_text("# отчёт\n", encoding="utf-8")
@@ -190,6 +193,7 @@ class Commands(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, f"{c}\n{r.stderr}")
             ran += 1
         self.assertGreaterEqual(ran, 4, "согласия ui-spec, ui-resolve, ui-map и ui-plan")
+        self.assertEqual(FE.approval(root, "ui-spec-approved-STOR-1")["bound_sha256"], FE.file_sha256(spec))
 
     def test_the_gate_runner_command_runs_as_written_and_is_accepted_by_the_substance_check(self):
         """record_gate.py не откажет команде из брифа (в ней есть сам гейт фазы) и честно запишет FAILED на пустом проекте."""

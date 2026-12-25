@@ -105,6 +105,26 @@ class World(unittest.TestCase):
 
 
 class ReviewEvidence(World):
+    def test_solid_capture_cannot_certify_text_behind_a_mask_or_overlay(self):
+        html = ('<style>body,h1,p{margin:0}main{display:flex;flex-direction:column;gap:8px}</style>'
+                '<div><main><h1>Заголовок</h1><p>Описание</p></main></div>')
+        site, args, shoot = self.browser_page(html)
+        for style in ("div{clip-path:circle(0)}", "div{mask-image:linear-gradient(transparent,transparent)}",
+                      "h1,p{opacity:0}", "h1,p{color:transparent}",
+                      "body:after{content:'';position:fixed;inset:0;background:white;z-index:10}"):
+            with self.subTest(style=style):
+                site.pages["/p1.html"] = (html + "<style>" + style + "</style>").encode()
+                with self.assertRaisesRegex(T.ToolError, "однотонный PNG"):
+                    shoot(5000, clipSelector="main")
+                with self.assertRaisesRegex(T.ToolError, "forge_ui_screenshot"):
+                    self.rec(1)
+        for position in ("fixed", "absolute"):
+            css = "div{height:0;overflow:hidden}main{position:" + position + ";top:0;left:0;width:100%}"
+            site.pages["/p1.html"] = (html + "<style>" + css + "</style>").encode()
+            shoot(5000 if position == "fixed" else 6000, clipSelector="main")
+            self.assertEqual(T.call("forge_ui_verify_compare", self.root, args)["status"], "clean")
+        self.assertTrue(self.rec(1)["clean"])
+
     def browser_page(self, html):
         from test_screenshot import Site, skip_without_browser
         skip_without_browser(self)
@@ -121,6 +141,135 @@ class ReviewEvidence(World):
             self.assertTrue(result["ready"])
 
         return site, args, shoot
+
+    def test_two_prepared_captures_cannot_switch_to_a_clean_neighbor(self):
+        html = ('<style>main{display:flex;flex-direction:column;gap:8px}h1,p{margin:0}</style>'
+                '<main id="root"><h1>Заголовок</h1><p>Описание</p></main>'
+                '<main id="other"><h1>Заголовок</h1><p>Описание</p></main>')
+        site, args, shoot = self.browser_page(html)
+        shoot(5000, clipSelector="#root")
+        self.assertEqual(T.call("forge_ui_verify_compare", self.root, args)["status"], "clean")
+        site.pages["/p1.html"] = html.replace("Заголовок", "Ошибка", 1).encode()
+        second = dict(args, iterationDir=args["iterationDir"].replace("iter-1", "iter-2"))
+        shoot(5000, clipSelector="#other", iterationDir=second["iterationDir"])
+        self.assertEqual(T.call("forge_ui_verify_compare", self.root, second)["status"], "clean")
+        self.assertTrue(self.rec(1)["clean"])
+        with self.assertRaisesRegex(T.ToolError, "clipSelector"):
+            self.rec(2)
+        self.assertTrue(VG.check(self.root, self.TB.TRACK)["problems"])
+        shoot(5000, clipSelector="#root", iterationDir=second["iterationDir"])
+        self.assertEqual(T.call("forge_ui_verify_compare", self.root, second)["status"], "defects")
+        self.assertFalse(self.rec(2)["clean"])
+
+    def test_hidden_retake_invalidates_clean_comparison_until_successful_retry(self):
+        html = '<style>main{display:flex;flex-direction:column;gap:8px}h1,p{margin:0}</style><main><h1>Заголовок</h1><p>Описание</p></main>'
+        site, args, shoot = self.browser_page(html)
+        shoot(5000, clipSelector="main")
+        self.assertEqual(T.call("forge_ui_verify_compare", self.root, args)["status"], "clean")
+        site.pages["/p1.html"] = ('<div style="filter:opacity(0)">' + html + '</div>').encode()
+        with self.assertRaisesRegex(T.ToolError, "opacity"):
+            shoot(6000, clipSelector="main")
+        with self.assertRaisesRegex(T.ToolError, "forge_ui_screenshot"):
+            self.rec(1)
+        with self.assertRaisesRegex(T.ToolError, "forge_ui_screenshot"):
+            T.call("forge_ui_verify_compare", self.root, args)
+        self.assertTrue(VG.check(self.root, self.TB.TRACK)["problems"])
+        site.pages["/p1.html"] = html.encode()
+        shoot(5000, clipSelector="main")
+        T.call("forge_ui_verify_compare", self.root, args)
+        self.assertTrue(self.rec(1)["clean"])
+        self.assertFalse(VG.check(self.root, self.TB.TRACK)["problems"])
+        site.pages["/p1.html"] = ('<div style="opacity:0">' + html + '</div>').encode()
+        with self.assertRaisesRegex(T.ToolError, "opacity"):
+            shoot(5000, clipSelector="main", iterationDir=self.opened()["iterationDir"])
+        self.assertTrue(VG.check(self.root, self.TB.TRACK)["problems"])
+
+    def test_no_browser_on_next_attempt_invalidates_previous_clean(self):
+        from unittest import mock
+        from test_screenshot import NO_BROWSER
+        import os
+        self.fake_iteration(1)
+        self.assertTrue(self.rec(1)["clean"])
+        self.assertFalse(VG.check(self.root, self.TB.TRACK)["problems"])
+        args = dict(track=self.TB.TRACK, iterationDir=self.opened()["iterationDir"], url="http://127.0.0.1:1/", waitMs=5000)
+        with mock.patch.dict(os.environ, NO_BROWSER):
+            self.assertEqual(T.call("forge_ui_screenshot", self.root, args)["blocked"], "no-browser")
+        self.assertIn("forge_ui_screenshot", str(VG.check(self.root, self.TB.TRACK)["problems"]))
+        self.assertIn("forge_ui_screenshot", self.opened()["nextStep"])
+
+    def test_failed_reference_retake_requires_fresh_visual_checks(self):
+        html = "<style>body{display:flex;flex-direction:column;gap:8px}h1,p{margin:0}</style><h1>Заголовок</h1><p>Описание</p>"
+        site, args, shoot = self.browser_page(html)
+        shoot(5000)
+        self.assertEqual(T.call("forge_ui_verify_compare", self.root, args)["status"], "clean")
+        shoot(5000, target="reference")
+        diff = T.call("forge_ui_visual_diff", self.root, dict(args, against="reference"))
+        self.assertEqual(diff["diffPercent"], 0)
+        prompt = T.call("forge_ui_visual_review", self.root, args)
+        self.assertEqual(prompt["ground"], "reference")
+        review = {"opened": [image["path"] for image in prompt["images"]], "nothingFound": True}
+        self.assertTrue(T.call("forge_ui_visual_review", self.root, dict(args, review=review))["written"])
+        site.pages["/p1.html"] = ("<body style='opacity:0'>" + html + "</body>").encode()
+        with self.assertRaisesRegex(T.ToolError, "opacity"):
+            shoot(6000, target="reference")
+        with self.assertRaisesRegex(T.ToolError, "forge_ui_render_reference"):
+            self.rec(1, gates={"visualDiff": "pass", "review": "pass"}, diffPercent=0)
+        site.pages["/p1.html"] = html.encode()
+        shoot(5000, target="reference")
+        self.assertTrue(self.rec(1)["clean"])
+        saved = self.state()["history"][0]
+        self.assertIsNone(saved.get("diffPercent"))
+        for gate in ("visualDiff", "review"):
+            self.assertEqual(saved["gates"][gate]["status"], "skipped")
+
+    def test_pending_reference_blocks_only_results_based_on_it(self):
+        directory = self.fake_iteration(1)
+        (directory / "reference.pending").write_bytes(b"pending")
+        (directory / "visual-review.md").write_bytes(b"review")
+        diff, review = directory / "visual-diff.json", directory / "visual-review.json"
+        for against, ground in (("reference", "reference"), ("goal", "reference"), ("reference", "goal")):
+            diff.write_text(json.dumps(dict(against=against, diffPercent=0)), encoding="utf-8")
+            review.write_text(json.dumps(dict(ground=ground, nothingFound=True)), encoding="utf-8")
+            self.assertIn("forge_ui_render_reference", self.opened()["nextStep"])
+            with self.assertRaisesRegex(T.ToolError, "forge_ui_render_reference"):
+                self.rec(1, gates={"visualDiff": "pass", "review": "pass"}, diffPercent=0)
+        diff.write_text(json.dumps(dict(against="goal", diffPercent=0)), encoding="utf-8")
+        self.assertTrue(self.rec(1)["clean"])
+        self.assertEqual(self.state()["history"][0]["gates"]["visualDiff"]["status"], "pass")
+
+    def test_ellipsized_text_after_2000_characters_is_compared(self):
+        title = "а" * 2000
+        tb = self.TB
+        tb.set_canon(self.root, tb.frame("Page", [tb.leaf("t1", name="t1", text=title), tb.leaf("t2", name="t2", text="Описание")],
+                                        name=tb.autoname("Page"), layout={"direction": "column", "gap": 8}))
+        tb.replan_now(self.root)
+        html = ('<style>body{display:flex;flex-direction:column;gap:8px}h1,p{margin:0}'
+                'h1{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}</style><h1>' + title + ' Отмена.</h1><p>Описание</p>')
+        _, args, shoot = self.browser_page(html)
+        shoot(5000)
+        result = T.call("forge_ui_verify_compare", self.root, args)
+        self.assertIn("TEXT", [d["code"] for d in result["defects"]])
+        self.assertFalse(self.rec(1)["clean"])
+        self.assertTrue(VG.check(self.root, self.TB.TRACK)["problems"])
+
+    def test_old_rules_invalidate_both_pending_comparisons_and_history(self):
+        directory = self.fake_iteration(1)
+        (directory / "snapshot.json").write_text(json.dumps(snapshot(["Заголовок", "Описание"])), encoding="utf-8")
+        args = {"track": self.TB.TRACK, "iterationDir": directory.relative_to(self.root).as_posix()}
+        T.call("forge_ui_verify_compare", self.root, args)
+        summary = directory / "compare-summary.json"
+        comparison = json.loads(summary.read_bytes())
+        del comparison["inputs"]["verifyRules"]
+        summary.write_text(json.dumps(comparison), encoding="utf-8")
+        with self.assertRaisesRegex(T.ToolError, "входы изменились"):
+            self.rec(1)
+        T.call("forge_ui_verify_compare", self.root, args)
+        self.assertTrue(self.rec(1)["clean"])
+        self.assertFalse(VG.check(self.root, self.TB.TRACK)["problems"])
+        state = self.state()
+        del state["history"][0]["inputs"]["verifyRules"]
+        self.state_path().write_text(json.dumps(state), encoding="utf-8")
+        self.assertIn("правила проверки", str(VG.check(self.root, self.TB.TRACK)["problems"]))
 
     def test_interrupted_retake_blocks_compare_and_record_until_retry(self):
         from unittest import mock

@@ -24,7 +24,7 @@ INV-C21, C24, C25, C33, G4, G11, F12, F15).
 накладываются до расчёта: false_positive → noise (не блокирует), skip → declined (блокирует, но не переспрашивается).
 
 Пин захвата (4.9): первая записанная итерация закрепляет в `verify-state.json` рецепт открытия (actions, clipSelector…) и viewport из метаданных
-снимка. При записи ещё раз проверяем размер окна на случай заранее подготовленных итераций.
+снимка. При записи ещё раз проверяем весь рецепт и размер окна на случай заранее подготовленных итераций.
 
 Не проверено данными (боевых прогонов нет): порог «не лучше прошлой» для stall (число блокирующих; регресс — тоже stall); формат `reviewReport`
 (его закрепит 5.2); как слабая модель читает `unrecordedIterations`; `implementation` — только то, что даёт манифест (URL и dev-сервер — 4.9).
@@ -121,12 +121,31 @@ def compact(h: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def _measurement_problem(directory: Path, measured: dict, frame: dict, e2e_digest: Optional[str] = None) -> Optional[str]:
+def reference_problem(directory: Path) -> Optional[str]:
+    """Сравнение с картинкой дизайна (goal) от пересъёмки эталона не зависит."""
+    if (directory / EV.REFERENCE_PENDING).exists():
+        for name, field in (("visual-diff.json", "against"), ("visual-review.json", "ground")):
+            path = directory / name
+            if path.exists() and (_json(path) or {}).get(field) != "goal":
+                return EV.RETAKE_REFERENCE
+    return None
+
+
+def _measurement_problem(directory: Path, measured: dict, frame: dict, e2e_digest: Optional[str] = None,
+                         *, pin: Optional[dict] = None) -> Optional[str]:
     if (directory / EV.CAPTURE_PENDING).exists():
         return EV.RETAKE
+    if problem := reference_problem(directory):
+        return problem
     snapshot = _json(directory / "snapshot.json")
     comparison = _json(directory / "compare-summary.json")
     capture = (snapshot or {}).get("capture")
+    actual = IMPL.pin_of(capture)
+    if actual is not None:
+        drift = IMPL.pin_problems(pin, actual["recipe"], actual["viewport"])
+        if drift:
+            return ("Захват отличается от закреплённого (INV-C23): " + "; ".join(drift)
+                    + ". Верни закреплённые параметры и повтори forge_ui_screenshot и forge_ui_verify_compare")
     if comparison and comparison.get("status") in ("clean", "defects"):
         why = EV.truncation_problem(snapshot or {})
         if why:
@@ -158,6 +177,7 @@ def open_iteration(root: Any, track: str, frame: Optional[str] = None) -> Dict[s
     cfg = CFG.load(root)["config"]
     state = load(paths["verifyState"], track, f["name"])
     history = state["history"]
+    pin = IMPL.active_pin(state, f)
     last_n = max((h["iteration"] for h in history), default=0)
     from .. import run as RUN
     unrecorded = EV.pending(paths["verify"], last_n, VerifyStateError)
@@ -184,7 +204,7 @@ def open_iteration(root: Any, track: str, frame: Optional[str] = None) -> Dict[s
             if (iteration_dir / "e2e-summary.json").is_file():
                 from . import e2e
                 e2e_digest = EV.digest(e2e.current_inputs(root, track))
-            next_step = _measurement_problem(iteration_dir, measured, f, e2e_digest) or next_step
+            next_step = _measurement_problem(iteration_dir, measured, f, e2e_digest, pin=pin) or next_step
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             next_step = f"Проверь входы итерации {number}: {exc}"
     goal = TR.raster_info(root, manifest, f["name"])
@@ -213,7 +233,6 @@ def open_iteration(root: Any, track: str, frame: Optional[str] = None) -> Dict[s
     from .. import run as RUN
     mode, mode_source = RUN.mode_of(root, track)
     impl = IMPL.resolve(manifest, f["name"], mode)
-    pin = IMPL.active_pin(state, f)
     target = RC.capture_target(track, f)
     if pin and pin["recipe"].get("clipSelector"):
         target = {"clipSelector": pin["recipe"]["clipSelector"]}
@@ -623,26 +642,18 @@ def record(root: Any, track: str, frame: Optional[str], iteration: Any, gates: A
         if ids:
             rec[k] = ids
     pin = IMPL.active_pin(state, f)
-    if pin:
-        state["capture"] = pin
-    got_pin = IMPL.pin_of((_json(iteration_dir / "snapshot.json") or {}).get("capture"))
-    if got_pin is not None:
-        if "capture" not in state:
-            state["capture"] = got_pin                          # первая записанная итерация пинит рецепт и viewport на весь цикл
-        else:
-            drift = IMPL.pin_problems(state["capture"], got_pin["recipe"], got_pin["viewport"])
-            if state["capture"]["viewport"] != got_pin["viewport"]:
-                raise VerifyStateError("; ".join(drift) + ". Верни закреплённый viewport и повтори захват и сравнение этой итерации")
-            if drift:
-                warnings.append("захват этой итерации отличается от закреплённого прошлыми (INV-C23): " + "; ".join(drift))
     try:
         rec["inputs"] = EV.stamp(root, manifest, f["name"], paths, loaded, with_e2e=facts["e2e"] is not None)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         raise VerifyStateError(f"не удалось проверить состояние сборки и outputs: {e}") from e
     measured = {k: v for k, v in rec["inputs"].items() if k not in ("decisions", "e2e")}
-    problem = _measurement_problem(iteration_dir, measured, f, rec["inputs"].get("e2e"))
+    problem = _measurement_problem(iteration_dir, measured, f, rec["inputs"].get("e2e"), pin=pin)
     if problem:
         raise VerifyStateError(problem)
+    if pin is None:
+        pin = IMPL.pin_of((_json(iteration_dir / "snapshot.json") or {}).get("capture"))
+    if pin:
+        state["capture"] = pin
     history.append(rec)
     _write(paths["verifyState"], state)
     report_path = VR.write(root, manifest)

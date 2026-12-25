@@ -249,6 +249,7 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
     if why:
         raise CodeCompareError(why)
     capturing = PB.in_baseline(paths, iteration_dir)
+    migrating = capturing and (iteration_dir / PB.MIGRATION).exists()
     cfg = CFG.load(root)["config"]
     warnings: List[str] = []
     design = None
@@ -288,6 +289,10 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
         _write(iteration_dir / "code-summary.json", summary)
         out = {k: result[k] for k in ("status", "reason", "treeRecognized", "matchRate", "stats", "ledger", "standing") if k in result}
         if capturing:
+            if migrating:
+                if problem := PB.capture_problem(root, manifest, fr, iteration_dir):
+                    raise CodeCompareError(problem)
+                (iteration_dir / PB.MIGRATION).unlink()
             out["pageBaseline"] = ("копии файлов страницы записаны в baseline/sources/: база снята целиком — дальше forge_ui_frame_baseline "
                                    "(регионы изменения и их место в коде)")
         out.update(files={n: (iteration_dir / n).relative_to(root).as_posix() for n in ARTIFACTS}, defects=result["defects"][:20],
@@ -297,13 +302,14 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
     if capturing:
         if (iteration_dir / EV.CAPTURE_PENDING).exists():
             raise CodeCompareError(EV.RETAKE)
-        if (iteration_dir / "snapshot.json").is_file():
-            snap, _, why = PB.load_snapshot(paths, manifest, fr)
+        if migrating or (iteration_dir / "snapshot.json").is_file():
+            snap, _, why = PB.load_snapshot(paths, manifest, fr, completing=True)
             if why:
                 raise CodeCompareError(why)
             if "inputs" in snap and snap["inputs"] != measured:
                 raise CodeCompareError("Входы базы изменились — повтори forge_ui_screenshot и forge_ui_verify_compare")
-        copied, warns = PB.snapshot_sources(root, fr, paths)
+        # При переносе исходные копии уже проверены по архиву. Не перезаписываем их.
+        copied, warns = (list(fr["sources"]), []) if migrating else PB.snapshot_sources(root, fr, paths)
         warnings.extend(warns)
         if not copied:
             return finish(_skipped("ни одного файла страницы (sources) не прочесть — копии базы нет", warnings), None)

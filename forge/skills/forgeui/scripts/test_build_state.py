@@ -1286,6 +1286,17 @@ class GateReader(World):
                  "import {orders} from '../mocks/handlers/orders';\nexport const api = worker(orders);")
         (self.root / registry).write_text(setup, encoding="utf-8")
         self.assertFalse(BS.gate_problems(self.root, TRACK))
+        for declaration in ("const handlers = [orders];", "export const handlers = [orders, ...orders] as const;",
+                            "const handlers: Array<typeof orders> = [orders];",
+                            "const handlers = [orders] satisfies Array<typeof orders>;"):
+            source = setup.replace("export const api", declaration + "\nexport const api").replace("worker(orders)", "worker(...handlers)")
+            (self.root / registry).write_text(source, encoding="utf-8")
+            self.assertFalse(BS.gate_problems(self.root, TRACK))
+        for declaration in ("const handlers = [local];", "const handlers = [orders, local];", "let handlers = [orders];",
+                            "const handlers = [orders, local] satisfies Array<typeof orders>;"):
+            source = setup.replace("export const api", declaration + "\nexport const api").replace("worker(orders)", "worker(...handlers)")
+            (self.root / registry).write_text(source, encoding="utf-8")
+            self.assertIn(registry, str(BS.gate_problems(self.root, TRACK)))
         (self.root / screen).write_text(setup + "\nexport function OrderHistory(){return <main/>}", encoding="utf-8")
         self.assertIn(screen, str(BS.gate_problems(self.root, TRACK)))
         (self.root / registry).write_text(setup.replace("worker(orders)", "worker(local)"), encoding="utf-8")
@@ -1327,6 +1338,23 @@ class GateReader(World):
             problems = str(BS.gate_problems(self.root, TRACK))
             self.assertIn("Frame123", problems)
             self.assertNotIn("Group", problems)
+
+    def test_jsx_arrays_are_values_but_wrapped_functions_are_components(self):
+        self.world()
+        self.bs()
+        screen = "src/orders/OrderHistory.tsx"
+        self.build("p1", files=[screen])
+        self.build_all(("p2", "p3"))
+        for rhs in ("[1,2].map(n => <p key={n}>{n}</p>)", "items.map(function(n){return <p>{n}</p>})",
+                    "useMemo(() => <p/>, [])", "[() => <p/>]", "items.map(n => <p/>) as React.ReactNode[]"):
+            source = "const Group = " + rhs + ";\nexport function OrderHistory(){return <main>{Group}</main>}"
+            (self.root / screen).write_text(source, encoding="utf-8")
+            self.assertFalse(BS.gate_problems(self.root, TRACK), rhs)
+        for rhs in ("() => <main/>", "function(){return <p/>}", "(() => <p/>)",
+                    "memo(() => <p/>)", "React.memo(forwardRef<El, Props>((p, ref) => <p ref={ref}/>))",
+                    "(() => <p/>) as React.FC", "cached(() => <p/>)", "cached(() => <p/>) satisfies React.FC"):
+            (self.root / screen).write_text("import {memo as cached} from 'react';\nexport const Group = " + rhs + ";", encoding="utf-8")
+            self.assertIn("Group", str(BS.gate_problems(self.root, TRACK)), rhs)
 
     def test_placeholder_file_and_component_names_block_the_build(self):
         self.world()

@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -59,6 +60,17 @@ def _project_root(cwd: str) -> Path:
     return Path(cwd or os.getcwd())
 
 
+def _awaiting_input(obj: dict) -> bool:
+    return bool(obj.get("pending_questions")) or str(obj.get("status") or "").strip().lower() in ("needs_input", "needs_scope")
+
+
+def _blocked_result(obj: dict) -> bool:
+    """Отказ и открытые вопросы важнее черновика в content или предыдущем сообщении."""
+    return bool(_awaiting_input(obj) or _status_from(obj) == "failed"
+                or obj.get("isError") or obj.get("is_error") or obj.get("error") or obj.get("success") is False
+                or str(obj.get("status") or "").strip().lower() in ("async_launched", "cancelled", "canceled"))
+
+
 def _extract_json(text: str) -> dict | None:
     """ФИНАЛЬНЫЙ ответ субагента: последний JSON-объект верхнего уровня, отвечающий контракту
     пайплайна (есть `step_id`); если такого нет — просто последний валидный объект.
@@ -69,14 +81,14 @@ def _extract_json(text: str) -> dict | None:
     становился он. `step_id` в нём нет → хук молча не делал НИЧЕГО: ни origin-evidence, ни
     закрытия шага. Фаза оставалась открытой, хотя субагент отработал.
 
-    После корректного объекта продолжаем с его конца, включая вложенные поля и строки.
+    Пропускаем корректный контейнер целиком, чтобы не принять вложенный объект за итоговый ответ.
     """
     if not text:
         return None
     decoder = json.JSONDecoder()
     end = 0
     parsed: list[dict] = []
-    for candidate in re.finditer(r"\{", text):
+    for candidate in re.finditer(r"[\[{]", text):
         if candidate.start() < end:
             continue
         try:
@@ -87,8 +99,7 @@ def _extract_json(text: str) -> dict | None:
             parsed.append(obj)
     if not parsed:
         return None
-    contract = [o for o in parsed if o.get("step_id") or o.get("pending_questions")
-                or o.get("status") in ("needs_input", "needs_scope")]
+    contract = [o for o in parsed if o.get("step_id") or _blocked_result(o)]
     return contract[-1] if contract else parsed[-1]
 
 
@@ -111,16 +122,11 @@ def _read_transcript_tail(path: str, limit: int = 256 * 1024) -> str:
         message = record.get("message", record)
         if not isinstance(message, dict):
             continue
-        content = message.get("content")
-        if isinstance(content, str) and content:
-            return content
-        blocks = message.get("parts") or content or []
-        if isinstance(blocks, list):
-            text = "\n".join(part["text"] for part in blocks
-                             if isinstance(part, dict) and isinstance(part.get("text"), str)
-                             and not part.get("thought") and part.get("type", "text") == "text")
-            if text:
-                return text
+        if _blocked_result(record) or _blocked_result(message):
+            return ""
+        text = _message_text(message.get("parts") or message.get("content"))
+        if text:
+            return text
     return ""
 
 
@@ -128,9 +134,19 @@ def _message_text(value) -> str:
     if isinstance(value, str):
         return value
     if isinstance(value, list):
-        return "\n".join(v["text"] for v in value if isinstance(v, dict)
-                         and v.get("type") == "text" and isinstance(v.get("text"), str))
+        blocks = []
+        for part in value:
+            if isinstance(part, str):
+                blocks.append(part)
+            elif isinstance(part, dict) and not part.get("thought"):
+                if _blocked_result(part):
+                    blocks.append(json.dumps(part))
+                elif part.get("type", "text") == "text" and isinstance(part.get("text"), str):
+                    blocks.append(part["text"])
+        return "\n".join(blocks)
     if isinstance(value, dict):
+        if _blocked_result(value) or value.get("step_id"):
+            return json.dumps(value)
         return _message_text(value.get("content"))
     return ""
 
@@ -140,7 +156,7 @@ _UNIT_STATUSES = frozenset(("unit", "unit-done", "progress"))
 
 def _status_from(obj: dict) -> str | None:
     status = str(obj.get("status") or "").strip().lower()
-    if obj.get("pending_questions") or status in ("needs_input", "needs_scope"):
+    if _awaiting_input(obj):
         return None
     for key in ("status", "result", "ok", "passed"):
         v = obj.get(key)
@@ -196,16 +212,16 @@ def _owner_run(root: Path, step_id: str, *, owner_slug: str | None = None,
     return owners[0]
 
 
-def _ui_spec_owner(root: Path, obj: dict) -> tuple[str, bool] | None:
-    """Оба хука выбирают одну задачу по ключу и статусу самого ui-spec."""
-    from _config_loader import run_is_live
+def _ui_owner(root: Path, obj: dict) -> str | None:
+    """Без ключа даже закрытая или приостановленная стори может быть источником старого ответа."""
     from _project import iter_runs
 
-    if obj.get("skill", "forgeui") != "forgeui":
+    key = obj.get("feature", obj.get("feature_slug"))
+    if obj.get("skill", "forgeui") != "forgeui" or ("feature_slug" in obj and obj["feature_slug"] != key):
         return None
     owners = []
-    for _, _, key, path in iter_runs(root, skill="forgeui"):
-        if "feature" in obj and obj["feature"] != key:
+    for _, _, feature, path in iter_runs(root, skill="forgeui", include_paused=True):
+        if ("feature" in obj or "feature_slug" in obj) and key != feature:
             continue
         try:
             manifest = json.loads(path.read_bytes())
@@ -214,52 +230,94 @@ def _ui_spec_owner(root: Path, obj: dict) -> tuple[str, bool] | None:
         steps = manifest.get("steps") if isinstance(manifest, dict) else None
         if not isinstance(steps, list):
             continue
-        for step in steps:
-            if isinstance(step, dict) and step.get("id") == "ui-spec":
-                owners.append((key, run_is_live({"steps": [step]})))
-    live = [owner for owner in owners if owner[1]]
-    # Если первый хук уже закрыл шаг, второй ещё может оставить идентификатор доставки.
-    candidates = live or owners
-    return candidates[0] if len(candidates) == 1 else None
+        if any(isinstance(step, dict) and step.get("id") == obj["step_id"] for step in steps):
+            owners.append(feature)
+    return owners[0] if len(owners) == 1 else None
 
 
-def _record_ui_spec_origin(root: Path, obj: dict, data: dict, *, post: bool = False) -> str | None:
-    """Вернуть ключ для update.py только при новой доставке в активный шаг."""
-    from _project import exclusive_lock
+def _other_run_owns_call(root: Path, skill: str, feature: str, identity: dict) -> bool:
+    """Старт или доставка в чужом прогоне сохраняют владельца даже после паузы и закрытия."""
+    from _project import iter_runs
+    if not identity.keys() - {"session_id"}:
+        return False
+    for _, sk, key, _ in iter_runs(root, include_paused=True):
+        if (sk, key) != (skill, feature) and any(FE.agent_events(FE.read_events(root, sk, key), identity)):
+            return True
+    return False
 
-    owner = _ui_spec_owner(root, obj)
-    if not owner:
-        print("[state-recorder] ui-spec: не найден единственный активный прогон для ответа agent", file=sys.stderr)
+
+def _record_ui_spec_origin(root: Path, obj: dict, data: dict, *, post: bool = False) -> tuple[str, int] | None:
+    """Оба хука принимают только готовую спеку. Для update.py фиксируем попытку под блокировкой."""
+    from _project import exclusive_lock, run_paused
+
+    if (obj.get("step_id") != "ui-spec" or obj.get("judge") or obj.get("status") != "completed"
+            or _blocked_result(obj) or _blocked_result(data)):
         return None
-    feature, active = owner
+    feature = _ui_owner(root, obj)
+    if not feature:
+        print("[state-recorder] ui-spec: не удалось определить стори, укажи feature в ответе agent", file=sys.stderr)
+        return None
     run = (root, "forgeui", feature)
-    call_id = data.get("tool_use_id") or data.get("tool_call_id")
+    identity = FE.agent_identity(data)
     if post:
-        payload = dict(source="PostToolUse", tool_name=data["tool_name"], tool_use_id=call_id)
-        id_key = "tool_use_id"
+        # В PostToolUse agent_id может принадлежать вызывающему агенту.
+        identity = {k: v for k, v in identity.items() if k in ("session_id", "tool_use_id")}
+        payload = dict(source="PostToolUse", tool_name=data["tool_name"], **identity)
     else:
-        payload = dict(agent_id=data.get("agent_id"), agent_type=data.get("agent_type"),
-                       agent_transcript_path=data.get("agent_transcript_path"), tool_use_id=call_id)
-        id_key = "agent_id" if data.get("agent_id") else "tool_use_id"
-    with exclusive_lock(FE.events_path(*run).with_name("manifest.lock")):
+        payload = dict(agent_type=data.get("agent_type"), **identity)
+        payload.setdefault("agent_transcript_path", data.get("agent_transcript_path"))
+    payload["result_sha256"] = hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    folder = FE.events_path(*run).parent
+    with exclusive_lock(folder / "manifest.lock"):
+        if run_paused(folder) or _other_run_owns_call(*run, identity):
+            return None
+        active = _step_active(folder / "manifest.json", "ui-spec")
         events = FE.read_events(*run)
-        origin = FE.origin(*run, "ui-spec", events)
-        delivery = payload[id_key]
-        for event in events:
-            if event.get("step_id") != "ui-spec" or event.get("kind") not in ("origin", "origin-delivery"):
-                continue
-            if delivery and event.get(id_key) == delivery and event.get("source") == payload.get("source"):
+        boundary = FE.attempt_boundary(events, "ui-spec")
+        identified = identity.keys() - {"session_id"}
+        if boundary >= 0 and not identified:
+            return None
+        started = duplicate = False
+        for index, kind in FE.agent_events(events, identity):
+            # Второй хук того же вызова допустим только внутри одной попытки.
+            if index <= boundary or kind == "agent-failed":
                 return None
-            if origin is None and call_id and event.get("tool_use_id") == call_id:
-                return None  # вызов до reopen не может снова подтвердить шаг через другой хук
+            if kind == "agent-start":
+                started = True
+            elif events[index].get("source") == payload.get("source"):
+                duplicate = True
+        origin = FE.origin(*run, "ui-spec", events)
+        # Первый Stop после отката не подтверждает сам себя. Без Start ждём
+        # совпадающий ответ PostToolUse текущей попытки.
+        if boundary >= 0 and not post and not started and origin is None:
+            return None
+        if FE.ui_spec_conflict(events):
+            return None
         if origin is not None:
-            if delivery:
+            if origin.get("result_sha256") != payload["result_sha256"]:
+                # Без Start можно отсеять опоздавший Stop по уже известному старому ответу.
+                late = boundary >= 0 and not post and not started and any(
+                    e.get("step_id") == "ui-spec" and e.get("kind") in ("origin", "origin-delivery")
+                    and e.get("result_sha256") == payload["result_sha256"] for e in events[:boundary])
+                if active and not late:
+                    FE.append_event(*run, "origin-conflict", step_id="ui-spec", **payload)
+                    print("[state-recorder] ui-spec: результаты расходятся. Проверь спеку и закрой шаг через update.py.",
+                          file=sys.stderr)
+                return None
+            if duplicate:
+                return None
+            if identified:
                 FE.append_event(*run, "origin-delivery", step_id="ui-spec", **payload)
         elif active:
+            # Даже одинаковый JSON двух хуков мог прийти до и после правки документа.
+            try:
+                payload["ui_spec_sha256"] = FE.file_sha256(FE.ui_spec_file(root, FE.UI_SPEC_APPROVAL + feature))
+            except (OSError, ValueError):
+                pass  # Подтверждаем вызов, но закрытие без привязки остаётся за оркестратором.
             FE.append_event(*run, "origin", step_id="ui-spec", **payload)
             if post:
                 print(f"[state-recorder] ui-spec ({feature}): origin записан по ответу agent", file=sys.stderr)
-        return feature if active else None
+        return (feature, boundary) if active else None
 
 
 def main() -> int:
@@ -285,7 +343,7 @@ def main() -> int:
 
         text = _message_text(data.get("last_assistant_message"))
         obj = _extract_json(text)
-        if obj is None or not obj.get("step_id"):
+        if obj is None or (not obj.get("step_id") and not _blocked_result(obj)):
             fallback = _extract_json(_read_transcript_tail(data.get("agent_transcript_path", "")))
             if fallback and fallback.get("step_id"):
                 obj = fallback
@@ -300,21 +358,22 @@ def main() -> int:
 
         step_id = obj.get("step_id")
         if isinstance(step_id, str) and step_id:
-            status = _status_from(obj)
-            # Единица работы шага (spec-graph: черновик файла, связи заметки, карточка): субагент
-            # отчитывается о своей части, а шаг закрывает оркестратор по гейту. Origin пишем —
-            # шаг прошёл через субагентов, — но update.py не зовём: закрывать шаг нечем.
-            unit = str(obj.get("status") or "").strip().lower() in _UNIT_STATUSES
             if step_id == "ui-spec":
-                feature = _record_ui_spec_origin(root, obj, data)
-                if feature and not unit:
-                    _direct_update(root, "forgeui", feature, step_id, status, obj)
+                delivery = _record_ui_spec_origin(root, obj, data)
+                if delivery:
+                    feature, attempt = delivery
+                    _direct_update(root, "forgeui", feature, step_id, "completed", obj, attempt)
                 return 0
-            run = _owner_run(root, str(step_id))
+            status = _status_from(obj)
             if status is None:
                 return 0
-            feature_slug = obj.get("feature_slug")
-            run = _owner_run(root, step_id, owner_slug=feature_slug, owner_skill=obj.get("skill"))
+            if step_id.startswith("ui-"):
+                if status != "failed" and (_blocked_result(data) or _blocked_result(obj)):
+                    return 0
+                feature_slug = _ui_owner(root, obj)
+                run = ("forgeui", feature_slug) if feature_slug else None
+            else:
+                run = _owner_run(root, step_id, owner_slug=obj.get("feature_slug"), owner_skill=obj.get("skill"))
             if run is None:
                 # Шага нет ни в одном читаемом манифесте: писать некуда. Раньше запись уходила
                 # в активный прогон (чужой журнал засорялся origin'ом шага, которого у него
@@ -356,13 +415,12 @@ def _record_delivery(root: Path, skill: str, feature: str, step_id: str,
 
         # В старых клиентах нет Start. Даже после закрытия или паузы задачи её Stop
         # не может стать подтверждением для следующей задачи с таким же step_id.
-        for _, sk, key, path in iter_runs(root, include_paused=True):
-            if (sk, key) == (skill, feature):
-                continue
-            if identified:
-                if any(FE.agent_events(FE.read_events(root, sk, key), identity)):
-                    return None
-            elif not obj.get("feature_slug"):
+        if _other_run_owns_call(*run, identity):
+            return None
+        if not identified and not obj.get("feature_slug") and skill != "forgeui":
+            for _, sk, key, path in iter_runs(root, include_paused=True):
+                if (sk, key) == (skill, feature):
+                    continue
                 other = json.loads(path.read_bytes())
                 if any(isinstance(s, dict) and s.get("id") == step_id for s in other.get("steps", [])):
                     print("[state-recorder] нет ID вызова, укажи feature_slug в ответе", file=sys.stderr)

@@ -26,8 +26,7 @@ def _agent_result(value):
             return recorder["_extract_json"](value)
         return _agent_result(decoded) if isinstance(decoded, (dict, list)) else None
     if isinstance(value, dict):
-        if (value.get("isError") or value.get("is_error") or value.get("error")
-                or value.get("success") is False or value.get("status") in ("failed", "error", "async_launched", "cancelled")):
+        if recorder["_blocked_result"](value):
             return None
         if "step_id" in value:
             return value
@@ -36,10 +35,7 @@ def _agent_result(value):
                 return _agent_result(value[key])
         return None
     if isinstance(value, list):
-        text = "\n".join(part if isinstance(part, str) else part["text"] for part in value
-                         if isinstance(part, str) or (isinstance(part, dict) and part.get("type", "text") == "text"
-                                                     and isinstance(part.get("text"), str)))
-        return recorder["_extract_json"](text)
+        return recorder["_extract_json"](recorder["_message_text"](value))
     return None
 
 
@@ -51,10 +47,7 @@ def _record_agent_result(data: dict) -> None:
         return
     response = data.get("tool_response", data.get("tool_result"))
     obj = _agent_result(response)
-    if not obj or obj.get("step_id") != "ui-spec" or obj.get("judge"):
-        return
-    if (obj.get("status") != "completed" or obj.get("pending_questions") or obj.get("skill", "forgeui") != "forgeui"
-            or recorder["_status_from"](obj) != "completed"):
+    if not obj or obj.get("step_id") != "ui-spec":
         return
     root = recorder["_project_root"](data.get("cwd", ""))
     recorder["_record_ui_spec_origin"](root, obj, data, post=True)

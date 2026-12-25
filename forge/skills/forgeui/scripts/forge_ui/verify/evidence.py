@@ -11,7 +11,10 @@ from .. import track as TR
 
 CAPTURE_PENDING = "capture.pending"
 REFERENCE_PENDING = "reference.pending"
+# Менять при несовместимых изменениях захвата или сравнения. Версия входит и в историю, и в артефакты итерации.
+VERIFY_RULES_VERSION = 3
 RETAKE = "Захват не завершён — повтори forge_ui_screenshot и forge_ui_verify_compare в этой папке"
+RETAKE_REFERENCE = "Захват эталона не завершён — повтори forge_ui_render_reference, затем обнови визуальные проверки"
 
 
 def executed(directory):
@@ -117,7 +120,6 @@ def target_problem(url, frame, capture):
 
 
 def truncation_problem(snapshot):
-    # Ограничение длины строки сохраняет узел. Потеря целых веток делает сравнение неполным.
     cut = snapshot.get("truncated") or {}
     if not isinstance(cut, dict):
         return "Некорректный признак усечения DOM в snapshot.json. Повтори захват"
@@ -125,6 +127,9 @@ def truncation_problem(snapshot):
         limit = "глубине" if cut.get("depth") else "числу узлов"
         return (f"DOM усечён по {limit}. Проверь clipSelector и выбери корень всего проверяемого блока. "
                 "Если область верна, остановись и сообщи об ограничении. Увеличение waitMs не восстановит пропущенные узлы.")
+    if cut.get("text"):
+        return ("DOM усечён по длине текста. Сравнить полный текст невозможно. Проверь clipSelector и повтори захват. "
+                "Если область верна и текст снова усечён, остановись и сообщи об ограничении.")
     return None
 
 
@@ -192,7 +197,8 @@ def measurement(root, manifest, name, paths, *, baseline=False, verify=None):
         if paths["canonical"].is_file() or plan.get("projectReuse"):
             _, _, _, env, _ = outline._load(root, manifest["track"], frame["name"])
             reuse = BS.checked_reuse(root, paths, plan, env["root"])
-    result = dict(inputs(manifest, name), build=build_digest(root, paths, manifest, frame), projectReuse=digest(reuse),
+    result = dict(inputs(manifest, name), verifyRules=VERIFY_RULES_VERSION,
+                  build=build_digest(root, paths, manifest, frame), projectReuse=digest(reuse),
                   tolerances=verify["tolerances"], viewport=verify["viewport"])
     if not baseline and TR.page_captured(frame):
         if frame.get("baselineUrlChange"):
@@ -231,6 +237,8 @@ def changed(root, manifest, name, paths, last):
         why = viewport_problem(previous.get("viewport"), now["viewport"])
         if why:
             return why
+        if previous.get("verifyRules") != now["verifyRules"]:
+            return "Изменились правила проверки — в новой итерации повтори forge_ui_screenshot и forge_ui_verify_compare"
     if previous != now:
         return "нет актуального отпечатка входов проверки — нужна новая итерация"
     return None

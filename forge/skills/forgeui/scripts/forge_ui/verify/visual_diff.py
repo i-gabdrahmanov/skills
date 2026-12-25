@@ -68,7 +68,7 @@ def pick_target(paths: Dict[str, Path], iteration_dir: Path, against: Optional[s
     if (iteration_dir / EV.CAPTURE_PENDING).exists():
         raise VisualDiffError(EV.RETAKE)
     if (against == "reference" or (against is None and not has_goal)) and (iteration_dir / EV.REFERENCE_PENDING).exists():
-        raise VisualDiffError("Захват эталона не завершён — повтори forge_ui_render_reference")
+        raise VisualDiffError(EV.RETAKE_REFERENCE)
     has_ref = (iteration_dir / "reference.png").is_file()
     if against == "goal" and not has_goal:
         raise VisualDiffError("against: goal — у кадра нет картинки дизайна (visual-requirements.png|jpg): положи её в папку кадра или бери reference")

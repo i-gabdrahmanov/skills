@@ -152,6 +152,9 @@ class World(unittest.TestCase):
 
     def snap(self, folder, snapshot):
         folder.mkdir(parents=True, exist_ok=True)
+        if folder == self.paths["baseline"] and "inputs" not in snapshot:
+            from forge_ui.verify import evidence
+            snapshot = dict(snapshot, inputs=evidence.measurement(self.root, self.manifest, "main", self.paths, baseline=True))
         (folder / "snapshot.json").write_text(json.dumps(snapshot), encoding="utf-8")
         return self.rel(folder)
 
@@ -285,27 +288,106 @@ class Capture(World):
             self.assertFalse(PB.analyze(self.root, self.manifest, "main")["available"])
             (base / "snapshot.json").write_bytes(saved)
 
-    def test_legacy_baseline_without_snapshot_hash_still_requires_the_right_url(self):
+    def test_legacy_baseline_without_rules_is_rejected_even_at_the_right_url(self):
         self.declare()
         url = "http://localhost/orders"
         self.call("forge_ui_track_manifest", frame="main", set={"url": url})
         old = page()
         old["capture"].update(url=url, recipe={}, fingerprint="legacy")
         base = self.paths["baseline"]
-        self.snap(base, old)
+        self.snap(base, dict(old, inputs={}))
         (base / "compare-summary.json").write_text(json.dumps({"status": "defects"}), encoding="utf-8")
         manifest = self.manifest
         TR.get_frame(manifest, "main")["baseline"] = {"kind": "page"}
         TR.save(self.root, manifest)
-        self.assertTrue(PB.analyze(self.root, self.manifest, "main")["available"])
-        old["capture"]["url"] = url + "/other"
-        self.snap(base, old)
+        self.assertIn("правилам", self.refusal("forge_ui_outline"))
         self.assertFalse(PB.analyze(self.root, self.manifest, "main")["available"])
         current = page(sub="Все заказы за месяц", banner=False, filt=True)
         current["capture"].update(url=url, recipe={})
         result, _ = self.verify("iter-1", current)
         self.assertEqual(result["status"], "defects")
         self.assertFalse(result["page"]["available"])
+
+    def test_old_baseline_cannot_be_replaced_with_hand_edited_sources(self):
+        self.declare()
+        self.capture()
+        path = self.paths["baseline"] / "snapshot.json"
+        old = json.loads(path.read_bytes())
+        del old["inputs"]["verifyRules"]
+        path.write_text(json.dumps(old), encoding="utf-8")
+        self.put(PAGE, HAND + "// edit")
+        self.assertIn("до изменений нельзя", self.refusal("forge_ui_outline"))
+        frame = TR.get_frame(self.manifest, "main")
+        self.assertIn("до изменений нельзя", PB.capture_problem(self.root, self.manifest, frame, path.parent))
+        self.put(PAGE, HAND)
+        self.assertIsNone(PB.capture_problem(self.root, self.manifest, frame, path.parent))
+        self.assertIn("forge_ui_screenshot", self.refusal("forge_ui_outline"))
+
+    def test_old_capture_rules_require_the_original_page_after_build(self):
+        self.ready()
+        self.build()
+        path = self.paths["baseline"] / "snapshot.json"
+        old = json.loads(path.read_bytes())
+        old["inputs"]["verifyRules"] -= 1
+        path.write_text(json.dumps(old), encoding="utf-8")
+        why = self.refusal("forge_ui_outline")
+        self.assertIn("Подтвердить базу до изменений нельзя", why)
+        self.assertNotIn("forge_ui_screenshot", why)
+
+    def test_missing_damaged_or_incomplete_old_index_never_proves_original_sources(self):
+        self.declare()
+        self.capture(code=False)
+        base = self.paths["baseline"]
+        self.put(PAGE, HAND + "// edit")
+        snap = json.loads((base / "snapshot.json").read_bytes())
+        snap["inputs"]["verifyRules"] -= 1
+        original = json.dumps(snap).encode()
+        (base / "snapshot.json").write_bytes(original)
+        for index in (None, b"{", b'{"files":[]}', b'{"files":[{"path":"other.tsx"}]}'):
+            with self.subTest(index=index):
+                if index is not None:
+                    (base / "sources.json").write_bytes(index)
+                for tool in ("forge_ui_screenshot", "forge_ui_code_compare", "forge_ui_verify_compare"):
+                    params = dict(url="http://localhost/", waitMs=5000) if tool == "forge_ui_screenshot" else {}
+                    self.assertIn("sources.json", self.refusal(tool, iterationDir=self.rel(base), **params))
+                self.assertEqual((base / "snapshot.json").read_bytes(), original)
+                self.assertFalse((base / PB.MIGRATION).exists())
+
+    def test_migrate_restored_page_after_build_preserves_original_and_requires_code_check(self):
+        from test_screenshot import Site, skip_without_browser
+        skip_without_browser(self)
+        site = Site()
+        self.addCleanup(site.close)
+        url = site.put("<h1>Мои заказы</h1><p>Все заказы за год</p><ul><li>Заказ номер один</li><li>Заказ номер два</li></ul>")
+        self.declare()
+        self.call("forge_ui_track_manifest", frame="main", set={"url": url, "open": {}})
+        base = self.paths["baseline"]
+        folder = self.rel(base)
+        capture = dict(iterationDir=folder, url=url, waitMs=5000)
+        self.call("forge_ui_screenshot", **capture)
+        self.call("forge_ui_verify_compare", iterationDir=folder)
+        self.call("forge_ui_code_compare", iterationDir=folder)
+        self.plan()
+        self.build()
+        snap = json.loads((base / "snapshot.json").read_bytes())
+        snap["inputs"]["verifyRules"] -= 1
+        original = json.dumps(snap).encode()
+        (base / "snapshot.json").write_bytes(original)
+        self.assertIn("до изменений нельзя", self.refusal("forge_ui_screenshot", **capture))
+        self.put(PAGE, HAND)
+        self.call("forge_ui_screenshot", **capture)
+        backup = base.parent / json.loads((base / PB.MIGRATION).read_bytes())["backup"]
+        self.assertEqual((backup / "snapshot.json").read_bytes(), original)
+        self.call("forge_ui_verify_compare", iterationDir=folder)
+        self.assertIn("forge_ui_code_compare", self.refusal("forge_ui_outline"))
+        self.put(PAGE, BUILT)
+        self.assertIn("до изменений нельзя", self.refusal("forge_ui_code_compare", iterationDir=folder))
+        self.put(PAGE, HAND)
+        self.call("forge_ui_code_compare", iterationDir=folder)
+        self.assertFalse((base / PB.MIGRATION).exists())
+        self.assertEqual((backup / "sources" / PAGE).read_text(encoding="utf-8"), HAND)
+        self.call("forge_ui_outline")
+        self.assertIn("ДО правок", self.refusal("forge_ui_screenshot", **capture))
 
     def test_same_url_requires_the_same_actual_selector_actions_and_viewport(self):
         self.declare()

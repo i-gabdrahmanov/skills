@@ -175,6 +175,8 @@ def collect(root: Any, track: str, frame: Optional[str], iteration_dir: Path) ->
         raise ReportError(f"iterationDir: папка итерации лежит под «verify» (или «baseline») кадра, а не «{iteration_dir}»")
     if (iteration_dir / EV.CAPTURE_PENDING).exists():
         raise ReportError(EV.RETAKE)
+    if problem := ST.reference_problem(iteration_dir):
+        raise ReportError(problem)
     if not (iteration_dir / "actual.png").is_file():
         raise ReportError("в папке итерации нет actual.png: сначала forge_ui_screenshot в эту папку")
     summary = _json(iteration_dir / "compare-summary.json") or {}
@@ -196,7 +198,8 @@ def collect(root: Any, track: str, frame: Optional[str], iteration_dir: Path) ->
         summary["fidelity"] = None  # The stored score predates the current review.
         summary["counts"] = dict(summary.get("counts") or {}, blocking=len(blocking_after))
         summary["nextStep"] = "Решения изменились: повторите сравнение для пересчёта fidelity."
-    ground = "goal" if (f.get("raster") and paths["raster"].is_file()) else ("reference" if (iteration_dir / "reference.png").is_file() else None)
+    has_ref = (iteration_dir / "reference.png").is_file() and not (iteration_dir / EV.REFERENCE_PENDING).exists()
+    ground = "goal" if (f.get("raster") and paths["raster"].is_file()) else ("reference" if has_ref else None)
     design_path = paths["raster"] if ground == "goal" else (iteration_dir / "reference.png" if ground else None)
     snap = _json(iteration_dir / "snapshot.json") or {}
     clip = (snap.get("capture") or {}).get("clip") or {}
