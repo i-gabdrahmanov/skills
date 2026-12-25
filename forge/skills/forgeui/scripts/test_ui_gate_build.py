@@ -50,7 +50,8 @@ mode = sys.argv[1] if len(sys.argv) > 1 else "ok"
 if mode == "ok":
     print("build ok")
 elif mode == "ran":                       # доказательство запуска и места запуска
-    Path("build-ran.txt").write_text(Path.cwd().name, encoding="utf-8")
+    Path("build").mkdir(exist_ok=True)
+    Path("build/build-ran.txt").write_text(Path.cwd().name, encoding="utf-8")
 elif mode == "fail":
     for i in range(100):
         print("LINE", i)
@@ -158,12 +159,43 @@ class Gate(unittest.TestCase):
                                *extra], input="непрочитанный ввод\n", capture_output=True, text=True, encoding="utf-8", timeout=120)
 
     def marker(self) -> Path:
-        return self.root / "build-ran.txt"
+        return self.root / "build/build-ran.txt"
 
 
 # ── порядок: секции, потом команда ───────────────────────────────────────────
 
 class Order(Gate):
+    def test_build_tracks_unregistered_modules_compiler_config_and_package_scripts(self):
+        self.built()
+        helper = self.root / "src/shared/price.ts"
+        helper.parent.mkdir()
+        helper.write_text("export const price=1", encoding="utf-8")
+        output = self.root / "src/modules/orders/P1.tsx"
+        output.write_text("export {price} from '../../shared/price'", encoding="utf-8")
+        cfg = self.root / "tsconfig.json"
+        cfg.write_text("{}", encoding="utf-8")
+        before = BG.inputs_digest(self.root, TRACK)
+        for path, edit in ((helper, "export const price='one'"), (cfg, '{"compilerOptions":{"strict":true}}'),
+                           (self.root / "package.json", '{"scripts":{"build":"tsc --strict"}}')):
+            original = path.read_bytes()
+            path.write_text(edit, encoding="utf-8")
+            self.assertNotEqual(before, BG.inputs_digest(self.root, TRACK), path)
+            path.write_bytes(original)
+        self.assertEqual(before, BG.inputs_digest(self.root, TRACK))
+
+    def test_build_fingerprint_tracks_valid_output_edits_plan_and_command(self):
+        self.built()
+        first = BG.inputs_digest(self.root, TRACK)
+        paths = TR.frame_paths(self.root, TR.load(self.root, TRACK), "main")
+        for file, edit in ((self.root / "src/modules/orders/P1.tsx", b"// changed"),
+                           (paths["plan"], b"\n"), (self.root / ".forge-ui/config.yaml", None)):
+            original = file.read_bytes()
+            file.write_bytes(original + edit if edit else original.replace(b" ran", b" ok"))
+            self.assertNotEqual(first, BG.inputs_digest(self.root, TRACK), file)
+            file.write_bytes(original)
+        self.assertEqual(first, BG.inputs_digest(self.root, TRACK))
+        self.assertFalse(self.marker().exists())
+
     def test_all_sections_built_and_a_green_command_is_a_green_gate(self):
         self.built()
         before = snapshot(self.root)
@@ -174,7 +206,7 @@ class Order(Gate):
         self.assertIn("exit 0", r.stdout)
         self.assertEqual(self.marker().read_text(encoding="utf-8"), "repo", "команда запущена из корня репо")
         after = snapshot(self.root)
-        after.pop("build-ran.txt")
+        after.pop("build/build-ran.txt")
         self.assertEqual(after, before, "гейт сам ничего не пишет: всё, что появилось, — след команды")
 
     def test_a_pending_section_means_not_ready_and_the_command_is_not_even_started(self):

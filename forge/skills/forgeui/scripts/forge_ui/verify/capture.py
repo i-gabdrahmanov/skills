@@ -15,8 +15,10 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import math
 import struct
 import time
 from pathlib import Path
@@ -28,6 +30,7 @@ from .. import recipe as RC
 from .. import track as TR
 from ..browser import cdp as CD
 from . import implementation as IMPL
+from . import match as MT
 from . import readiness as RD
 
 TARGETS = ("implementation", "reference")
@@ -37,6 +40,7 @@ MIN_WAIT_MS = 2000                      # меньше тишины DOM (1500) +
 MAX_WAIT_MS = 300000
 UNDER_RENDER_RATIO = 0.5                # элементов меньше половины узлов макета — захват недорисован (спека §14.3)
 MAX_FONTS_CHECKED = 20
+MAX_TEXT_SHOTS = 8                    # предел групп при множестве наложенных друг на друга текстов
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "assets" / "dom-snapshot.js"
 _script_cache: List[str] = []
 
@@ -267,6 +271,138 @@ def _fonts_of(design: Optional[Dict[str, Any]]) -> List[str]:
     return seen[:MAX_FONTS_CHECKED]
 
 
+def _required_texts(design: Optional[dict]) -> dict:
+    if not design:
+        return {}
+    visible = {}
+    stack = [design["root"]]
+    while stack:
+        node = stack.pop()
+        if node.get("occluded") or (node.get("style") or {}).get("opacity") == 0:
+            continue
+        visible[node["id"]] = node.get("box")
+        stack.extend(node.get("children") or [])
+    required = {}
+    for item in CN.collect_texts(design["root"]):
+        text = MT.norm_text(item["text"])
+        if text and item["id"] in visible and item["overridden"] is not False:
+            required.setdefault(text, []).append(visible[item["id"]])
+    return required
+
+
+def _text_groups(snap: dict, clip: Optional[dict], size: dict, required: dict) -> Tuple[list, list]:
+    """Непересекающиеся области проверяем одним кадром. Дубликаты строк остаются отдельными проверками."""
+    x = clip["x"] if clip else snap["page"]["scrollX"]
+    y = clip["y"] if clip else snap["page"]["scrollY"]
+    boxes, groups, uncertain = [], [], []
+    for node in CN.iter_nodes(snap["root"]) if snap.get("root") else ():
+        if MT.norm_text(node.get("text")) not in required:
+            continue
+        b = node.get("textBox") or node["box"]
+        left, top = max(0, math.floor(b["x"] - x)), max(0, math.floor(b["y"] - y))
+        right = min(size["w"], math.ceil(b["x"] + b["w"] - x))
+        bottom = min(size["h"], math.ceil(b["y"] + b["h"] - y))
+        if left >= right or top >= bottom:
+            uncertain.append(node["id"])
+            continue
+        boxes.append((top, left, right, bottom, node["id"]))
+    active = []
+    for top, left, right, bottom, key in sorted(boxes):
+        active = [r for r in active if r[0] > top]
+        busy = {i for _, l, r, i in active if left < r and right > l}
+        group = next((i for i in range(MAX_TEXT_SHOTS) if i not in busy), None)
+        if group is None:
+            uncertain.append(key)
+            continue
+        if group == len(groups):
+            groups.append({})
+        groups[group][key] = [left, top, right, bottom]
+        active.append((bottom, left, right, group))
+    return groups, uncertain
+
+
+def _extra_copies(snap, required, painted, hidden):
+    """Скрытые служебные копии исключаем только при наличии всех видимых экземпляров."""
+    visible = {}
+    for node in CN.iter_nodes(snap["root"]):
+        if node["id"] in painted:
+            visible.setdefault(MT.norm_text(node["text"]), []).append(painted[node["id"]])
+    covered = set()
+    for text, boxes in visible.items():
+        if len(boxes) < len(required[text]):
+            continue
+        for box in required[text]:
+            if not box:
+                continue  # в auto-layout абсолютных координат нет
+            match = next((r for r in boxes if r[0] < box["x"] + box["w"] and r[2] > box["x"]
+                          and r[1] < box["y"] + box["h"] and r[3] > box["y"]), None)
+            if match is None:
+                break
+            boxes.remove(match)
+        else:
+            covered.add(text)
+    return {node["id"] for node in CN.iter_nodes(snap["root"])
+            if node["id"] in hidden and MT.norm_text(node["text"]) in covered}
+
+
+def _check_text(chrome: Any, driver: _Driver, snap: dict, png: bytes, clip: Optional[dict], required: dict) -> list:
+    """Сравниваем исходный PNG со снимками без глифов и после их восстановления."""
+    probe = chrome.new_page("about:blank")
+
+    def evaluate(fn: str, data: bytes, *args: Any) -> Any:
+        params = ", ".join(map(_js, (base64.b64encode(data).decode("ascii"), *args)))
+        return probe.evaluate(f"{fn}({params})", await_promise=True, timeout=CD.NAV_TIMEOUT)
+
+    try:
+        script = SCRIPT_PATH.with_name("text-paint.js").read_text(encoding="utf-8")
+        if evaluate(script, png):
+            raise CaptureError("Получен однотонный PNG, хотя в макете есть текст. Проверь область захвата, "
+                               "прозрачность, маски и перекрывающие слои. Повтори forge_ui_screenshot.")
+        size = png_size(png)
+        groups, uncertain = _text_groups(snap, clip, size, required)
+        hidden, painted = set(), {}
+        for group in groups:
+            try:
+                applied = driver.call(f"maskText({_js(list(group))}, {_js(clip)})")
+                uncertain.extend(sorted(group.keys() - set(applied)))
+                if not applied:
+                    continue
+                masked = _shot(driver.page, clip)
+            finally:
+                driver.call("unmaskText()")
+            restored = _shot(driver.page, clip)
+            # Один кадр без текста на группу, но отдельная проверка пикселей каждой графемы.
+            boxes = [box for ranges in applied.values() for box in ranges]
+            changed = evaluate("changedRegions", masked, boxes)
+            unstable = evaluate("changedRegions", restored, [group[k] for k in applied]) if restored != png else [False] * len(applied)
+            start = 0
+            for i, (key, ranges) in enumerate(applied.items()):
+                end = start + len(ranges)
+                if changed is None or unstable is None or unstable[i]:
+                    uncertain.append(key)
+                elif not any(changed[start:end]):
+                    hidden.add(key)
+                elif (any(status != 1 for status in changed[start:end])
+                      or any(l < 0 or r > size["w"] or t < 0 or b > size["h"] for l, t, r, b, *_ in ranges)):
+                    uncertain.append(key)
+                else:
+                    painted[key] = group[key]
+                start = end
+        if hidden:
+            extra = _extra_copies(snap, required, painted, hidden)
+            if hidden - extra:
+                key = min(hidden - extra)
+                raise CaptureError(f"Скрытие текста {key} не изменило PNG в его области. Проверь отрисовку текста, "
+                                   "маски и перекрывающие слои. Повтори forge_ui_screenshot.")
+            for node in CN.iter_nodes(snap["root"]):
+                if node.get("children"):
+                    node["children"] = [child for child in node["children"] if child["id"] not in extra]
+            snap["elements"] -= len(extra)
+        return uncertain
+    finally:
+        probe.close()
+
+
 def _design_count(design: Optional[Dict[str, Any]]) -> Optional[int]:
     if not design:
         return None
@@ -341,26 +477,27 @@ def run(root: Path, track: str, frame: Optional[str], url: str, iteration_dir: P
     EV.ensure_writable(paths, iteration_dir, CaptureError)
     from .. import page_base as PB
     f = TR.get_frame(manifest, frame)
-    why = PB.capture_problem(root, manifest, f, iteration_dir)
-    if why:
-        raise CaptureError(why)
     baseline = PB.in_baseline(paths, iteration_dir)
     configured_clip = (f.get("open") or {}).get("clipSelector")
     if target == "implementation" and configured_clip:
         recipe.setdefault("clipSelector", configured_clip)
+    verify = CFG.load(root)["config"]["verify"]
+    vp = verify["viewport"]
+    viewport = (int(vp.get("width", 1280)), int(vp.get("height", 900)))
+    requested = {"url": url, "recipe": recipe, "viewport": {"width": viewport[0], "height": viewport[1]}}
     if baseline and target == "implementation":
-        why = EV.target_problem(TR.implementation_url(manifest, f["name"]), f, {"url": url, "recipe": recipe})
+        why = EV.target_problem(TR.implementation_url(manifest, f["name"]), f, requested)
         if why:
             raise CaptureError(why)
-    verify = CFG.load(root)["config"]["verify"]
+    why = PB.capture_problem(root, manifest, f, iteration_dir, requested=requested if target == "implementation" else None)
+    if why:
+        raise CaptureError(why)
     try:
         measured = EV.measurement(root, manifest, frame, paths, baseline=baseline, verify=verify)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise CaptureError(f"Не удалось проверить входы: {exc}") from exc
     names = FILES[target]
     snap_path = iteration_dir / names["snapshot"]
-    vp = verify["viewport"]
-    viewport = (int(vp.get("width", 1280)), int(vp.get("height", 900)))
     fp = fingerprint({"target": target, "url": url, "recipe": recipe, "waitMs": wait_ms, "viewport": list(viewport)})
     marker = iteration_dir / (EV.CAPTURE_PENDING if target == "implementation" else EV.REFERENCE_PENDING)
     if not marker.exists() and _previous_fingerprint(snap_path, measured) == fp:
@@ -381,6 +518,20 @@ def run(root: Path, track: str, frame: Optional[str], url: str, iteration_dir: P
         except CN.CanonError as e:
             notes.append(f"каноническая модель кадра не прочитана ({e}) — число элементов и шрифты макета не сверены")
 
+    if baseline and target == "implementation":
+        try:
+            backup = PB.begin_migration(root, paths, f)
+        except (OSError, ValueError) as exc:
+            raise CaptureError(f"Не удалось сохранить исходную базу страницы: {exc}") from exc
+        if backup:
+            notes.append(f"Исходная база сохранена в {_rel(root, backup)}. Заверши перенос через forge_ui_verify_compare и forge_ui_code_compare.")
+    # До запуска сервера и Chrome отменяем и заменяемый снимок, и прежний вердикт цикла.
+    # На самом первом вызове без браузера по-прежнему нечего отменять.
+    invalidate = (snap_path.exists() or (iteration_dir / names["png"]).exists()
+                  or (target == "implementation" and not baseline and paths["verifyState"].is_file()))
+    if invalidate:
+        iteration_dir.mkdir(parents=True, exist_ok=True)
+        _atomic_write(marker, b"pending")
     server = None
     if target == "implementation":
         from .. import run as RUN
@@ -400,15 +551,27 @@ def run(root: Path, track: str, frame: Optional[str], url: str, iteration_dir: P
             return stop
         iteration_dir.mkdir(parents=True, exist_ok=True)
         with chrome:
+            # Не закрываем цикл по прежней итерации, если первый захват новой оборвался.
+            if not invalidate:
+                _atomic_write(marker, b"pending")
             try:
-                got = _capture(chrome, url, viewport, wait_ms, recipe, _fonts_of(design))
+                got = _capture(chrome, url, viewport, wait_ms, recipe, _fonts_of(design), _required_texts(design))
             except CD.UrlRefused as e:
                 raise CaptureError(f"адрес не пропущен: {e}")
-            except CD.BrowserError as e:
+            except (CD.BrowserError, CD.JsException) as e:
                 raise CaptureError(f"браузер оборвал захват: {e}")
     finally:
         if server is not None:
             server.stop()
+    if baseline and target == "implementation":
+        # За время ожидания страницы исходники могли измениться.
+        if problem := PB.capture_problem(root, manifest, f, iteration_dir, requested=requested):
+            raise CaptureError(problem)
+        try:
+            if measured["pageSources"] != EV.page_sources(root, f):
+                raise CaptureError("Входы базы изменились во время съёмки. Восстанови исходники и повтори захват")
+        except OSError as exc:
+            raise CaptureError(f"Не удалось проверить исходники базы: {exc}") from exc
     snap = got["snapshot"]
 
     design_nodes = _design_count(design) if target == "implementation" else None
@@ -431,19 +594,21 @@ def run(root: Path, track: str, frame: Optional[str], url: str, iteration_dir: P
         warnings.append("имён React-компонентов нет (прод-сборка, не React или только DOM-элементы): проверка идентичности "
                         "компонентов НЕ исполнялась — это не «исполнилась и чиста»")
     ready = got["ready"]
-    capture_meta = {"target": target, "url": url, "viewport": {"width": viewport[0], "height": viewport[1]}, "waitMs": wait_ms,
-                    "fingerprint": fp, "ready": ready, "readiness": got["readiness"], "recipe": recipe,
+    capture_meta = {**requested, "target": target, "waitMs": wait_ms,
+                    "fingerprint": fp, "ready": ready, "readiness": got["readiness"],
                     "clip": got["clip"], "png": got["pngSize"], "dialogs": got["dialogs"], "fonts": got["fonts"],
                     "warnings": warnings}
     snap["inputs"] = measured
     snap["capture"] = capture_meta
+    if got["uncertain"]:
+        capture_meta["textReview"] = got["uncertain"]
+        warnings.append(f"Не удалось проверить видимость текста ({', '.join(got['uncertain'][:5])}). "
+                        "До clean проверь этот текст через forge_ui_visual_review.")
 
-    # До последней замены снимок не принимается. После сбоя можно повторить даже тот же вызов.
-    _atomic_write(marker, b"pending")
     if target == "implementation" or (iteration_dir / names["png"]).is_file():
         if (iteration_dir / "visual-diff.json").is_file() or (iteration_dir / "visual-review.json").is_file():
             warnings.append("Снимок заменён. Для нового изображения повтори forge_ui_visual_diff и forge_ui_visual_review")
-        for artifact in ("visual-diff.json", "diff.png", "diff-strip.png", "visual-review.json", "visual-review.md", "report.html"):
+        for artifact in ("visual-diff.json", "diff.png", "diff-strip.png", "visual-review.json", "visual-review.md", "text-visibility.json", "report.html"):
             (iteration_dir / artifact).unlink(missing_ok=True)
     _atomic_write(iteration_dir / names["png"], got["png"])
     if names["html"]:
@@ -496,7 +661,7 @@ def _rel(root: Path, p: Path) -> str:
 
 
 def _capture(chrome: Any, url: str, viewport: Tuple[int, int], wait_ms: int, recipe: Dict[str, Any],
-             font_names: List[str]) -> Dict[str, Any]:
+             font_names: List[str], required: dict) -> Dict[str, Any]:
     page = chrome.new_page("about:blank", viewport=viewport)
     try:
         page.send("Page.addScriptToEvaluateOnNewDocument",
@@ -551,15 +716,20 @@ def _capture(chrome: Any, url: str, viewport: Tuple[int, int], wait_ms: int, rec
         snap = json.loads(snap_text)
         if snap.get("rootMissing"):
             raise CaptureError(f"clipSelector «{clip_sel}» исчез между замерами")
+        if snap.get("rootClipped"):
+            raise CaptureError("Область снимка или её содержимое полностью скрыты. Проверь overflow, clip-path, "
+                               "filter: opacity(0) и clipSelector, затем повтори forge_ui_screenshot")
         if snap.get("rootTransparent"):
-            raise CaptureError("Область снимка скрыта. У корня или его предка opacity: 0. Проверь состояние страницы и clipSelector")
+            raise CaptureError("Область снимка скрыта. У корня или его предка opacity: 0 или filter: opacity(0). "
+                               "Проверь состояние страницы и clipSelector")
         html = d.call(f"html({_js(clip_sel)})", timeout=CD.NAV_TIMEOUT)
         if html is None:
             raise CaptureError(f"clipSelector «{clip_sel}» исчез или стал неоднозначным во время съёмки")
         fonts = d.call(f"fonts({_js(font_names)})", timeout=6, await_promise=True) if font_names else {}
         png = _shot(page, clip)
+        uncertain = _check_text(chrome, d, snap, png, clip, required) if ready and required else []
         return {"snapshot": snap, "html": html, "png": png, "pngSize": png_size(png), "ready": ready, "readiness": readiness,
-                "clip": clip, "fonts": fonts, "dialogs": list(page.dialogs)}
+                "clip": clip, "fonts": fonts, "dialogs": list(page.dialogs), "uncertain": uncertain}
     finally:
         page.close()
 
@@ -567,7 +737,6 @@ def _capture(chrome: Any, url: str, viewport: Tuple[int, int], wait_ms: int, rec
 def _shot(page: Any, clip: Optional[Dict[str, Any]]) -> bytes:
     if clip is None:
         return page.screenshot(timeout=CD.NAV_TIMEOUT)
-    import base64
     res = page.send("Page.captureScreenshot",
                     {"format": "png", "captureBeyondViewport": True,
                      "clip": {"x": clip["x"], "y": clip["y"], "width": clip["width"], "height": clip["height"], "scale": 1}},

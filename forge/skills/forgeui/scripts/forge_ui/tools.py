@@ -254,9 +254,8 @@ def t_track_manifest(root: Path, args: Dict[str, Any], *, expected_url: Optional
                 if RUN.mode_of(root, track)[0] == "autonomous":
                     raise ToolError("Переезд страницы требует подтверждения пользователя в интерактивном режиме")
                 paths = TR.frame_paths(root, manifest, frame)
-                snap, _, why = PB.load_snapshot(paths, manifest, TR.get_frame(manifest, frame))
-                if why or changes["baselineUrlChange"] != {"from": snap.get("capture", {}).get("url"), "to": TR.implementation_url(manifest, frame)}:
-                    raise ToolError(why or "baselineUrlChange: укажи точные адреса базы и текущей реализации")
+                if changes["baselineUrlChange"] != {"from": PB.original_url(paths["baseline"]), "to": TR.implementation_url(manifest, frame)}:
+                    raise ToolError("baselineUrlChange: укажи точные адреса базы и текущей реализации")
         raster_res = None
         if writing:
             with TR.FrameEdit(root, track) as edit:
@@ -1280,6 +1279,7 @@ TOOLS: Dict[str, Dict[str, Any]] = {
         "description": ("План e2e-гейта: из спек стори (ui-spec.md и зарегистрированные) — сценарии {id, file, title, body, context, line, skip?}. Имя файла детерминировано по id "
                         "(ui-spec#2 → <dir>/ui-spec-2.e2e.spec.ts), каталог — testDir из playwright.config, иначе e2e/, но НЕ внутри outputDir (туда пишет только ui-build). Сценарий с "
                         "контекстом REMOVED Requirements — skip с причиной: тест на удаляемое поведение НЕ пиши, но скажи, что скипнуто. hasE2e: false — гейт skipped (gate в ответе), скажи один раз. "
+                        "При needsInput=testDir сначала согласуй каталог и повтори план. "
                         "Тела тестов пишешь ты (по одному файлу на сценарий, ассерты — по общим мокам запросов и текстам макета, повторный прогон заменяет свои файлы), потом forge_ui_e2e_run."),
         "schema": {"type": "object", "properties": {
             "track": {"type": "string", "description": "ключ стори (имя трека)"}},
@@ -1290,7 +1290,8 @@ TOOLS: Dict[str, Dict[str, Any]] = {
         "description": ("Гейт e2e итерации: прогоняет НАПИСАННЫЕ тесты плана (`npx --no-install playwright test <файлы> --reporter=junit`) и разбирает JUnit в дефекты итерации (zone e2e, у каждого "
                         "file:line). Пишет в iterationDir e2e-summary.json, e2e-defects.json, e2e-junit.xml. status: pass | fail (падения, прогон не дошёл до тестов, не уложился во время — называется, "
                         "не глушится) | skipped (все тесты пропущены или нет сценариев / файлов / @playwright/test / node, причина в reason). "
-                        "После изменения спецификации или тестов повтори прогон. Статус гейта в "
+                        "Проверь executedScenarios и missingScenarios. Пропуск обязательного файла блокирует clean даже при коде 0. "
+                        "После изменения спецификации, конфигурации, тестов или их импортов повтори прогон. Статус гейта в "
                         "forge_ui_verify_state_record берётся из этих файлов, а не из твоих слов. Вызывай после визуального обзора, до записи итерации."),
         "schema": {"type": "object", "properties": {
             "track": {"type": "string", "description": "ключ стори (имя трека)"},
@@ -1304,15 +1305,16 @@ TOOLS: Dict[str, Dict[str, Any]] = {
                         "ничего не пишет: вернёт images (картинка дизайна ПЕРВОЙ, реализация ВТОРОЙ — открой обе по порядку), prompt, reportPath, priorFixes и, для длинного экрана, slices "
                         "(парные полосы). Есть доказанные дефекты compare — вопрос сужается до ОСТАТКА (иконки, перекрытия и обрезка, перенос текста, порядок, сбои рендера): значения "
                         "(px, %, HEX, шрифт) в ответе ЗАПРЕЩЕНЫ, «ничего не нашёл» — законный ответ; доказанных нет — полный обзор по семи осям с числами и без «слегка/примерно». "
-                        "ВТОРОЙ вызов с review={opened: [пути из images как есть], prior?: [{n, verdict: FIXED|NOT FIXED|REGRESSED}], findings: [{title, now, shouldBe, fix, check}] | nothingFound: true} "
+                        "ВТОРОЙ вызов с review={reviewId: значение из первого вызова, opened: [пути из images как есть], prior?: [{n, verdict: FIXED|NOT FIXED|REGRESSED}], findings: [{title, now, shouldBe, fix, check}] | nothingFound: true} "
                         "проверяется по форме и пишет visual-review.md (это priorFixes следующей итерации; руками файл не пишется). Не смог открыть картинки, модель их не принимает или "
-                        "verify.vision: off — review={skipped: «причина»}: гейт skipped, ничего не описывай по имени файла. Находки — НЕПОДТВЕРЖДЁННЫЕ (zone vision): показываются человеку, "
+                        "verify.vision: off — review={skipped: «причина»}. При textReview отдельно укажи review.visibleText со списком полностью видимых ID. "
+                        "В режиме text открой только actual.png и передай reviewId, opened и visibleText. Находки — НЕПОДТВЕРЖДЁННЫЕ (zone vision): показываются человеку, "
                         "чистоту не блокируют, автономно не чинятся. prepare: jpeg — JPEG-копии картинок и полос через canvas, если PNG не прочёлся."),
         "schema": {"type": "object", "properties": {
             "track": {"type": "string", "description": "ключ стори (имя трека)"},
             "frame": {"type": "string", "description": "имя кадра; по умолчанию первичный"},
             "iterationDir": {"type": "string", "description": "папка итерации с actual.png (подпапка verify/ кадра)"},
-            "review": {"type": "object", "description": "ответ обзора: {opened, prior?, findings | nothingFound} либо {skipped: «причина»}; без него — первый вызов"},
+            "review": {"type": "object", "description": "ответ обзора {reviewId, opened, visibleText?, prior?, findings | nothingFound}, {reviewId, opened, visibleText} для режима text либо {skipped: «причина»}"},
             "prepare": {"type": "string", "enum": ["jpeg"], "description": "только в первом вызове: JPEG-копии картинок и полос в review-images/"}},
             "required": ["track", "iterationDir"], "additionalProperties": False},
     },

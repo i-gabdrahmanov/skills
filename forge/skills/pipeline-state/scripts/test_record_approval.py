@@ -213,6 +213,21 @@ class TestRecordApprovalBatch(unittest.TestCase):
     def _approval_records(self) -> list:
         return [r for r in self._log_records() if r.get("kind") == "approval"]
 
+    def test_ui_spec_batch_binds_original_version_and_cannot_refresh_it_by_replay(self):
+        key = "ui-spec-approved-UI-1"
+        spec = self.project / "docs/feature-pipeline/UI-1/ui-spec.md"
+        path = self._write_batch_json([dict(key=key, approver="user", reason="test")])
+        self.assertNotEqual(ra_mod.cmd_batch(self._args(path)), 0)
+        self.assertFalse(self._log_records())
+        spec.parent.mkdir(parents=True)
+        spec.write_text("v1", encoding="utf-8")
+        self.assertEqual(ra_mod.cmd_batch(self._args(path)), 0)
+        digest = FE.file_sha256(spec)
+        self.assertEqual(FE.approval(self.project, key)["bound_sha256"], digest)
+        spec.write_text("v2", encoding="utf-8")
+        self.assertEqual(ra_mod.cmd_batch(self._args(path)), 0)
+        self.assertEqual(FE.approval(self.project, key)["bound_sha256"], digest)
+
     def test_batch_yaml_with_approvals_wrapper(self):
         """YAML с обёрткой `approvals:` создаёт все согласия одной транзакцией."""
         path = self._write_batch_yaml("""

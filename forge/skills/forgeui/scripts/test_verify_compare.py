@@ -462,7 +462,9 @@ class World(unittest.TestCase):
             self.assertFalse(record["clean"])
             self.assertTrue(VG.check(self.root, self.TB.TRACK)["problems"])
         self.put("iter-3", dict(snapshot(["Заголовок", "Описание"]), truncated={"text": 1}))
-        self.assertEqual(self.call("iter-3")["status"], "clean")
+        result = self.call("iter-3")
+        self.assertEqual(result["status"], "recapture")
+        self.assertIn("длине текста", result["reason"])
 
     def test_autonomous_recapture_stops_without_requesting_a_screenshot(self):
         from unittest import mock

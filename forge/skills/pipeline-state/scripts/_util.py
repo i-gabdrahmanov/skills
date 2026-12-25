@@ -66,6 +66,14 @@ from _project import (  # noqa: E402
 # но миграция явно идёт через _config_loader.load_project_config — единая точка входа).
 from _config_loader import load_project_config  # noqa: E402
 
+CHECKPOINT_FIELDS = ("checkpoint", "checkpoint_status", "checkpoint_warning")
+
+
+def doc_approval_steps() -> tuple:
+    """Общий список документных фаз для закрытия и отката."""
+    import _branches as BR
+    return (("00-brd", "brd"), ("02-sdd", "sdd"), ("02-design", "design")) + tuple(BR.doc_approvals().items())
+
 
 def safe_load_json(path, *, what: str = "JSON-файл", exit_code: int = 4) -> dict:
     """Читает JSON с чистым сообщением вместо traceback. Fail-closed: при порче файла

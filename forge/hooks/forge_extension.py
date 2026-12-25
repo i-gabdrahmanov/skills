@@ -107,6 +107,11 @@ def build_hooks(template: dict, ext: Path, project_root: str, python_cmd: str) -
     """Блок hooks эталона → `<python> <ext>/hooks/_run_hook.py <ext>/hooks/<хук>.py`."""
     hooks = json.loads(json.dumps(template))
     if ext.name == "forge-ui":
+        hooks.setdefault("PreToolUse", []).append({
+            "matcher": "^(agent|Agent|Task)$",
+            "hooks": [{"type": "command", "name": "ui-spec-start",
+                       "command": "${PYTHON} ${PROJECT_ROOT}/.gigacode/hooks/context-injector.py"}],
+        })
         hooks.setdefault("PostToolUse", []).append({
             "matcher": "^(agent|Agent|Task)$",
             "hooks": [{"type": "command", "name": "ui-spec-origin",

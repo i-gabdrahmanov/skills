@@ -256,7 +256,7 @@ class Cases(World):
 
     def test_vision_findings_are_marked_unconfirmed_and_the_review_is_named(self):
         self.put_defects([defect("a")])
-        (self.it / "visual-review.json").write_text(json.dumps({"mode": "residue", "ground": "goal", "nothingFound": False, "defects": [
+        (self.it / "visual-review.json").write_text(json.dumps({"visualInputs": self.visual_inputs(self.it), "mode": "residue", "ground": "goal", "nothingFound": False, "defects": [
             {"id": "v1", "code": "VISION", "layer": "pixel", "severity": "major", "zone": "vision", "source": "review", "element": "Иконка", "message": "нет иконки"}]}), encoding="utf-8")
         (self.it / "visual-review.md").write_text("# x\n", encoding="utf-8")
         _, text = self.report()
@@ -267,7 +267,8 @@ class Cases(World):
 
     def test_diff_zones_are_drawn_explained_and_not(self):
         self.put_defects([defect("a")])
-        (self.it / "visual-diff.json").write_text(json.dumps({"diffPercent": 3.18, "zones": [{"x": 0, "y": 0, "w": 50, "h": 25, "explainedBy": ["a"]}, {"x": 50, "y": 25, "w": 50, "h": 25}]}),
+        (self.it / "visual-diff.json").write_text(json.dumps({"visualInputs": self.visual_inputs(self.it), "diffPercent": 3.18,
+                                                             "zones": [{"x": 0, "y": 0, "w": 50, "h": 25, "explainedBy": ["a"]}, {"x": 50, "y": 25, "w": 50, "h": 25}]}),
                                                   encoding="utf-8")
         (self.it / "diff.png").write_bytes(K.png_bytes(100, 50))
         _, text = self.report()

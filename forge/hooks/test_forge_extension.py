@@ -106,10 +106,11 @@ class Build(unittest.TestCase):
                 base = json.loads((ext / "hooks/settings.hooks.json").read_bytes())["hooks"]
                 self.assertEqual((ext / "hooks/ui-spec-origin.py").is_file(), kind == "forge-ui")
                 if kind == "forge-ui":
-                    extra = hooks["PostToolUse"].pop()
-                    self.assertEqual([h["name"] for h in extra["hooks"]], ["ui-spec-origin"])
-                    self.assertIsNotNone(re.search(extra["matcher"], "agent"))
-                    self.assertIsNone(re.search(extra["matcher"], "run_shell_command"))
+                    for event, name in (("PreToolUse", "ui-spec-start"), ("PostToolUse", "ui-spec-origin")):
+                        extra = hooks[event].pop()
+                        self.assertEqual([h["name"] for h in extra["hooks"]], [name])
+                        self.assertIsNotNone(re.search(extra["matcher"], "agent"))
+                        self.assertIsNone(re.search(extra["matcher"], "run_shell_command"))
                 self.assertEqual(set(hooks), set(base))
                 for event in base:
                     def signature(groups):
@@ -134,6 +135,22 @@ class Build(unittest.TestCase):
         self.assertTrue((state / "events.jsonl").exists(), result.stderr)
         event = json.loads((state / "events.jsonl").read_bytes())
         self.assertEqual((event["kind"], event["step_id"], event["produced_by"]), ("origin", "ui-spec", "state-recorder"))
+
+        import forge_events as events
+        run = (self.root, "forgeui", "UI-17")
+        events.append_event(*run, "reopen", step_id="ui-spec")
+        start, = [h["command"] for group in hooks["PreToolUse"] for h in group["hooks"]
+                  if h["name"] == "ui-spec-start"]
+        for hook, data in ((start, dict(cwd=str(self.root), hook_event_name="PreToolUse", tool_name="agent",
+                                        agent_id="caller", tool_use_id="next")),
+                           (command, dict(payload, tool_use_id="next"))):
+            proc = subprocess.run([sys.executable, "-X", "utf8", *shlex.split(hook)[1:]], cwd=self.root, env=env,
+                                  input=json.dumps(data), capture_output=True, encoding="utf-8", timeout=30)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+        launched, answer = events.read_events(*run)[-2:]
+        self.assertEqual(launched["kind"], "agent-start")
+        self.assertNotIn("agent_id", launched)
+        self.assertEqual((answer["kind"], answer["tool_use_id"]), ("origin", "next"))
 
     def test_manifest_twins_and_mcp_of_the_profile(self):
         ext, out = self.built("forge")

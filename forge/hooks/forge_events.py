@@ -57,6 +57,7 @@ APPROVALS_FILE = "approvals.jsonl"
 PRODUCERS = {
     "origin": "state-recorder",
     "origin-delivery": "state-recorder",  # второй хук того же шага, не самостоятельное подтверждение
+    "origin-conflict": "state-recorder",
     "agent-start": "context-injector",
     "agent-failed": "state-recorder",
     "retry": "update",
@@ -121,6 +122,8 @@ def append_event(root: Path, skill: str, feature: str, kind: str, /, **payload) 
 def append_approval(root: Path, key: str, /, **payload) -> dict:
     """Дописать согласие человека в проектный лог approvals."""
     payload.pop("key", None)
+    if key.startswith(UI_SPEC_APPROVAL) and "bound_sha256" not in payload:
+        payload.update(file_binding(root, ui_spec_file(root, key)))
     return _append(approvals_path(root), "approval", PRODUCERS["approval"],
                    {"key": key, **payload})
 
@@ -226,7 +229,7 @@ def agent_events(events: list[dict], identity: dict):
     """Ищем и до отката: повтор доставки не становится новым вызовом из-за смены попытки."""
     for i, event in enumerate(events):
         kind = event.get("kind")
-        if kind not in ("agent-start", "origin", "agent-failed") or not _authentic(event, kind):
+        if kind not in ("agent-start", "origin", "origin-delivery", "origin-conflict", "agent-failed") or not _authentic(event, kind):
             continue
         if (identity.get("session_id") and event.get("session_id")
                 and identity["session_id"] != event["session_id"]):
@@ -265,6 +268,11 @@ def origin(root: Path, skill: str, feature: str, step_id: str,
     if _reopen_boundary(ev, step=step_id) >= 0:
         return None  # шаг переоткрыт — старый файл-маркер тоже не считается
     return _legacy_marker(origin_path(root, skill, feature, step_id), require_provenance=False)
+
+
+def ui_spec_conflict(events: list[dict]) -> bool:
+    """Разные ответы текущей попытки требуют явного закрытия оркестратором."""
+    return _last(events, "origin-conflict", step_id="ui-spec", boundary=attempt_boundary(events, "ui-spec")) is not None
 
 
 def gate(root: Path, skill: str, feature: str, step_id: str,
@@ -559,6 +567,22 @@ def consent_quote_problem(quote: str) -> Optional[str]:
 def file_sha256(path: Path) -> str:
     """sha256 содержимого файла (привязка согласия/снимка к конкретной версии артефакта)."""
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+UI_SPEC_APPROVAL = "ui-spec-approved-"
+
+
+def file_binding(project: Path, path: Path) -> dict:
+    """Согласие привязано к содержимому файла. Документы могут жить в отдельном репозитории."""
+    try:
+        name = path.resolve().relative_to(project).as_posix()
+    except ValueError:
+        name = path.as_posix()
+    return {"bound_file": name, "bound_sha256": file_sha256(path)}
+
+
+def ui_spec_file(project: Path, key: str) -> Path:
+    return feature_docs_dir(project) / safe_slug(key[len(UI_SPEC_APPROVAL):]) / "ui-spec.md"
 
 
 def design_approval_digest(project: Path, feature: str) -> str:

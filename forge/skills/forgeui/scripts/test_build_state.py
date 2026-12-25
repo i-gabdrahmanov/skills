@@ -1286,10 +1286,46 @@ class GateReader(World):
                  "import {orders} from '../mocks/handlers/orders';\nexport const api = worker(orders);")
         (self.root / registry).write_text(setup, encoding="utf-8")
         self.assertFalse(BS.gate_problems(self.root, TRACK))
+        for declaration in ("const handlers = [orders];", "const group = [orders]; const handlers = group;",
+                            "const copy = orders; const handlers = [copy];",
+                            "const a = [orders]; const handlers = [...a]; a.push(local);",
+                            "export const handlers = [orders, ...orders] as const;",
+                            "const handlers: Array<typeof orders> = [orders];",
+                            "const handlers = [orders] satisfies Array<typeof orders>;"):
+            source = setup.replace("export const api", declaration + "\nexport const api").replace("worker(orders)", "worker(...handlers)")
+            (self.root / registry).write_text(source, encoding="utf-8")
+            self.assertFalse(BS.gate_problems(self.root, TRACK))
+        for declaration in ("const handlers = [local];", "const handlers = [orders, local];", "let handlers = [orders];",
+                            "const handlers = [orders]; const alias = handlers; alias.push(local);",
+                            "const a = [orders]; a.push(local); const handlers = [...a];",
+                            "const a = [orders]; const alias = a; alias[0] = local; const handlers = [...a];",
+                            "const handlers = [orders, local] satisfies Array<typeof orders>;"):
+            source = setup.replace("export const api", declaration + "\nexport const api").replace("worker(orders)", "worker(...handlers)")
+            (self.root / registry).write_text(source, encoding="utf-8")
+            self.assertIn(registry, str(BS.gate_problems(self.root, TRACK)))
+        for code, valid in (
+            ("function init(){if (orders) {return worker(orders)}}", True),
+            ("function init(){const alias=orders;return worker(alias)} export const w=init()", True),
+            ("function init(orders: Handler):ReturnType<typeof worker>{return worker(orders)}", False),
+            ("const init=(orders: Handler):ReturnType<typeof worker> => worker(orders)", False),
+            ("const all=[orders]; const init=()=>worker(...all); all.push(local); init()", False),
+            ("const all=[orders]; const init=()=>worker(...all); init(); all.push(local)", True),
+            ("const all=[orders]; function other(all){all.push(local)} worker(...all)", True),
+            ("const all=[orders]; all?.push(local); worker(...all)", False),
+            ("const all=[orders]; all['push'](local); worker(...all)", False),
+        ):
+            with self.subTest(code=code):
+                (self.root / registry).write_text(setup.split("export const api")[0] + code, encoding="utf-8")
+                self.assertEqual(not BS.gate_problems(self.root, TRACK), valid)
         (self.root / screen).write_text(setup + "\nexport function OrderHistory(){return <main/>}", encoding="utf-8")
         self.assertIn(screen, str(BS.gate_problems(self.root, TRACK)))
-        (self.root / registry).write_text(setup.replace("worker(orders)", "worker(local)"), encoding="utf-8")
-        self.assertIn(registry, str(BS.gate_problems(self.root, TRACK)))
+        for calls in ("worker(local)", "worker(orders, local)", "worker(...[orders, local])", "worker(orders); worker(local)",
+                      "function init(orders){return worker(orders)}", "(orders) => worker(orders)",
+                      "function init(orders: Handler): Worker {return worker(orders)}",
+                      "() => {const {orders}=local; return worker(orders)}",
+                      "() => {const orders=local; return worker(orders)}"):
+            (self.root / registry).write_text("import {local} from './local';\n" + setup.replace("worker(orders)", calls), encoding="utf-8")
+            self.assertIn(registry, str(BS.gate_problems(self.root, TRACK)))
 
     def test_js_mock_siblings_follow_the_source_extensions(self):
         from forge_ui.verify import tsx_scan
@@ -1327,6 +1363,23 @@ class GateReader(World):
             problems = str(BS.gate_problems(self.root, TRACK))
             self.assertIn("Frame123", problems)
             self.assertNotIn("Group", problems)
+
+    def test_jsx_arrays_are_values_but_wrapped_functions_are_components(self):
+        self.world()
+        self.bs()
+        screen = "src/orders/OrderHistory.tsx"
+        self.build("p1", files=[screen])
+        self.build_all(("p2", "p3"))
+        for rhs in ("[1,2].map(n => <p key={n}>{n}</p>)", "items.map(function(n){return <p>{n}</p>})",
+                    "useMemo(() => <p/>, [])", "[() => <p/>]", "items.map(n => <p/>) as React.ReactNode[]"):
+            source = "const Group = " + rhs + ";\nexport function OrderHistory(){return <main>{Group}</main>}"
+            (self.root / screen).write_text(source, encoding="utf-8")
+            self.assertFalse(BS.gate_problems(self.root, TRACK), rhs)
+        for rhs in ("() => <main/>", "function(){return <p/>}", "(() => <p/>)",
+                    "memo(() => <p/>)", "React.memo(forwardRef<El, Props>((p, ref) => <p ref={ref}/>))",
+                    "(() => <p/>) as React.FC", "cached(() => <p/>)", "cached(() => <p/>) satisfies React.FC"):
+            (self.root / screen).write_text("import {memo as cached} from 'react';\nexport const Group = " + rhs + ";", encoding="utf-8")
+            self.assertIn("Group", str(BS.gate_problems(self.root, TRACK)), rhs)
 
     def test_placeholder_file_and_component_names_block_the_build(self):
         self.world()

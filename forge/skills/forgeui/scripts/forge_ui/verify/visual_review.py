@@ -11,7 +11,7 @@
   • доказанных нет — ПОЛНЫЙ обзор по семи осям, формат плана ремонта (Сейчас / Должно быть / Фикс / Проверка), числа обязательны, «слегка» и «примерно» запрещены;
   • `priorFixes` — пункты Fix plan прошлого `visual-review.md` (путь — из `priorReview` записанной итерации, другой файл не подставляется; пустой план — нет пунктов):
     каждый переотчитывается FIXED / NOT FIXED / REGRESSED.
-Второй вызов (`review`) проверяет ответ ПО ФОРМЕ (код, а не просьба) и пишет `visual-review.md` (движок рендерит текст сам — руками файл не пишется, хук 3.4) и
+Первый вызов возвращает `reviewId` для текущих изображений, области и текста. Второй сверяет `review.reviewId` и форму ответа, затем пишет `visual-review.md` и
 `visual-review.json` (находки для записи итерации). Форма: `opened` — перечень открытых картинок ровно как в `images` (нет — отказ: описывать неоткрытое нельзя);
 `prior` — вердикт на каждый прежний пункт; `findings` — [{axis?, title, now, shouldBe, fix, check}] либо `nothingFound: true`; в остатке значения запрещены (px, %, HEX, rgb, hsl),
 в полном обзоре обязательны поля и числа, а слова-«оговорки» запрещены. Не смог открыть картинки или `verify.vision: off` — `review: {skipped: "причина"}`: файл не пишется,
@@ -36,6 +36,7 @@ from .. import image as IMG
 from .. import track as TR
 from ..browser import cdp as CD
 from . import capture as CP
+from . import evidence as EV
 from . import ids as IDS
 from . import visual_diff as VD
 
@@ -170,7 +171,7 @@ def build_prompt(mode: str, ground: str, lines: List[str], prior: Optional[List[
     if prior:
         parts.append("Прежний Fix plan — по КАЖДОМУ пункту скажи FIXED, NOT FIXED или REGRESSED (`prior: [{n, verdict, note?}]`):\n" +
                      "\n".join(f"{p['n']}. {p['text']}" for p in prior))
-    parts.append(f"Ответь вторым вызовом forge_ui_visual_review с `review: {{opened: [пути из images, как есть], prior?, findings | nothingFound}}`. Движок сам напишет {report_path}; "
+    parts.append(f"Ответь вторым вызовом forge_ui_visual_review с `review: {{reviewId, opened: [пути из images, как есть], prior?, findings | nothingFound}}`. Движок сам напишет {report_path}; "
                  f"руками этот файл не пишется. Каждая находка — НЕПОДТВЕРЖДЁННОЕ наблюдение (zone vision): она показывается человеку и не блокирует чистоту.")
     return "\n\n".join(parts)
 
@@ -190,8 +191,8 @@ def _check_text(f: Dict[str, Any], key: str, where: str) -> str:
 def validate(review: Any, images: List[str], mode: str, prior: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
     """Проверка ответа по форме; → нормализованный ответ. Любое нарушение — `ReviewError` с перечнем, ничего не пишется."""
     if not isinstance(review, dict):
-        raise ReviewError("review: ожидается объект {opened, prior?, findings | nothingFound} либо {skipped: «причина»}")
-    allowed = {"opened", "prior", "findings", "nothingFound", "skipped"}
+        raise ReviewError("review: ожидается объект {reviewId, opened, prior?, findings | nothingFound} либо {skipped: «причина»}")
+    allowed = {"reviewId", "opened", "prior", "findings", "nothingFound", "skipped", "visibleText"}
     extra = sorted(k for k in review if k not in allowed)
     if extra:
         raise ReviewError(f"review: неизвестные поля {', '.join(extra)}")
@@ -336,6 +337,43 @@ def _jpeg_copies(root: Path, iteration_dir: Path, cfg: Dict[str, Any], jobs: Dic
     return {"written": written}
 
 
+def _confirmed_text(review, required):
+    ids = review.get("visibleText", required if review.get("nothingFound") is True else [])
+    if (not isinstance(ids, list) or any(not isinstance(key, str) or key not in required for key in ids)
+            or len(set(ids)) != len(ids)):
+        raise ReviewError("review.visibleText: перечисли без повторов только проверенные ID из textReview")
+    return ids
+
+
+def _check_review_id(review, expected):
+    if review.get("reviewId") != expected:
+        raise ReviewError("reviewId отсутствует или обзор устарел. Повтори forge_ui_visual_review без review, "
+                          "заново открой изображения и верни полученный reviewId в review.reviewId.")
+
+
+def _text_only(root, actual, required, review, snapshot, frame):
+    """При выключенном обзоре проверяем только читаемость по PNG реализации."""
+    if not actual.is_file():
+        raise ReviewError("Нет actual.png. Повтори forge_ui_screenshot")
+    path = actual.relative_to(root).as_posix()
+    sha = TR.sha256_file(actual)
+    review_id = EV.digest(["text", path, sha, frame.get("frameBox"), snapshot])
+    if review is None:
+        return {"mode": "text", "vision": False, "written": False, "textReview": required, "reviewId": review_id,
+                "images": [{"role": "actual", "path": path}],
+                "prompt": "Открой actual.png. Сверь весь текст блоков textReview по snapshot.json, включая концы строк. Верни reviewId в review.reviewId.",
+                "nextStep": "Для clean подтверди видимые ID через review={reviewId, opened: [путь actual.png], visibleText: [ID]}. "
+                            "Если текст обрезан, исправь страницу или область захвата и повтори съёмку."}
+    if (not isinstance(review, dict) or review.get("opened") != [path]
+            or set(review) - {"reviewId", "opened", "visibleText", "nothingFound"} or set(_confirmed_text(review, required)) != set(required)):
+        raise ReviewError("Видимость текста не подтверждена. Открой actual.png и передай opened и visibleText для всех ID из textReview")
+    _check_review_id(review, review_id)
+    data = {"visibleText": required, "actual": sha, "reviewId": review_id}
+    CP._atomic_write(actual.parent / "text-visibility.json", json.dumps(data).encode())
+    return {"gate": "skipped", "mode": "text", "written": True, "visibleText": required,
+            "reviewSkipped": "verify.vision: off — проверена только видимость текста", "findings": 0}
+
+
 def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, review: Any = None, prepare: Optional[str] = None) -> Dict[str, Any]:
     root = Path(root).resolve()
     manifest = TR.load(root, track)
@@ -345,18 +383,22 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, review
     paths = TR.frame_paths(root, manifest, f["name"])
     if not CP.iteration_dir_ok(paths, iteration_dir):
         raise ReviewError(f"iterationDir: папка итерации лежит под «verify» (или «baseline») кадра, а не «{iteration_dir}»")
-    from . import evidence as EV
     EV.ensure_writable(paths, iteration_dir, ReviewError)
     cfg = CFG.load(root)["config"]["verify"]
     report_path = (iteration_dir / FILE_MD).relative_to(root).as_posix()
     if prepare not in (None, "jpeg"):
         raise ReviewError("prepare: только jpeg (JPEG-копии картинок через canvas — запасной путь, если PNG не прочёлся)")
+    actual = iteration_dir / "actual.png"
+    snapshot = VD._json(iteration_dir / "snapshot.json") or {}
+    capture = snapshot.get("capture")
+    required = capture.get("textReview", []) if isinstance(capture, dict) else []
     if cfg.get("vision") is False:
+        if required:
+            return _text_only(root, actual, required, review, snapshot, f)
         if review is not None and not (isinstance(review, dict) and set(review) == {"skipped"}):
             raise ReviewError("verify.vision: off — визуальный обзор выключен конфигом: ответ принять нельзя; гейт review записывается skipped")
         return {"gate": "skipped", "reviewSkipped": "verify.vision: off — обзор картинок выключен в конфиге", "written": False,
                 "nextStep": "обзор не проводится; в forge_ui_verify_state_record передай review: skipped и reviewSkipped этой причиной"}
-    actual = iteration_dir / "actual.png"
     if not actual.is_file():
         raise ReviewError("в папке итерации нет actual.png: сначала forge_ui_screenshot в эту папку")
     has_goal = bool(f.get("raster")) and paths["raster"].is_file()
@@ -367,6 +409,8 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, review
     items, prior_note = prior_fixes(root, paths)
     defects = proven(iteration_dir)
     mode = "residue" if defects else "full"
+    inputs = EV.visual_inputs(ground, f, design, actual)
+    review_id = EV.digest([mode, images, inputs, snapshot, items, defects])
     if review is None:
         d_size, a_size = _size(design), _size(actual)
         if box:
@@ -374,13 +418,18 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, review
         height = max(d_size["h"], a_size["h"])
         sl = slices(height)
         out: Dict[str, Any] = {
-            "mode": mode, "ground": ground, "vision": True,
+            "mode": mode, "ground": ground, "vision": True, "reviewId": review_id,
             "images": [{"role": "design" if ground == "goal" else "reference", "path": images[0], "size": d_size, **({"cropBox": box} if box else {})},
                        {"role": "actual", "path": images[1], "size": a_size}],
             "prompt": build_prompt(mode, ground, proven_lines(defects), items, sl, report_path), "reportPath": report_path,
             "priorFixes": items, "proven": len(defects), "slices": sl or None, "written": False,
             "nextStep": ("открой картинки из images по порядку (дизайн ПЕРВОЙ), ответь по prompt и вызови forge_ui_visual_review ещё раз с review=…; "
                          "не можешь открыть — review: {skipped: «причина»}, ничего не описывай по имени файла")}
+        if required:
+            out["textReview"] = required
+            out["prompt"] += ("\nПроверь, что весь обязательный текст виден на actual.png. Для блоков из textReview "
+                              "проверь области textBox или box из snapshot.json. Перечисли ID полностью видимых блоков "
+                              "в review.visibleText отдельно от findings. nothingFound: true подтверждает все ID.")
         if ground == "reference":
             out["warnings"] = ["картинки дизайна у кадра нет: «макетом» служит эталонный рендер из канона — он реконструкция, скажи об этом в ответе"]
         if prior_note:
@@ -412,6 +461,8 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, review
         return {"gate": "skipped", "reviewSkipped": " ".join(why.split()), "written": False,
                 "nextStep": "обзор не проводился: передай review: skipped и reviewSkipped этой строкой в forge_ui_verify_state_record; visual-review.md руками не пиши"}
     norm = validate(review, images, mode, items)
+    visible = _confirmed_text(review, required)
+    _check_review_id(review, review_id)
     md = render_md(iteration_dir.name, mode, ground, images, norm)
     CP._atomic_write(iteration_dir / FILE_MD, md.encode("utf-8"))
     vision = [{"id": finding_id(x), "code": "VISION", "layer": "pixel", "severity": "major", "zone": ZONE, "source": SOURCE, "element": x["title"],
@@ -419,12 +470,17 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, review
     seen = set()
     vision = [v for v in vision if not (v["id"] in seen or seen.add(v["id"]))]
     CP._atomic_write(iteration_dir / FILE_JSON, (json.dumps({"mode": mode, "ground": ground, "nothingFound": norm["nothingFound"], "defects": vision,
-                                                              "prior": norm["prior"]}, ensure_ascii=False, indent=1, sort_keys=True) + "\n").encode("utf-8"))
+                                                              "visibleText": visible, "visualInputs": inputs, "reviewId": review_id, "prior": norm["prior"]},
+                                                             ensure_ascii=False, indent=1, sort_keys=True) + "\n").encode("utf-8"))
     verdicts: Dict[str, int] = {}
     for p in norm["prior"]:
         verdicts[p["verdict"]] = verdicts.get(p["verdict"], 0) + 1
+    remaining = [key for key in required if key not in visible]
+    next_step = ("Обзор записан. Находки НЕПОДТВЕРЖДЁННЫЕ (zone vision), покажи их человеку. В forge_ui_verify_state_record "
+                 "передай gates.review = pass. Движок прочитает находки и reviewReport из папки итерации.")
+    if remaining:
+        next_step = (f"До clean проверь видимость текста в блоках {', '.join(remaining)}. Если текст виден полностью, "
+                     "повтори обзор с review.visibleText для всех ID. Иначе исправь страницу или область захвата и повтори съёмку.")
     return {"gate": "pass", "written": True, "mode": mode, "ground": ground, "reportPath": report_path, "findings": len(vision), "nothingFound": norm["nothingFound"],
             "priorVerdicts": verdicts, "defects": vision, "reviewReport": {"path": report_path, "mode": mode, "fixPlan": sum(1 for x in norm["findings"] if x.get("fix"))},
-            "signal": True,
-            "nextStep": ("обзор записан. Находки — НЕПОДТВЕРЖДЁННЫЕ (zone vision): покажи их человеку, чистоту они не блокируют. В forge_ui_verify_state_record "
-                         "gates.review = pass; движок сам возьмёт находки и reviewReport из папки итерации")}
+            "signal": True, "visibleText": visible, "nextStep": next_step}

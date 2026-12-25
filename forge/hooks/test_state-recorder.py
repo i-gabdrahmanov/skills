@@ -83,18 +83,32 @@ class ExtractFinalJson(unittest.TestCase):
         with mock.patch('sys.stdin', io.StringIO(json.dumps(data))), mock.patch('sys.stderr'), \
                 mock.patch.object(self.m, '_project_root', return_value=Path('.')), \
                 mock.patch.object(self.m, '_read_transcript_tail', return_value=json.dumps(result)), \
-                mock.patch.object(self.m, '_owner_run', return_value=('forgeui', 'TEST-1')), \
-                mock.patch.object(self.m, '_write_origin_marker') as origin, \
+                mock.patch.object(self.m, '_ui_owner', return_value='TEST-1'), \
+                mock.patch.object(self.m, '_record_delivery', return_value=-1) as origin, \
                 mock.patch.object(self.m, '_direct_update') as update:
             self.assertEqual(self.m.main(), 0)
             origin.assert_called_once()
-            update.assert_called_once()
+            update.assert_called_once_with(Path('.'), 'forgeui', 'TEST-1', 'ui-design', 'completed', result, -1)
         with mock.patch('sys.stdin', io.StringIO(json.dumps(data))), mock.patch('sys.stderr'), \
                 mock.patch.object(self.m, '_project_root', return_value=Path('.')), \
                 mock.patch.object(self.m, '_read_transcript_tail', return_value=''), \
-                mock.patch.object(self.m, '_write_origin_marker') as origin:
+                mock.patch.object(self.m, '_record_delivery') as origin:
             self.assertEqual(self.m.main(), 0)
             origin.assert_not_called()
+
+    def test_final_questions_do_not_fall_back_to_an_older_success(self):
+        import io
+        import json
+        from unittest import mock
+        for obj in ({"status": "needs_input"}, {"pending_questions": ["Which?"]}, {"status": "failed"}, {"error": "save failed"}):
+            data = {"last_assistant_message": json.dumps(obj), "agent_transcript_path": "old"}
+            with mock.patch("sys.stdin", io.StringIO(json.dumps(data))), mock.patch("sys.stderr"), \
+                    mock.patch.object(self.m, "_project_root", return_value=Path(".")), \
+                    mock.patch.object(self.m, "_read_transcript_tail", return_value='{"step_id":"ui-spec","status":"completed"}') as tail, \
+                    mock.patch.object(self.m, "_record_ui_spec_origin") as origin:
+                self.assertEqual(self.m.main(), 0)
+                tail.assert_not_called()
+                origin.assert_not_called()
 
     def test_contract_wins_over_longer_gate_output(self):
         gate = ('{"status":"ok","passed":true,"cmd":"./gradlew build",'

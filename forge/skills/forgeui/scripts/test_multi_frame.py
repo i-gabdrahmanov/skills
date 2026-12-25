@@ -74,6 +74,21 @@ class Layout(World):
         self.assertEqual(TR.requirement_status(self.root, m, "main"), "ok", "требование main находится по новому месту, хеш сходится")
         self.assertEqual(TR.requirement_status(self.root, m, "dialog"), "ok")
 
+    def test_only_the_active_page_backup_moves_with_the_baseline(self):
+        from forge_ui import page_base
+        base = self.tdir / "baseline"
+        base.mkdir()
+        archive = self.tdir / "baseline-backup-active"
+        archive.mkdir()
+        old = self.tdir / "baseline-backup-older"
+        old.mkdir()
+        (base / page_base.MIGRATION).write_text(json.dumps({"backup": archive.name}), encoding="utf-8")
+        self.pull()
+        moved = self.tdir / "frames/main/baseline"
+        self.assertEqual(page_base.original_base(moved), moved.parent / archive.name)
+        self.assertTrue(page_base.original_base(moved).is_dir())
+        self.assertTrue(old.is_dir())
+
     def test_track_own_files_and_foreign_files_stay_put_byte_for_byte(self):
         own = self.own_files()
         self.pull()

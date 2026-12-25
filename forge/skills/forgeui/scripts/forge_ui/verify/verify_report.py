@@ -130,6 +130,9 @@ def render(root: Path, manifest: dict) -> str:
         for rec in h:
             lines.append(f"### Итерация {rec['iteration']}")
             lines.append(f"- гейты — {_gates(rec)}")
+            e2e = rec["gates"]["e2e"]
+            if e2e.get("missingScenarios"):
+                lines.append(f"- {e2e['reason']}")
             nums = []
             if rec.get("matchRate") is not None:
                 nums.append(f"matchRate {rec['matchRate']}")

@@ -21,18 +21,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from forge_ui import tools as T  # noqa: E402
 from forge_ui.verify import e2e as E  # noqa: E402
+from forge_ui.verify import decisions as DEC  # noqa: E402
 from test_verify_state import World, SKIPPED  # noqa: E402
 
 JUNIT_FAIL = """<?xml version="1.0" encoding="UTF-8"?>
 <testsuites id="" name="" tests="3" failures="1" skipped="1" errors="0" time="1.2">
 <testsuite name="ui-spec-1.e2e.spec.ts" timestamp="2026-10-26T10:00:00.000Z" hostname="x" tests="3" failures="1" skipped="1" errors="0" time="1.1">
-<testcase name="заголовок виден" classname="ui-spec-1.e2e.spec.ts" time="0.4"></testcase>
+<testcase name="заголовок виден" classname="ui-spec-2.e2e.spec.ts" time="0.4"></testcase>
 <testcase name="кнопка отправляет" classname="ui-spec-1.e2e.spec.ts" time="0.5"><failure message="expect(locator).toHaveText(expected)" type="FAILURE"><![CDATA[Error: expect(locator).toHaveText
     at e2e/ui-spec-1.e2e.spec.ts:14:30]]></failure></testcase>
 <testcase name="отложено" classname="ui-spec-1.e2e.spec.ts" time="0"><skipped/></testcase>
 </testsuite>
 </testsuites>"""
-JUNIT_PASS = """<testsuites><testsuite name="ui-spec-1.e2e.spec.ts" tests="1" failures="0"><testcase name="ok" classname="ui-spec-1.e2e.spec.ts"/></testsuite></testsuites>"""
+JUNIT_FIRST = """<testsuites><testsuite name="ui-spec-1.e2e.spec.ts" tests="1" failures="0"><testcase name="ok" classname="ui-spec-1.e2e.spec.ts"/></testsuite></testsuites>"""
+JUNIT_PASS = JUNIT_FIRST.replace("</testsuites>", '<testsuite name="ui-spec-2.e2e.spec.ts"><testcase name="second"/></testsuite></testsuites>')
 
 SPEC = """# Спека
 
@@ -122,6 +124,14 @@ class Plan(World):
         (self.root / "playwright.config.ts").write_text("export default defineConfig({\n  testDir: './tests/e2e',\n});\n", encoding="utf-8")
         self.assertEqual(self.plan(e2e=[sc("s#1")], hasE2e=True)["files"], ["tests/e2e/s-1.e2e.spec.ts"])
 
+    def test_only_active_test_dir_outside_output_is_used(self):
+        from forge_ui import config
+        (self.root / config.CONFIG_REL).write_text("project:\n  outputDir: e2e\n", encoding="utf-8")
+        self.assertEqual(E.test_dir(self.root)[0], "tests/e2e")
+        path = self.root / "playwright.config.ts"
+        path.write_text("// testDir: 'old'\n/* testDir: 'legacy' */ export default { use: { baseURL: 'http://localhost' }, testDir: './checks' }", encoding="utf-8")
+        self.assertEqual(E.test_dir(self.root)[0], "checks")
+
     def test_a_test_dir_inside_the_output_dir_is_refused_by_name(self):
         out = "src/modules"
         (self.root / "playwright.config.ts").write_text(f"export default {{ testDir: '{out}/tests' }}", encoding="utf-8")
@@ -131,6 +141,27 @@ class Plan(World):
         (self.root / "playwright.config.ts").write_text("export default { testDir: '.' }", encoding="utf-8")
         self.assertEqual(self.plan(e2e=[sc("s#1")], hasE2e=True)["dir"], "e2e", "весь репо = внутри outputDir")
 
+    def test_only_exported_root_test_dir_applies(self):
+        config = self.root / "playwright.config.ts"
+        for source in ("const example={testDir:'sample'}; export default {metadata:{testDir:'old'},testDir:'checks'}",
+                       "const cfg = defineConfig({testDir:'checks'}); export default cfg;",
+                       "module.exports = {testDir:'checks'}",
+                       "const base={workers:1}; export default {testDir:'checks', ...base}",
+                       "export default {...unknown, testDir:'checks'}",
+                       "const folder='./checks'; export default {testDir:folder}",
+                       "import {defineConfig as cfg} from '@playwright/test'; export default cfg({testDir:'old'}, {testDir:'checks'})",
+                       "const base={testDir:'checks'}; export default {testDir:'old', ...base}"):
+            config.write_text(source, encoding="utf-8")
+            self.assertEqual(E.test_dir(self.root), ("checks", []))
+        config.write_text("export default {testDir:'old', testDir:'new'}", encoding="utf-8")
+        directory, warnings = E.test_dir(self.root)
+        self.assertEqual(directory, "e2e")
+        self.assertTrue(warnings)
+        config.write_text("export default {testDir:`./${name}/checks`}", encoding="utf-8")
+        self.assertEqual(E.test_dir(self.root)[0], "e2e")
+        config.write_text("export default {testDir:'old', ...unknown}", encoding="utf-8")
+        self.assertEqual(self.plan(e2e=[sc("s#1")], hasE2e=True)["needsInput"], "testDir")
+
     def test_a_test_dir_outside_the_repo_or_not_a_literal_falls_back(self):
         (self.root / "playwright.config.ts").write_text("export default { testDir: '../outside' }", encoding="utf-8")
         p = self.plan(e2e=[sc("s#1")], hasE2e=True)
@@ -139,10 +170,19 @@ class Plan(World):
         (self.root / "playwright.config.ts").write_text("export default { testDir: path.join(__dirname, 'x') }", encoding="utf-8")
         p = self.plan(e2e=[sc("s#1")], hasE2e=True)
         self.assertEqual(p["dir"], "e2e")
-        self.assertNotIn("warnings", p, "не литерал — молча по умолчанию: гадать нечего")
+        self.assertEqual((p["needsInput"], p["files"]), ("testDir", []))
+        self.assertTrue(p["warnings"])
 
 
 class Junit(unittest.TestCase):
+    def test_failure_identity_preserves_spaces_in_message_and_body(self):
+        for template in ('<failure message="{}"/>', '<failure><![CDATA[{}]]></failure>'):
+            failures = set()
+            for text in ("Send now", "Send  now", "Send\u00a0now"):
+                xml = "<testsuite><testcase>" + template.format(text) + "</testcase></testsuite>"
+                failures.add(E.parse_junit(xml)["cases"][0]["failure"])
+            self.assertEqual(len(failures), 3)
+
     def test_passed_failed_skipped_and_the_line_from_the_stack(self):
         got = E.parse_junit(JUNIT_FAIL)
         self.assertEqual((got["tests"], got["passed"], got["failed"], got["skipped"]), (3, 1, 1, 1))
@@ -314,16 +354,17 @@ class Run(World):
         self.assertIn("npx", r["reason"])
 
     # --- прогон ---
-    def test_green_run_passes_and_only_written_files_are_run(self):
+    def test_only_written_files_are_run_and_missing_scenarios_block_pass(self):
         self.tests("ui-spec-1.e2e.spec.ts")
         self.playwright()
         calls = []
-        r = self.go(self.runner(JUNIT_PASS, rc=0, calls=calls))
-        self.assertEqual((r["status"], r["ran"], r["tests"], r["passed"], r["failed"]), ("pass", True, 1, 1, 0))
+        r = self.go(self.runner(JUNIT_FIRST, rc=0, calls=calls))
+        self.assertEqual((r["status"], r["ran"], r["tests"], r["passed"], r["failed"]), ("fail", True, 1, 1, 0))
         self.assertEqual(calls, [["e2e/ui-spec-1.e2e.spec.ts"]])
         self.assertEqual(r["notWritten"], ["e2e/ui-spec-2.e2e.spec.ts"], "не написанное названо, а не замолчано")
         self.assertEqual(self.defects(), [])
-        self.assertEqual(self.summary()["status"], "pass")
+        self.assertEqual(self.summary()["status"], "fail")
+        self.assertFalse(self.record("pass")["clean"])
 
     def test_failures_become_defects_and_fail_the_gate(self):
         self.tests("ui-spec-1.e2e.spec.ts", "ui-spec-2.e2e.spec.ts")
@@ -414,6 +455,87 @@ class Run(World):
         self.playwright()
         self.assertEqual(self.go(self.runner(JUNIT_PASS, rc=0))["status"], "pass")
 
+    def test_transitive_imports_and_cycles_invalidate_test_and_config(self):
+        from forge_ui.verify import verify_gate
+        self.tests("ui-spec-1.e2e.spec.ts", "ui-spec-2.e2e.spec.ts")
+        self.playwright()
+        directory = self.root / "e2e"
+        (directory / "ui-spec-1.e2e.spec.ts").write_text("import './fixtures'", encoding="utf-8")
+        fixtures = directory / "fixtures"
+        fixtures.mkdir()
+        (fixtures / "index.ts").write_text("export const values=import('../orders.js',)", encoding="utf-8")
+        helper = directory / "orders.ts"
+        helper.write_text("import './fixtures'; export const total=1", encoding="utf-8")
+        (self.root / "playwright.config.ts").write_text("const url=require('./url',); export default {}", encoding="utf-8")
+        config = self.root / "url.ts"
+        config.write_text("export default 3000", encoding="utf-8")
+        self.go(self.runner(JUNIT_PASS, rc=0))
+        helper.write_text("export const total=2", encoding="utf-8")
+        with self.assertRaisesRegex(T.ToolError, "forge_ui_e2e_run"):
+            self.record("pass")
+        self.go(self.runner(JUNIT_PASS, rc=0))
+        self.assertTrue(self.record("pass")["clean"])
+        self.assertFalse(verify_gate.check(self.root, self.TB.TRACK)["problems"])
+        config.write_text("export default 4000", encoding="utf-8")
+        self.assertTrue(verify_gate.check(self.root, self.TB.TRACK)["problems"])
+
+    def test_every_planned_file_needs_an_executed_case(self):
+        from forge_ui.verify import verify_gate
+        self.tests("ui-spec-1.e2e.spec.ts", "ui-spec-2.e2e.spec.ts")
+        self.playwright()
+        for xml in (JUNIT_FIRST, JUNIT_PASS.replace('name="second"/>', 'name="second"><skipped/></testcase>'),
+                    JUNIT_PASS.replace('ui-spec-2.', 'other/ui-spec-2.'), JUNIT_PASS.replace('ui-spec-2.', 'ui-spec-1.')):
+            result = self.go(self.runner(xml, rc=0))
+            self.assertEqual(result["status"], "fail")
+            self.assertEqual(result["missingScenarios"], [{"id": "ui-spec#2", "file": "e2e/ui-spec-2.e2e.spec.ts"}])
+            self.assertIn("ui-spec#2", result["reason"])
+        result = self.record("pass")
+        self.assertFalse(result["clean"])
+        self.assertIn("ui-spec#2", (self.root / result["report"]).read_text(encoding="utf-8"))
+        self.assertIn("ui-spec#2", str(verify_gate.check(self.root, self.TB.TRACK)["problems"]))
+
+    def test_junit_must_be_current_before_and_after_recording(self):
+        from forge_ui.verify import verify_gate
+        self.green()
+        path = self.it / E.JUNIT
+        saved = path.read_bytes()
+        path.write_text(JUNIT_FIRST, encoding="utf-8")
+        with self.assertRaisesRegex(T.ToolError, "JUnit"):
+            self.record("pass")
+        path.write_bytes(saved)
+        self.assertTrue(self.record("pass")["clean"])
+        path.unlink()
+        self.assertIn("JUnit", str(verify_gate.check(self.root, self.TB.TRACK)["problems"]))
+
+    def test_summary_cannot_claim_a_scenario_missing_from_junit(self):
+        self.tests("ui-spec-1.e2e.spec.ts", "ui-spec-2.e2e.spec.ts")
+        self.playwright()
+        self.go(self.runner(JUNIT_FIRST, rc=0))
+        summary = self.summary()
+        summary.update(status="pass", executedScenarios=summary["planInputs"]["required"], missingScenarios=[])
+        (self.it / E.SUMMARY).write_text(json.dumps(summary), encoding="utf-8")
+        with self.assertRaisesRegex(T.ToolError, "JUnit"):
+            self.record("pass")
+
+    def test_resolving_a_failure_does_not_excuse_a_missing_scenario(self):
+        self.tests("ui-spec-1.e2e.spec.ts", "ui-spec-2.e2e.spec.ts")
+        self.playwright()
+        self.go(self.runner(JUNIT_FAIL.replace("ui-spec-2.", "ui-spec-1.")))
+        failure = self.defects()[0]
+        self.write_decisions([{"id": failure["id"], "verdict": "false_positive", "snapshot": DEC.snapshot_of(failure)}])
+        self.assertFalse(self.record("pass")["clean"])
+
+    def test_playwright_filters_match_full_literal_paths(self):
+        file = "checks/[ui] (first)/ui-spec-1.e2e.spec.ts"
+        with mock.patch.object(E.shutil, "which", return_value="npx"), mock.patch.object(E.P, "popen_group") as start:
+            start.return_value.communicate.return_value = (b"", None)
+            E.run_playwright(self.root, [file], self.it / E.JUNIT, 5)
+        pattern = start.call_args[0][0][-2]
+        path = str(self.root / file)
+        self.assertRegex(path, pattern)
+        self.assertNotRegex(path.replace(".e2e", "Xe2e"), pattern)
+        self.assertNotRegex(path + ".bak", pattern)
+
     def test_modified_test_invalidates_run_before_record(self):
         self.green()
         path = self.root / "e2e/ui-spec-1.e2e.spec.ts"
@@ -458,7 +580,7 @@ class Run(World):
         r = self.go(self.runner(xml, rc=0))
         self.assertEqual((r["tests"], r["passed"], r["skipped"], r["status"]), (1, 0, 1, "skipped"))
         self.assertIn("пропущены", r["reason"])
-        self.assertEqual(self.record("pass")["gates"]["e2e"], "skipped")
+        self.assertFalse(self.record("pass")["clean"])
 
     def test_interrupted_rerun_cannot_reuse_pass(self):
         self.tests("ui-spec-1.e2e.spec.ts")
@@ -499,37 +621,75 @@ class Run(World):
         self.assertEqual(h["defects"][0]["source"], "e2e")
 
     def test_a_green_run_is_clean_and_an_unsupported_pass_is_skipped(self):
-        self.tests("ui-spec-1.e2e.spec.ts")
+        self.tests("ui-spec-1.e2e.spec.ts", "ui-spec-2.e2e.spec.ts")
         self.playwright()
         self.go(self.runner(JUNIT_PASS, rc=0))
         res = self.record("skipped")
         self.assertEqual((res["gates"]["e2e"], res["clean"]), ("pass", True))
 
-    def test_pass_without_a_run_is_recorded_as_skipped(self):
+    def test_pass_without_a_required_run_is_blocked(self):
         res = self.record("pass")
-        self.assertEqual((res["gates"]["e2e"], res["clean"]), ("skipped", True))
+        self.assertEqual((res["gates"]["e2e"], res["clean"]), ("fail", False))
         self.assertTrue(any("forge_ui_e2e_run не вызывался" in w for w in res["warnings"]), res.get("warnings"))
-        self.assertIn("не исполнялся", self.state()["history"][0]["gates"]["e2e"]["reason"])
+        self.assertEqual(len(res["missingScenarios"]), 2)
 
     def test_fail_without_a_run_stays_failed(self):
         res = self.record({"status": "fail", "reason": "руками упало"})
         self.assertEqual((res["gates"]["e2e"], res["clean"]), ("fail", False))
 
-    def test_a_skipped_run_does_not_block_and_keeps_its_reason(self):
+    def test_a_skipped_required_run_blocks_and_keeps_its_reason(self):
         self.go()
         res = self.record("skipped")
-        self.assertEqual((res["gates"]["e2e"], res["clean"]), ("skipped", True))
+        self.assertEqual((res["gates"]["e2e"], res["clean"]), ("fail", False))
         self.assertIn("тестов нет", self.state()["history"][0]["gates"]["e2e"]["reason"])
 
     def test_a_human_false_positive_on_the_only_failure_lifts_the_block(self):
         self.tests("ui-spec-1.e2e.spec.ts", "ui-spec-2.e2e.spec.ts")
         self.playwright()
         self.go(self.runner(JUNIT_FAIL, rc=1))
-        did = self.defects()[0]["id"]
-        (self.track_dir / "verify-decisions.json").write_text(json.dumps({"schema": 1, "decisions": [{"id": did, "verdict": "false_positive", "reviewer": "Анна"}]}), encoding="utf-8")
+        failure = self.defects()[0]
+        decision = {"id": failure["id"], "verdict": "false_positive", "reviewer": "Анна", "snapshot": DEC.snapshot_of(failure)}
+        (self.track_dir / "verify-decisions.json").write_text(json.dumps({"schema": 1, "decisions": [decision]}), encoding="utf-8")
         res = self.record("fail")
         self.assertEqual((res["clean"], res["blockingIds"]), (True, []))
         self.assertEqual(res["gates"]["e2e"], "pass")
+
+    def test_an_e2e_decision_needs_the_same_test_scenario_and_failure(self):
+        name = "ui-spec-1.e2e.spec.ts"
+        self.tests(name, "ui-spec-2.e2e.spec.ts")
+        self.playwright()
+        self.go(self.runner(JUNIT_FAIL))
+        self.assertEqual(self.summary()["missingScenarios"], [])
+        failure = self.defects()[0]
+        snap = DEC.snapshot_of(failure)
+        self.write_decisions([{"id": failure["id"], "verdict": "false_positive", "snapshot": snap}])
+        self.go(self.runner(JUNIT_FAIL.replace("toHaveText(expected)", "expected 201, got 500")))
+        self.assertFalse(self.record("fail")["clean"])
+        self.it = self.fake_iteration(2)
+        (self.root / "e2e" / name).write_text("test('changed')", encoding="utf-8")
+        self.go(self.runner(JUNIT_FAIL))
+        self.assertFalse(self.rec(2, gates={"e2e": "fail"})["clean"])
+        self.it = self.fake_iteration(3)
+        self.tests(name)
+        self.spec_path.write_text(SPEC.replace("виден «Заголовок»", "видно меню"), encoding="utf-8")
+        self.go(self.runner(JUNIT_FAIL))
+        self.assertNotEqual(DEC.snapshot_of(self.defects()[0]), snap)
+
+    def test_playwright_config_changes_invalidate_run_and_gate(self):
+        from forge_ui.verify import verify_gate
+        self.tests("ui-spec-1.e2e.spec.ts", "ui-spec-2.e2e.spec.ts")
+        self.playwright()
+        config = self.root / "playwright.config.ts"
+        self.go(self.runner(JUNIT_PASS, rc=0))
+        config.write_text("export default {use:{baseURL:'http://localhost:3000'}}", encoding="utf-8")
+        with self.assertRaisesRegex(T.ToolError, "forge_ui_e2e_run"):
+            self.record("pass")
+        self.go(self.runner(JUNIT_PASS, rc=0))
+        self.assertTrue(self.record("pass")["clean"])
+        config.write_text("export default {use:{baseURL:'http://localhost:4000'}}", encoding="utf-8")
+        self.assertTrue(verify_gate.check(self.root, self.TB.TRACK)["problems"])
+        config.unlink()
+        self.assertTrue(verify_gate.check(self.root, self.TB.TRACK)["problems"])
 
     def test_a_timeout_without_defects_keeps_the_gate_failed(self):
         self.tests("ui-spec-1.e2e.spec.ts")

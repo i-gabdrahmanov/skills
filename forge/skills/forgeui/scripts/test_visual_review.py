@@ -214,8 +214,8 @@ class Flow(World):
         return sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")
                       if p.is_file() and p.relative_to(self.root).parts[:2] != (".forge-ui", "logs"))
 
-    def images(self, r):
-        return [i["path"] for i in r["images"]]
+    def reply(self, r):
+        return {"reviewId": r["reviewId"], "opened": [i["path"] for i in r["images"]]}
 
     def test_the_first_call_writes_nothing_and_orders_the_images(self):
         self.actual()
@@ -261,11 +261,27 @@ class Flow(World):
         self.assertEqual(r["slices"], VR.slices(2500))
         self.assertIn("Экран длинный", r["prompt"])
 
+    def test_reply_must_match_the_requested_images_crop_and_text(self):
+        self.goal()
+        self.actual()
+        reply = dict(self.reply(self.call()), nothingFound=True)
+        with self.assertRaisesRegex(T.ToolError, "reviewId"):
+            self.call(review={"opened": reply["opened"], "nothingFound": True})
+        for change in (lambda: self.actual(42), lambda: self.goal(41),
+                       lambda: self.goal(41, box={"x": 0, "y": 0, "w": 30, "h": 30}),
+                       lambda: (self.it / "snapshot.json").write_text('{"capture":{"textReview":["a"]}}', encoding="utf-8")):
+            change()
+            with self.assertRaisesRegex(T.ToolError, "reviewId"):
+                self.call(review=reply)
+            self.assertFalse((self.it / "visual-review.json").exists())
+            reply = dict(self.reply(self.call()), nothingFound=True)
+        self.assertTrue(self.call(review=reply)["written"])
+
     def test_the_second_call_writes_the_md_and_the_json_and_returns_vision_defects(self):
         self.actual()
         self.goal()
         first = self.call()
-        review = {"opened": self.images(first), "findings": [{"title": "Нет иконки", "axis": "иконки и изображения", "now": "слева от заголовка нет иконки",
+        review = {**self.reply(first), "findings": [{"title": "Нет иконки", "axis": "иконки и изображения", "now": "слева от заголовка нет иконки",
                                                               "shouldBe": "иконка 16×16 слева, отступ 8", "fix": "добавить иконку 16×16", "check": "иконка видна"}]}
         r = self.call(review=review)
         self.assertEqual((r["gate"], r["written"], r["findings"], r["nothingFound"], r["mode"]), ("pass", True, 1, False, "full"))
@@ -286,13 +302,13 @@ class Flow(World):
             self.call(review={"opened": [], "nothingFound": True})
         self.assertIn("opened:", str(cm.exception))
         with self.assertRaises(T.ToolError):
-            self.call(review={"opened": self.images(self.call()), "findings": [{"title": "x", "now": "x", "shouldBe": "1", "fix": "1", "check": "1"}, {"title": "y"}]})
+            self.call(review={**self.reply(self.call()), "findings": [{"title": "x", "now": "x", "shouldBe": "1", "fix": "1", "check": "1"}, {"title": "y"}]})
         self.assertEqual(self.listing(), before)
 
     def test_nothing_found_is_a_legal_answer(self):
         self.actual()
         self.goal()
-        r = self.call(review={"opened": self.images(self.call()), "nothingFound": True})
+        r = self.call(review={**self.reply(self.call()), "nothingFound": True})
         self.assertEqual((r["gate"], r["findings"], r["nothingFound"], r["defects"]), ("pass", 0, True, []))
         self.assertIn("Ничего не найдено.", (self.it / "visual-review.md").read_text(encoding="utf-8"))
 
@@ -329,17 +345,63 @@ class Flow(World):
         (d / "actual.png").write_bytes(K.png_bytes(40, 30))
         self.goal()
         first = self.call()
-        self.call(review={"opened": self.images(first), "findings": [{"title": "Нет иконки", "now": "нет иконки", "shouldBe": "иконка 16", "fix": "добавить иконку 16", "check": "видна"}]})
+        self.call(review={**self.reply(first), "findings": [{"title": "Нет иконки", "now": "нет иконки", "shouldBe": "иконка 16", "fix": "добавить иконку 16", "check": "видна"}]})
         res = self.rec(1, gates={"review": "skipped"})
         self.assertTrue(res["clean"], "находка vision чистоту не блокирует")
         with self.assertRaisesRegex(T.ToolError, "уже записана"):
-            self.call(review={"opened": self.images(first), "nothingFound": True})
+            self.call(review={**self.reply(first), "nothingFound": True})
         self.assertEqual(res["gates"]["review"], "pass")
         self.assertTrue(any("артефакты итерации говорят «pass»" in w for w in res["warnings"]))
         rec = self.state()["history"][0]
         self.assertEqual(rec["reviewReport"]["path"], self.rel(d / "visual-review.md"))
         self.assertEqual([(x["zone"], x["source"]) for x in rec["defects"]], [("vision", "review")])
         self.assertEqual(rec["blocking"], [])
+
+    def test_record_and_final_gate_recheck_the_reviewed_image_and_crop(self):
+        from forge_ui.verify import verify_gate
+        self.fake_iteration(1)
+        self.actual()
+        self.goal()
+        self.call(review={**self.reply(self.call()), "nothingFound": True})
+        self.goal(box={"x": 0, "y": 0, "w": 30, "h": 30})
+        with self.assertRaisesRegex(T.ToolError, "forge_ui_visual_review"):
+            self.rec(1)
+        self.goal()
+        self.assertTrue(self.rec(1)["clean"])
+        self.goal(41)
+        self.assertIn("forge_ui_visual_review", str(verify_gate.check(self.root, self.TB.TRACK)["problems"]))
+
+    def test_only_explicitly_confirmed_text_can_pass_with_an_icon_finding(self):
+        self.fake_iteration(1)
+        self.actual()
+        self.goal()
+        (self.it / "snapshot.json").write_text(json.dumps({"capture": {"textReview": ["a", "b"]}}), encoding="utf-8")
+        review = {**self.reply(self.call()), "findings": [{"title": "Иконка", "now": "нет иконки", "shouldBe": "иконка 16",
+                                                                    "fix": "добавить иконку 16", "check": "видна"}]}
+        with self.assertRaisesRegex(T.ToolError, "visibleText"):
+            self.call(review=dict(review, visibleText=["other"]))
+        self.call(review=dict(review, visibleText=["a"]))
+        with self.assertRaisesRegex(T.ToolError, "visibleText"):
+            self.rec(1)
+        self.call(review=dict(review, visibleText=["b", "a"]))
+        self.assertTrue(self.rec(1)["clean"])
+        self.assertEqual(self.state()["history"][0]["defects"][0]["element"], "Иконка")
+
+    def test_vision_off_still_allows_text_confirmation_without_a_reference(self):
+        self.fake_iteration(1)
+        self.actual()
+        (self.root / ".forge-ui/config.yaml").write_text("verify:\n  vision: off\n", encoding="utf-8")
+        (self.it / "snapshot.json").write_text(json.dumps({"capture": {"textReview": ["a"]}}), encoding="utf-8")
+        prompt = self.call()
+        self.assertEqual(prompt["mode"], "text")
+        with self.assertRaisesRegex(T.ToolError, "visibleText"):
+            self.rec(1)
+        self.actual(42)
+        with self.assertRaisesRegex(T.ToolError, "reviewId"):
+            self.call(review={**self.reply(prompt), "visibleText": ["a"]})
+        self.assertFalse((self.it / "text-visibility.json").exists())
+        self.call(review={**self.reply(self.call()), "visibleText": ["a"]})
+        self.assertEqual(self.rec(1)["gates"]["review"], "skipped")
 
     def test_a_review_claimed_without_the_artifact_is_recorded_as_skipped(self):
         self.fake_iteration(1, compare="clean")
@@ -353,7 +415,7 @@ class Flow(World):
         (d1 / "actual.png").write_bytes(K.png_bytes(40, 30))
         self.goal()
         f1 = self.call()
-        self.call(review={"opened": self.images(f1), "findings": [{"title": "Иконка", "now": "нет иконки", "shouldBe": "иконка 16", "fix": "добавить 16", "check": "видна"},
+        self.call(review={**self.reply(f1), "findings": [{"title": "Иконка", "now": "нет иконки", "shouldBe": "иконка 16", "fix": "добавить 16", "check": "видна"},
                                                                   {"title": "Перенос", "now": "лишний перенос", "shouldBe": "320", "fix": "ширина 320", "check": "одна строка"}]})
         self.rec(1)
         self.assertEqual(self.opened()["priorReview"]["path"], self.rel(d1 / "visual-review.md"), "priorReview в state — Fix plan прошлой итерации")
@@ -363,9 +425,9 @@ class Flow(World):
         self.assertEqual([p["n"] for p in f2["priorFixes"]], [1, 2])
         self.assertIn("Иконка — добавить 16", f2["prompt"])
         with self.assertRaises(T.ToolError) as cm:
-            self.call(name="iter-2", review={"opened": self.images(f2), "nothingFound": True})
+            self.call(name="iter-2", review={**self.reply(f2), "nothingFound": True})
         self.assertIn("prior:", str(cm.exception))
-        self.call(name="iter-2", review={"opened": self.images(f2), "nothingFound": True, "prior": [{"n": 1, "verdict": "FIXED"}, {"n": 2, "verdict": "NOT FIXED", "note": "всё ещё"}]})
+        self.call(name="iter-2", review={**self.reply(f2), "nothingFound": True, "prior": [{"n": 1, "verdict": "FIXED"}, {"n": 2, "verdict": "NOT FIXED", "note": "всё ещё"}]})
         md = (d2 / "visual-review.md").read_text(encoding="utf-8")
         self.assertIn("1. [FIXED] Иконка — добавить 16", md)
         self.assertIn("2. [NOT FIXED] Перенос — ширина 320 — всё ещё", md)
@@ -377,7 +439,7 @@ class Flow(World):
             (d / "actual.png").write_bytes(K.png_bytes(40, 30))
             f = self.call(name=f"iter-{n}")
             prior = [{"n": p["n"], "verdict": "FIXED"} for p in f["priorFixes"] or []]
-            self.call(name=f"iter-{n}", review={"opened": self.images(f), "findings": [{"title": title, "now": "x", "shouldBe": "1", "fix": "поправить 1", "check": "ok"}],
+            self.call(name=f"iter-{n}", review={**self.reply(f), "findings": [{"title": title, "now": "x", "shouldBe": "1", "fix": "поправить 1", "check": "ok"}],
                                                 **({"prior": prior} if prior else {})})
             self.rec(n)
         d3 = self.fake_iteration(3, compare="clean")

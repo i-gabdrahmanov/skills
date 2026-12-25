@@ -259,7 +259,10 @@ def rows_of(defect: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 def snapshot_of(defect: Dict[str, Any]) -> Dict[str, Any]:
     """Снимок дефекта, который отчёт (5.3) кладёт в решение: по нему видно, что человек решал именно про ЭТИ значения."""
-    return {"rows": rows_of(defect)}
+    snapshot = {"rows": rows_of(defect)}
+    if "e2eFailure" in defect:
+        snapshot["e2eFailure"] = defect["e2eFailure"]
+    return snapshot
 
 
 def apply(defects: List[Dict[str, Any]], loaded: Dict[str, Any]) -> Dict[str, Any]:
@@ -284,9 +287,12 @@ def apply(defects: List[Dict[str, Any]], loaded: Dict[str, Any]) -> Dict[str, An
         if isinstance(e.get("note"), str) and e["note"].strip():
             info["note"] = e["note"]
         snap = e.get("snapshot")
-        if isinstance(snap, dict) and snap.get("rows") != rows_of(d):
+        changed_failure = "e2eFailure" in d and (not isinstance(snap, dict) or snap.get("e2eFailure") != d["e2eFailure"])
+        if changed_failure or (isinstance(snap, dict) and snap.get("rows") != rows_of(d)):
             info["status"] = "reopened"
             info["reopenedNote"] = "значения уехали из-под решения: макет и реализация теперь расходятся иначе, чем когда человек отвечал"
+            if changed_failure:
+                info["reopenedNote"] = "сценарий, проверка или ошибка E2E не подтверждены прежним решением"
             d["decision"] = info
             res["reopened"].append(did)
             continue

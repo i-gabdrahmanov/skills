@@ -68,7 +68,7 @@ def pick_target(paths: Dict[str, Path], iteration_dir: Path, against: Optional[s
     if (iteration_dir / EV.CAPTURE_PENDING).exists():
         raise VisualDiffError(EV.RETAKE)
     if (against == "reference" or (against is None and not has_goal)) and (iteration_dir / EV.REFERENCE_PENDING).exists():
-        raise VisualDiffError("Захват эталона не завершён — повтори forge_ui_render_reference")
+        raise VisualDiffError(EV.RETAKE_REFERENCE)
     has_ref = (iteration_dir / "reference.png").is_file()
     if against == "goal" and not has_goal:
         raise VisualDiffError("against: goal — у кадра нет картинки дизайна (visual-requirements.png|jpg): положи её в папку кадра или бери reference")
@@ -167,6 +167,7 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, agains
     pct = res["percent"]
     explained = sum(1 for z in zones if z.get("explainedBy"))
     out: Dict[str, Any] = {
+        "visualInputs": EV.visual_inputs(use, f, left, actual, automatic=against is None),
         "against": use, "used": left_note, "diffPercent": pct, "diffPixels": res["diffPixels"], "antialiasedPixels": res["aaPixels"],
         "size": {"w": res["width"], "h": res["height"]}, "sizes": {"design": res["sizeA"], "actual": res["sizeB"]},
         "sizeMismatch": res["sizeA"] != res["sizeB"], "threshold": hint, "aboveHint": isinstance(hint, (int, float)) and pct > hint * 100,

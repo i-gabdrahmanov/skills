@@ -224,7 +224,7 @@ def _collect_assigns(t: L.Toks, env: V.Env) -> None:
                 env.assigns.setdefault(t.t[i].v, {})[t.t[i + 2].v] = (i + 4, end)
 
 
-def _declarators(t: L.Toks, k: int, j: int) -> List[Tuple[str, Range]]:
+def declarators(t: L.Toks, k: int, j: int) -> List[Tuple[str, Range]]:
     """`const A = x, B = y` (k — после `const`) → [(имя, диапазон инициализатора)]."""
     out: List[Tuple[str, Range]] = []
     end = j - 1 if t.is_p(j - 1, ";") else j
@@ -352,7 +352,7 @@ def _named_stories(t: L.Toks, env: V.Env, obj: Optional[Range]) -> List[Dict[str
             continue
         k = i + 1
         if t.t[k].t == ID and t.t[k].v in ("const", "let", "var"):
-            for name, (a, b) in _declarators(t, k + 1, j):
+            for name, (a, b) in declarators(t, k + 1, j):
                 take(name, a, b)
         elif t.is_id(k, "function") or (t.is_id(k, "async") and t.is_id(k + 1, "function")):
             fn = k + 1 if t.is_id(k, "function") else k + 2

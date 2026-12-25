@@ -80,6 +80,7 @@ def _build(project: Path, feature: str, timeout: Optional[int]) -> int:
     command = res["command"]
     if res["ok"]:
         print(f"✓ ui-build: секции кадров ({', '.join(res['frames'])}) собраны, outputs на месте; `{command}` — exit 0.")
+        print(f"forge-ui-build-sha256={res['inputsDigest']}")
         return 0
     if res["timedOut"]:
         head = f"`{command}` не уложилась в {timeout} с и остановлена"

@@ -52,6 +52,13 @@ def family_names(frame: Dict[str, Any], track_dir: Path) -> List[str]:
         names.append(frame["raster"])
     if track_dir.is_dir():
         names += sorted(p.name for p in track_dir.iterdir() if p.name.startswith("goal.") and p.is_file())
+        from . import page_base
+        base = track_dir / "baseline"
+        archive = page_base.original_base(base)
+        if archive != base:
+            if archive is None or not archive.is_dir() or archive.is_symlink():
+                raise LayoutError("Не найден архив из baseline/migration.json. Восстанови его до добавления кадра.")
+            names.append(archive.name)
     out: List[str] = []
     for n in names:
         if n in TRACK_OWN or n in out:

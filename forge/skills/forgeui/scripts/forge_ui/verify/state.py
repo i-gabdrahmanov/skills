@@ -16,15 +16,15 @@ INV-C21, C24, C25, C33, G4, G11, F12, F15).
 `compare-summary.json` / `code-summary.json` ПАПКИ ИТЕРАЦИИ, дефекты — из `defects.json` и `code-defects.json` (измеренное выигрывает у кода по общему id);
 гейты `visualDiff` и `review`, `diffPercent` (проценты 0–100: 3.18 ≠ 0.0318), находки обзора и `reviewReport` — из `visual-diff.json` и `visual-review.json`
 (нет артефакта — `skipped`, как бы ни назвал гейт агент; `fail` у этих двух невозможен: дифф и обзор — сигнал, не вердикт); гейт `e2e` и его падения — из `e2e-summary.json` /
-`e2e-defects.json` (прогон `forge_ui_e2e_run`, 5.5; нет прогона — `skipped`, даже если агент записал `pass`). Агент добавляет только то, чего движок не знает: свои пункты vision / e2e в `defects`. Расхождение слов агента с фактом — в `warnings`, побеждает факт.
+`e2e-defects.json` и JUnit. Без прогона обязательных сценариев гейт остаётся открытым. Агент добавляет свои пункты vision / e2e в `defects`. Расхождения с фактами попадают в `warnings`.
 
 Правило clean (§14.9): блокируют только не-noise critical и major из зоны deterministic; vision не блокирует никогда; pre-existing
 (`standing: pre-existing` при `scope` change — 6.4; при scope page считается всё) не блокирует; регрессия блокирует; hard gate fail и перезахват — не clean; любой другой failed-гейт —
-не clean; skipped e2e/review не мешают; code fail блокирует (через блокирующие дефекты кода), skip — нет. Решения человека (`verify-decisions.json`)
+не clean. Пропущенные обязательные сценарии e2e блокируют clean, пропуск необязательного обзора допустим. Решения человека (`verify-decisions.json`)
 накладываются до расчёта: false_positive → noise (не блокирует), skip → declined (блокирует, но не переспрашивается).
 
 Пин захвата (4.9): первая записанная итерация закрепляет в `verify-state.json` рецепт открытия (actions, clipSelector…) и viewport из метаданных
-снимка. При записи ещё раз проверяем размер окна на случай заранее подготовленных итераций.
+снимка. При записи ещё раз проверяем весь рецепт и размер окна на случай заранее подготовленных итераций.
 
 Не проверено данными (боевых прогонов нет): порог «не лучше прошлой» для stall (число блокирующих; регресс — тоже stall); формат `reviewReport`
 (его закрепит 5.2); как слабая модель читает `unrecordedIterations`; `implementation` — только то, что даёт манифест (URL и dev-сервер — 4.9).
@@ -52,7 +52,7 @@ GATE_STATUS = ("pass", "fail", "skipped", "degraded")
 DECISIONS = ("clean", "fix_all", "fix_some", "stop")
 BLOCKING_SEVERITY = ("critical", "major")
 KEEP = ("id", "code", "layer", "severity", "zone", "element", "message", "coverage", "lifecycle", "noise", "declined", "standing", "scope", "source",
-        "decision", "designLink", "location", "rows", "rule", "prop", "design")
+        "decision", "designLink", "location", "rows", "rule", "prop", "design", "e2eFailure")
 MARK_KEEP = ("reported", "problem", "pin", "designPin", "side", "impl")     # ручная метка человека несёт в историю всю постановку и рамку (INV-C34)
 
 
@@ -121,12 +121,31 @@ def compact(h: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def _measurement_problem(directory: Path, measured: dict, frame: dict, e2e_digest: Optional[str] = None) -> Optional[str]:
+def reference_problem(directory: Path) -> Optional[str]:
+    """Сравнение с картинкой дизайна (goal) от пересъёмки эталона не зависит."""
+    if (directory / EV.REFERENCE_PENDING).exists():
+        for name, field in (("visual-diff.json", "against"), ("visual-review.json", "ground")):
+            path = directory / name
+            if path.exists() and (_json(path) or {}).get(field) != "goal":
+                return EV.RETAKE_REFERENCE
+    return None
+
+
+def _measurement_problem(directory: Path, measured: dict, frame: dict, e2e_digest: Optional[str] = None,
+                         *, pin: Optional[dict] = None, require_text_review: bool = True) -> Optional[str]:
     if (directory / EV.CAPTURE_PENDING).exists():
         return EV.RETAKE
+    if problem := reference_problem(directory):
+        return problem
     snapshot = _json(directory / "snapshot.json")
     comparison = _json(directory / "compare-summary.json")
     capture = (snapshot or {}).get("capture")
+    actual = IMPL.pin_of(capture)
+    if actual is not None:
+        drift = IMPL.pin_problems(pin, actual["recipe"], actual["viewport"])
+        if drift:
+            return ("Захват отличается от закреплённого (INV-C23): " + "; ".join(drift)
+                    + ". Верни закреплённые параметры и повтори forge_ui_screenshot и forge_ui_verify_compare")
     if comparison and comparison.get("status") in ("clean", "defects"):
         why = EV.truncation_problem(snapshot or {})
         if why:
@@ -142,6 +161,18 @@ def _measurement_problem(directory: Path, measured: dict, frame: dict, e2e_diges
             return "compare-summary.json: входы изменились — повтори forge_ui_screenshot и forge_ui_verify_compare"
         if snapshot is None or comparison.get("snapshotSha256") != EV.digest(snapshot):
             return "snapshot.json изменился после сравнения — повтори forge_ui_verify_compare"
+    if (require_text_review and isinstance(capture, dict) and capture.get("textReview")
+            and comparison and comparison.get("status") in ("clean", "defects")):
+        review = _json(directory / "visual-review.json") or {}
+        visible = review.get("visibleText") if (directory / "visual-review.md").is_file() else None
+        if not review:
+            proof = _json(directory / "text-visibility.json") or {}
+            actual = directory / "actual.png"
+            if proof and actual.is_file() and proof.get("actual") == TR.sha256_file(actual):
+                visible = proof.get("visibleText")
+        if not isinstance(visible, list) or any(key not in visible for key in capture["textReview"]):
+            return ("Видимость текста не подтверждена. Проверь указанные блоки через forge_ui_visual_review. "
+                    "Передай ID из textReview в review.visibleText. Если текст скрыт или обрезан, исправь страницу или область захвата и повтори съёмку.")
     code = _json(directory / "code-summary.json")
     if code and ("inputs" in code or "ledger" in code):
         if code.get("inputs") != measured or code.get("compareSha256") != EV.digest(comparison):
@@ -150,6 +181,8 @@ def _measurement_problem(directory: Path, measured: dict, frame: dict, e2e_diges
     if ((directory / "e2e.pending").exists()
             or (e2e and (e2e.get("inputs") != measured or EV.digest(e2e.get("planInputs")) != e2e_digest))):
         return "E2E не завершён или входы изменились — повтори forge_ui_e2e_run"
+    if e2e:
+        return EV.junit_problem(directory, e2e)
     return None
 
 
@@ -158,6 +191,7 @@ def open_iteration(root: Any, track: str, frame: Optional[str] = None) -> Dict[s
     cfg = CFG.load(root)["config"]
     state = load(paths["verifyState"], track, f["name"])
     history = state["history"]
+    pin = IMPL.active_pin(state, f)
     last_n = max((h["iteration"] for h in history), default=0)
     from .. import run as RUN
     unrecorded = EV.pending(paths["verify"], last_n, VerifyStateError)
@@ -184,7 +218,8 @@ def open_iteration(root: Any, track: str, frame: Optional[str] = None) -> Dict[s
             if (iteration_dir / "e2e-summary.json").is_file():
                 from . import e2e
                 e2e_digest = EV.digest(e2e.current_inputs(root, track))
-            next_step = _measurement_problem(iteration_dir, measured, f, e2e_digest) or next_step
+            next_step = (_measurement_problem(iteration_dir, measured, f, e2e_digest, pin=pin)
+                         or EV.visual_problem(paths, f, iteration_dir, _derive(iteration_dir, strict=False)) or next_step)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             next_step = f"Проверь входы итерации {number}: {exc}"
     goal = TR.raster_info(root, manifest, f["name"])
@@ -213,7 +248,6 @@ def open_iteration(root: Any, track: str, frame: Optional[str] = None) -> Dict[s
     from .. import run as RUN
     mode, mode_source = RUN.mode_of(root, track)
     impl = IMPL.resolve(manifest, f["name"], mode)
-    pin = IMPL.active_pin(state, f)
     target = RC.capture_target(track, f)
     if pin and pin["recipe"].get("clipSelector"):
         target = {"clipSelector": pin["recipe"]["clipSelector"]}
@@ -315,7 +349,7 @@ def _derive(iteration_dir: Path, *, strict: bool = True) -> Dict[str, Any]:
                 facts["defects"].append(dict(d, source="code", zone=d.get("zone") or "deterministic"))
     diff = _json(iteration_dir / "visual-diff.json")
     if diff is not None and isinstance(diff.get("diffPercent"), (int, float)) and not isinstance(diff["diffPercent"], bool):
-        facts["visualDiff"], facts["diffPercent"] = {"status": "pass"}, diff["diffPercent"]
+        facts["visualDiff"], facts["diffPercent"] = {"status": "pass", "visualInputs": diff.get("visualInputs")}, diff["diffPercent"]
     e2e = _json(iteration_dir / "e2e-summary.json")
     failures = (_json(iteration_dir / "e2e-defects.json") or {}).get("defects")
     if strict and any((iteration_dir / name).exists() for name in ("e2e-summary.json", "e2e-defects.json", "e2e-junit.xml")):
@@ -325,13 +359,16 @@ def _derive(iteration_dir: Path, *, strict: bool = True) -> Dict[str, Any]:
             raise VerifyStateError("e2e-summary.json и e2e-defects.json неполны или расходятся. Повтори forge_ui_e2e_run")
     if e2e is not None and e2e.get("status") in GATE_STATUS:
         facts["e2e"] = {"status": e2e["status"], **({"reason": e2e["reason"]} if e2e.get("reason") else {})}
+        for key in ("executedScenarios", "missingScenarios", "junitSha256"):
+            if key in e2e:
+                facts["e2e"][key] = e2e[key]
         have = {d["id"] for d in facts["defects"]}
         for d in failures if isinstance(failures, list) else []:
             if isinstance(d, dict) and isinstance(d.get("id"), str) and d["id"] not in have:
                 facts["defects"].append(dict(d, source="e2e", zone="e2e"))
     rev = _json(iteration_dir / "visual-review.json")
     if rev is not None and (iteration_dir / "visual-review.md").is_file():
-        facts["review"] = {"status": "pass"}
+        facts["review"] = {"status": "pass", "visualInputs": rev.get("visualInputs")}
         facts["reviewReport"] = {"mode": rev.get("mode"), "nothingFound": rev.get("nothingFound")}
         facts["visionDefects"] = [dict(d, source="review", zone="vision") for d in rev.get("defects") or [] if isinstance(d, dict) and isinstance(d.get("id"), str)]
     return facts
@@ -564,6 +601,14 @@ def record(root: Any, track: str, frame: Optional[str], iteration: Any, gates: A
             warnings.append("gates.e2e: записано «pass», а прогона e2e нет (forge_ui_e2e_run не вызывался) — записан skipped")
         elif given["e2e"]["status"] == "fail":
             warnings.append("gates.e2e: «fail» записан без прогона e2e (forge_ui_e2e_run не вызывался) — остаётся fail, причину назови в reason")
+        from . import e2e
+        try:
+            required = e2e.current_inputs(root, track)["required"]
+        except (OSError, ValueError) as exc:
+            raise VerifyStateError(f"Не удалось сверить план E2E. {exc}") from exc
+        if required:
+            gate_out["e2e"].update(missingScenarios=required, executedScenarios=[],
+                                   reason="Нет результата forge_ui_e2e_run для " + ", ".join(sc["id"] for sc in required))
     if diff_percent is not None and facts["diffPercent"] is None:
         warnings.append("diffPercent передан, а visual-diff.json в папке итерации нет (forge_ui_visual_diff не вызывался) — значение отброшено")
         diff_percent = None
@@ -582,8 +627,10 @@ def record(root: Any, track: str, frame: Optional[str], iteration: Any, gates: A
     if gate_out["code"]["status"] == "fail" and not code_blocking:
         gate_out["code"] = {"status": "pass", "reason": "блокирующих дефектов кода не осталось (noise / решения человека)"}
     e2e_defects = [d for d in merged if d.get("source") == "e2e"]
-    if gate_out["e2e"]["status"] == "fail" and e2e_defects and not any(is_blocking(d) for d in e2e_defects):
-        gate_out["e2e"] = {"status": "pass", "reason": "блокирующих падений e2e не осталось (noise / решения человека)"}
+    if gate_out["e2e"].get("missingScenarios"):
+        gate_out["e2e"]["status"] = "fail"
+    elif gate_out["e2e"]["status"] == "fail" and e2e_defects and not any(is_blocking(d) for d in e2e_defects):
+        gate_out["e2e"].update(status="pass", reason="блокирующих падений e2e не осталось (noise / решения человека)")
     failed = [n for n, g in gate_out.items() if g["status"] == "fail"]
     skipped_required = [n for n in ("compare",) if gate_out[n]["status"] == "skipped"]
     clean = not blocking and not failed and not skipped_required
@@ -623,26 +670,19 @@ def record(root: Any, track: str, frame: Optional[str], iteration: Any, gates: A
         if ids:
             rec[k] = ids
     pin = IMPL.active_pin(state, f)
-    if pin:
-        state["capture"] = pin
-    got_pin = IMPL.pin_of((_json(iteration_dir / "snapshot.json") or {}).get("capture"))
-    if got_pin is not None:
-        if "capture" not in state:
-            state["capture"] = got_pin                          # первая записанная итерация пинит рецепт и viewport на весь цикл
-        else:
-            drift = IMPL.pin_problems(state["capture"], got_pin["recipe"], got_pin["viewport"])
-            if state["capture"]["viewport"] != got_pin["viewport"]:
-                raise VerifyStateError("; ".join(drift) + ". Верни закреплённый viewport и повтори захват и сравнение этой итерации")
-            if drift:
-                warnings.append("захват этой итерации отличается от закреплённого прошлыми (INV-C23): " + "; ".join(drift))
     try:
-        rec["inputs"] = EV.stamp(root, manifest, f["name"], paths, loaded, with_e2e=facts["e2e"] is not None)
+        rec["inputs"] = EV.stamp(root, manifest, f["name"], paths, loaded, with_e2e=True)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         raise VerifyStateError(f"не удалось проверить состояние сборки и outputs: {e}") from e
     measured = {k: v for k, v in rec["inputs"].items() if k not in ("decisions", "e2e")}
-    problem = _measurement_problem(iteration_dir, measured, f, rec["inputs"].get("e2e"))
+    problem = _measurement_problem(iteration_dir, measured, f, rec["inputs"].get("e2e"), pin=pin, require_text_review=clean)
+    problem = problem or EV.visual_problem(paths, f, iteration_dir, gate_out)
     if problem:
         raise VerifyStateError(problem)
+    if pin is None:
+        pin = IMPL.pin_of((_json(iteration_dir / "snapshot.json") or {}).get("capture"))
+    if pin:
+        state["capture"] = pin
     history.append(rec)
     _write(paths["verifyState"], state)
     report_path = VR.write(root, manifest)
@@ -652,6 +692,8 @@ def record(root: Any, track: str, frame: Optional[str], iteration: Any, gates: A
                            "decisions": {"answered": {k: v for k, v in answered.items() if v}, "reported": [m["id"] for m in marks], "answeredElsewhere": loaded["elsewhere"],
                                          "unknown": dres["unknown"]},
                            "report": _rel(root, report_path), "stateRecorded": True}
+    if gate_out["e2e"].get("missingScenarios"):
+        out["missingScenarios"] = gate_out["e2e"]["missingScenarios"]
     if auto_dec is not None:
         out["decision"] = auto_dec["decision"]
         out["triage"] = {a: sum(1 for e in tri or [] if e["action"] == a) for a in TRIAGE_ACTIONS}

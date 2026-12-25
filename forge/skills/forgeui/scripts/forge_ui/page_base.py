@@ -38,6 +38,8 @@ import difflib
 import hashlib
 import json
 import re
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -51,6 +53,7 @@ DELTA_PREFIX = STS.DELTA_PREFIX
 SOURCES_DIR = "sources"
 SOURCES_INDEX = "sources.json"
 SNAPSHOT = "snapshot.json"
+MIGRATION = "migration.json"
 CHANGE_CODES = ("TEXT", "ORDER", "SLOT_MISSING", "SLOT_TEXT", "SLOT_TYPOGRAPHY", "SLOT_COLOR", "INVISIBLE")   # «что показано» изменилось
 STANDINGS = ("change", "pre-existing", "regression")
 LOCATION_KINDS = ("own", "inside", "ancestor")
@@ -111,7 +114,126 @@ def in_baseline(paths: Dict[str, Path], iteration_dir: Path) -> bool:
     return real == base or base in real.parents
 
 
-def capture_problem(root: Path, manifest: dict, f: dict, iteration_dir: Path) -> Optional[str]:
+def _old_rules(snap: dict) -> bool:
+    from .verify import evidence as EV
+    inputs = snap.get("inputs") if isinstance(snap, dict) else None
+    return not isinstance(inputs, dict) or inputs.get("verifyRules") != EV.VERIFY_RULES_VERSION
+
+
+_RESTORE_PAGE = "Подтвердить базу до изменений нельзя. Для повторного захвата восстанови исходную версию страницы."
+_INCOMPLETE = ("Подтвердить базу до изменений нельзя. Отсутствует или повреждён полный индекс sources.json "
+               "либо копии исходников. Восстанови исходную базу из резервной копии до повторного захвата.")
+
+
+def _source_problem(root: Path, base: Path, frame: dict, paths: dict) -> Optional[str]:
+    """До публикации индекса защищаем каждый доступный на момент снимка файл."""
+    from .verify import evidence as EV
+    snap, _ = _read_json(base / SNAPSHOT)
+    inputs = snap.get("inputs") if isinstance(snap, dict) else None
+    version = inputs.get("verifyRules") if isinstance(inputs, dict) else None
+    pins = inputs.get("pageSources") if isinstance(version, int) and 5 <= version <= EV.VERIFY_RULES_VERSION else None
+    sources = set(frame.get("sources") or [])
+    if pins is not None:
+        if not isinstance(pins, dict) or not pins:
+            return _INCOMPLETE
+        for rel, sha in pins.items():
+            if sha is None:  # опечатку или отсутствовавший файл можно исправить до пересъёмки
+                continue
+            try:
+                if rel not in sources or TR.sha256_file(root / rel) != sha:
+                    return "Входы базы изменились. " + _RESTORE_PAGE
+            except OSError:
+                return _RESTORE_PAGE
+        if not (base / SOURCES_INDEX).exists():
+            return None
+    index, _ = _read_json(base / SOURCES_INDEX)
+    entries = index.get("files") if isinstance(index, dict) else None
+    if not (base / SOURCES_INDEX).exists():
+        entries = []
+    if not sources or not isinstance(entries, list):
+        return _INCOMPLETE
+    indexed = []
+    for item in entries:
+        rel = item.get("path") if isinstance(item, dict) else None
+        if not isinstance(rel, str) or rel not in sources:
+            return _INCOMPLETE
+        sources.remove(rel)
+        indexed.append(rel)
+        try:
+            if TR.sha256_file(base / SOURCES_DIR / rel) != item.get("sha256"):
+                return _INCOMPLETE
+        except OSError:
+            return _INCOMPLETE
+        try:
+            if TR.sha256_file(root / rel) != item["sha256"]:
+                return _RESTORE_PAGE
+        except OSError:
+            return _RESTORE_PAGE
+    if sources and not pins:
+        # При обрыве на версии 4 до сборки остался общий отпечаток файлов.
+        # Восстановить неполную базу можно лишь при точном совпадении с ним.
+        if version != 4 or paths["buildState"].exists():
+            return _INCOMPLETE
+        try:
+            files = sorted(indexed or sources)
+            hashes = {}
+            expected = inputs.get("build")
+            if EV.outputs_digest(root, files, hashes=hashes) == expected:
+                return None
+            # До первого sources.json мог появиться ранее отсутствовавший файл.
+            # Проверяем каждый вариант с одним исключением, не меняя сам список для съёмки.
+            if not (base / SOURCES_INDEX).exists() and 1 < len(files) <= 64:
+                for i in range(len(files)):
+                    if EV.outputs_digest(root, files[:i] + files[i + 1:], hashes=hashes) == expected:
+                        return None
+        except (OSError, ValueError):
+            return _INCOMPLETE
+        if (base / SOURCES_INDEX).exists():
+            return _INCOMPLETE
+        return (_RESTORE_PAGE + " Если до создания sources.json добавились файлы, временно оставь в sources "
+                "только исходный состав. В baseline заверши forge_ui_screenshot, forge_ui_verify_compare и "
+                "forge_ui_code_compare. Затем верни полный список и повтори все три операции до сборки.")
+    return None
+
+
+def original_base(base: Path) -> Optional[Path]:
+    if not (base / MIGRATION).exists():
+        return base
+    migration, _ = _read_json(base / MIGRATION)
+    name = migration.get("backup") if isinstance(migration, dict) else None
+    if not isinstance(name, str) or not re.fullmatch(r"baseline-backup-[a-zA-Z0-9_-]+", name):
+        return None
+    return base.parent / name
+
+
+def _capture_of(snapshot: Any) -> Optional[dict]:
+    capture = snapshot.get("capture") if isinstance(snapshot, dict) else None
+    if isinstance(capture, dict) and capture.get("target", "implementation") == "implementation":
+        return capture
+    return None
+
+
+def original_url(base: Path) -> Optional[str]:
+    """Подтверждение переезда относится к исходной странице даже при незавершённом переносе."""
+    source = original_base(base)
+    snap = _read_json(source / SNAPSHOT)[0] if source else None
+    return (_capture_of(snap) or {}).get("url")
+
+
+def begin_migration(root: Path, paths: dict, frame: dict) -> Optional[Path]:
+    """Сохраняем даже первый незавершённый снимок. При повторе архив не заменяется."""
+    base = paths["baseline"]
+    if (base / MIGRATION).exists() or not (base / SNAPSHOT).exists():
+        return None
+    archive = Path(tempfile.mkdtemp(prefix="baseline-backup-", dir=base.parent))
+    shutil.copytree(base, archive, dirs_exist_ok=True, symlinks=True)
+    if problem := _source_problem(root, archive, frame, paths):
+        raise ValueError(problem)
+    _write(base / MIGRATION, {"backup": archive.name})
+    return archive
+
+
+def capture_problem(root: Path, manifest: dict, f: dict, iteration_dir: Path, *, requested: Optional[dict] = None) -> Optional[str]:
     """Папка итерации — база страницы? Тогда снимать можно только у правки страницы, ровно в `<кадр>/baseline` и до начала сборки.
     None — можно (или папка не база)."""
     paths = TR.frame_paths(Path(root), manifest, f["name"])
@@ -127,31 +249,54 @@ def capture_problem(root: Path, manifest: dict, f: dict, iteration_dir: Path) ->
     if not f.get("sources"):
         return ("у кадра нет sources: база снимается только у существующей страницы — сначала forge_ui_propose_sources, чтение кандидатов и "
                 "forge_ui_track_manifest(track, frame, set={sources, scope})")
-    if build_started(paths):
+    source = original_base(base)
+    if source is None:
+        return _INCOMPLETE
+    migrating = source != base
+    snap, _ = _read_json(source / SNAPSHOT)
+    old = TR.page_captured(f) and _old_rules(snap)
+    if not old and build_started(paths):
         return ("сборка кадра уже начата (в build-state есть секции не pending): база снимается только ДО правок кода — прежняя база остаётся, "
                 "проверка идёт в папку итерации из forge_ui_verify_state")
+    if old or migrating or (source / SNAPSHOT).exists() or (source / SOURCES_INDEX).exists():
+        if problem := _source_problem(root, source, f, paths):
+            return problem
+        if migrating:
+            if problem := _source_problem(root, base, f, paths):
+                return problem
+            if requested is None:
+                requested = _capture_of(_read_json(base / SNAPSHOT)[0])
+        if (requested is not None or migrating) and ((source / SNAPSHOT).exists() or old or migrating):
+            original = _capture_of(snap)
+            if not original or not original.get("url") or not requested or not requested.get("url"):
+                return "Не удалось проверить область захвата по snapshot.json → capture. Восстанови исходную базу."
+            return scope_problem(original, requested, f)
     return None
 
 
-def snapshot_sources(root: Path, f: dict, paths: Dict[str, Path]) -> Tuple[List[str], List[str]]:
-    """Копии файлов страницы — `baseline/sources/<путь>` и индекс `sources.json` {files: [{path, sha256, bytes}]}. → (скопированные, предупреждения)."""
-    root = Path(root)
+def snapshot_sources(root: Path, paths: Dict[str, Path], hashes: dict) -> List[str]:
+    """Проверяем все файлы до записи. Полный индекс публикуется последним, атомарно."""
     base = paths["baseline"]
     index: List[Dict[str, Any]] = []
-    warnings: List[str] = []
+    copies = {}
     from .verify import capture as CP
-    for rel in f.get("sources") or []:
+    for rel, expected in hashes.items():
         try:
             data = (root / rel).read_bytes()
         except OSError as e:
-            warnings.append(f"{rel}: не читается ({e.strerror or e}) — копии в базе нет")
-            continue
+            raise ValueError(f"{rel}: не читается ({e.strerror or e}). Исправь sources и повтори съёмку базы") from e
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError(_RESTORE_PAGE)
+        copies[rel] = data
+        index.append({"path": rel, "sha256": expected, "bytes": len(data)})
+    for rel, data in copies.items():
         dst = base / SOURCES_DIR / rel
+        if dst.is_file() and TR.sha256_file(dst) == hashes[rel]:
+            continue
         dst.parent.mkdir(parents=True, exist_ok=True)
         CP._atomic_write(dst, data)
-        index.append({"path": rel, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)})
     _write(base / SOURCES_INDEX, {"files": index})
-    return [x["path"] for x in index], warnings
+    return list(copies)
 
 
 def read_copies(paths: Dict[str, Path]) -> Tuple[Dict[str, str], List[str]]:
@@ -188,30 +333,39 @@ def scope_problem(base: dict, current: dict, frame: dict) -> Optional[str]:
         fields.append("viewport")
     if (base.get("url") != current.get("url")
             and frame.get("baselineUrlChange") != {"from": base.get("url"), "to": current.get("url")}):
-        fields.append("URL")
+        fields.append("URL без точного подтверждения baselineUrlChange {from, to}")
     if fields:
         return f"База и реализация сняты с разными параметрами ({', '.join(fields)}). Сними реализацию с параметрами базы"
     return None
 
 
-def load_snapshot(paths: Dict[str, Path], manifest: dict, frame: dict) -> Tuple[Optional[dict], Optional[dict], Optional[str]]:
+def load_snapshot(paths: Dict[str, Path], manifest: dict, frame: dict, *, root: Optional[Path] = None,
+                  completing: bool = False) -> Tuple[Optional[dict], Optional[dict], Optional[str]]:
     """(снимок базы, модель страницы, причина)."""
     from .verify import impl_model as IM
     from .verify import evidence as EV
     if (paths["baseline"] / EV.CAPTURE_PENDING).exists():
         return None, None, EV.RETAKE
+    if not completing and (paths["baseline"] / MIGRATION).exists():
+        return None, None, "Перенос базы не завершён. Выполни forge_ui_verify_compare и forge_ui_code_compare в baseline."
     snap, why = _read_json(paths["baseline"] / SNAPSHOT)
     if snap is None:
         return None, None, f"снимка страницы в базе нет ({SNAPSHOT}: {why}) — forge_ui_screenshot в baseline"
-    capture = snap.get("capture", {}) if isinstance(snap, dict) else {}
+    capture = _capture_of(snap)
     url = TR.implementation_url(manifest, frame["name"])
-    original = capture.get("url") if isinstance(capture, dict) else None
+    original = (capture or {}).get("url")
     if url and original and original != url:
         if frame.get("baselineUrlChange") != {"from": original, "to": url}:
             return snap, None, (f"URL базы отличается от манифеста. Верни адрес {original} в forge_ui_track_manifest. "
                                 "При постоянном переезде подтверди у пользователя, что это та же страница, и передай для кадра "
                                 f"set={{baselineUrlChange: {{from: {original!r}, to: {url!r}}}}}. Сохрани базу до правок.")
         url = original
+    if _old_rules(snap):
+        reason = "База страницы снята по устаревшим или неизвестным правилам проверки. "
+        if root is not None and (problem := _source_problem(root, paths["baseline"], frame, paths)):
+            return snap, None, reason + problem
+        return snap, None, reason + ("На исходной странице повтори forge_ui_screenshot, forge_ui_verify_compare "
+                                     "и forge_ui_code_compare в baseline. Старая база сохранится рядом с ней.")
     why = EV.target_problem(url, frame, capture)
     if why:
         if build_started(paths):
@@ -304,7 +458,7 @@ def analyze(root: Any, manifest: dict, frame_name: str, design_env: Optional[dic
             env = C.read_canonical(paths["canonical"])
         except (C.CanonError, OSError, RecursionError) as e:
             return _unavailable(out, f"канона кадра нет или он не читается ({str(e)[:120]}) — forge_ui_normalize")
-    snap, model, why = load_snapshot(paths, manifest, f)
+    snap, model, why = load_snapshot(paths, manifest, f, root=root)
     if model is None:
         return _unavailable(out, str(why))
     d_root, i_root = env["root"], model["root"]

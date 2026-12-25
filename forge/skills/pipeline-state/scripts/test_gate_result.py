@@ -16,6 +16,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 UPDATE = HERE / "update.py"
@@ -391,6 +392,59 @@ class TestRecordGate(unittest.TestCase):
 
 
 class TestGateResultCheck(unittest.TestCase):
+    def test_ui_design_and_build_require_current_evidence(self):
+        scripts = HERE.parents[1] / "forgeui" / "scripts"
+        with mock.patch.object(sys, "path", [str(scripts), *sys.path]):
+            import test_plan_contract as design
+            import test_ui_gate_build as build
+
+        for step, fixture in (("ui-design", design), ("ui-build", build)):
+            with self.subTest(step=step), mock.patch.object(sys.modules[__name__], "FEATURE", fixture.TRACK):
+                world = fixture.Gate()
+                world.setUp()
+                self.addCleanup(world.doCleanups)
+                if step == "ui-design":
+                    world.signed_world()
+                else:
+                    world.built()
+                tmp = world.root
+                _make_manifest(tmp, "forgeui", [step])
+                _write_origin(tmp, step, "forgeui")
+                gate = (f'"{Path(sys.executable).as_posix()}" -X utf8 "{scripts.as_posix()}/ui_gate.py" '
+                        f'{step[3:]} --project "{tmp.as_posix()}" --feature {FEATURE}')
+                recorded = _record(tmp, step, "--cmd", gate, skill="forgeui")
+                self.assertEqual(recorded.returncode, 0, recorded.stderr)
+                if step == "ui-design":
+                    world.set_url(None)
+                else:
+                    world.marker().unlink()
+                    output = tmp / "src/modules/orders/P1.tsx"
+                    original = output.read_bytes()
+                    output.write_bytes(original + b"export const changed = true;")
+                stale = _close(tmp, step, "forgeui")
+                self.assertNotEqual(stale.returncode, 0)
+                if step == "ui-design":
+                    world.set_url()
+                else:
+                    output.write_bytes(original)
+                fresh = _close(tmp, step, "forgeui")
+                self.assertEqual(fresh.returncode, 0, fresh.stderr)
+                if step == "ui-build":
+                    self.assertFalse(world.marker().exists(), "завершение шага не запускает сборку повторно")
+
+    def test_ui_verify_rechecks_the_track_when_closing(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            skill, step = "forgeui", "ui-verify"
+            _make_manifest(tmp, skill, [step])
+            _write_origin(tmp, step, skill)
+            gate = _stub_gate(tmp, "ui_gate.py") + " verify"
+            recorded = _record(tmp, step, "--cmd", gate, skill=skill)
+            self.assertEqual(recorded.returncode, 0, recorded.stderr)
+            closed = _close(tmp, step, skill)
+            self.assertNotEqual(closed.returncode, 0)
+            self.assertIn("трек", closed.stderr)
+
     def test_close_without_artifact_blocked(self):
         with tempfile.TemporaryDirectory() as d:
             tmp = Path(d); _make_manifest(tmp); _write_origin(tmp, "fix-green")

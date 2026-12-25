@@ -175,10 +175,14 @@ def collect(root: Any, track: str, frame: Optional[str], iteration_dir: Path) ->
         raise ReportError(f"iterationDir: папка итерации лежит под «verify» (или «baseline») кадра, а не «{iteration_dir}»")
     if (iteration_dir / EV.CAPTURE_PENDING).exists():
         raise ReportError(EV.RETAKE)
+    if problem := ST.reference_problem(iteration_dir):
+        raise ReportError(problem)
     if not (iteration_dir / "actual.png").is_file():
         raise ReportError("в папке итерации нет actual.png: сначала forge_ui_screenshot в эту папку")
     summary = _json(iteration_dir / "compare-summary.json") or {}
     facts = ST._derive(iteration_dir, strict=False)  # неполную итерацию можно осмотреть до записи
+    if problem := EV.visual_problem(paths, f, iteration_dir, facts):
+        raise ReportError(problem)
     defects = facts["defects"] + [d for d in facts.get("visionDefects", []) if d["id"] not in {x["id"] for x in facts["defects"]}]
     decision_bases = {str(path.resolve()): DEC.file_version(path) for _, path in DEC.paths(root, manifest, f["name"])}
     try:
@@ -196,7 +200,8 @@ def collect(root: Any, track: str, frame: Optional[str], iteration_dir: Path) ->
         summary["fidelity"] = None  # The stored score predates the current review.
         summary["counts"] = dict(summary.get("counts") or {}, blocking=len(blocking_after))
         summary["nextStep"] = "Решения изменились: повторите сравнение для пересчёта fidelity."
-    ground = "goal" if (f.get("raster") and paths["raster"].is_file()) else ("reference" if (iteration_dir / "reference.png").is_file() else None)
+    has_ref = (iteration_dir / "reference.png").is_file() and not (iteration_dir / EV.REFERENCE_PENDING).exists()
+    ground = "goal" if (f.get("raster") and paths["raster"].is_file()) else ("reference" if has_ref else None)
     design_path = paths["raster"] if ground == "goal" else (iteration_dir / "reference.png" if ground else None)
     snap = _json(iteration_dir / "snapshot.json") or {}
     clip = (snap.get("capture") or {}).get("clip") or {}
@@ -238,7 +243,7 @@ def collect(root: Any, track: str, frame: Optional[str], iteration_dir: Path) ->
             "gates": {"compare": summary.get("status"), "code": code_summary.get("status") or (stored_gates.get("code") or {}).get("status"),
             "visualDiff": "pass" if diff else (stored_gates.get("visualDiff") or {}).get("status"),
             "review": "pass" if review else (stored_gates.get("review") or {}).get("status"),
-            "e2e": e2e_summary.get("status") or (stored_gates.get("e2e") or {}).get("status")}}
+            "e2e": (stored_gates.get("e2e") or {}).get("status") or e2e_summary.get("status")}}
 
 
 CSS = """:root{--bg:#fff;--fg:#1c1c24;--mut:#6b6b7a;--line:#d9d9e3;--card:#f6f6fa;--crit:#c62828;--maj:#d9730d;--min:#6b6b7a;--ok:#2e7d32;--pin:#d81b60;--acc:#3a5bd9}

@@ -133,6 +133,49 @@ def run_command(command: str, cwd: Path, timeout: int) -> Dict[str, Any]:
     return {"exit": code, "timedOut": timed_out, "tail": tail}
 
 
+def _project_inputs(root: Path) -> dict:
+    """У произвольной команды нет полного графа импортов. Включаем и новые файлы вне Git."""
+    from .sources import SKIP_DIRS
+
+    def unreadable(exc):
+        raise exc
+
+    files = {}
+    for parent, dirs, names in os.walk(root, onerror=unreadable):
+        directory = Path(parent)
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and d != "npm-cache"]
+        for name in names:
+            if name.endswith((".tsbuildinfo", ".pyc")):
+                continue
+            path = directory / name
+            if path.is_symlink():
+                path.resolve().relative_to(root.resolve())
+            if path.is_file():
+                files[path.relative_to(root).as_posix()] = TR.sha256_file(path)
+    return files
+
+
+def inputs_digest(root: Path, track: str, command: Optional[str] = None) -> str:
+    """Отпечаток сборки для сверки при закрытии шага без запуска buildCommand."""
+    from . import plan_contract as PC
+    from .verify import evidence as EV
+
+    manifest = TR.load(root, track)
+    if command is None:
+        command, why = build_command(root)
+        if why:
+            raise ValueError(why)
+    if not manifest or not manifest.get("frames"):
+        raise ValueError(f"Нет кадров трека «{track}»")
+    frames = []
+    for frame in manifest["frames"]:
+        paths = TR.frame_paths(root, manifest, frame["name"])
+        frames.append([frame["name"], TR.sha256_file(paths["plan"]),
+                       EV.build_digest(root, paths, manifest, frame)])
+    lock = PC.lock_path(root, track)
+    return EV.digest([track, command, frames, TR.sha256_file(lock) if lock.is_file() else None, _project_inputs(root)])
+
+
 def check(root: Any, track: str, timeout: int = DEFAULT_TIMEOUT) -> Dict[str, Any]:
     """Гейт целиком. → {ok, problems: [...], command, exit, timedOut, tail, frames}. Команда запускается, только если секции готовы
     и она задана; ничего, кроме побочных эффектов самой команды, на диск не пишется."""
@@ -145,7 +188,15 @@ def check(root: Any, track: str, timeout: int = DEFAULT_TIMEOUT) -> Dict[str, An
                            "frames": frame_names(root, track)[0]}
     if problems:
         return out
-    ran = run_command(command or "", root, timeout)
-    out.update(ran)
-    out["ok"] = ran["exit"] == 0
+    try:
+        before = inputs_digest(root, track, command)
+        ran = run_command(command or "", root, timeout)
+        out.update(ran)
+        if ran["exit"] == 0:
+            if before != inputs_digest(root, track):
+                problems.append("Входы изменились во время сборки. Повтори гейт ui-build.")
+            else:
+                out.update(ok=True, inputsDigest=before)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        problems.append(f"Не удалось проверить входы сборки. {exc}")
     return out

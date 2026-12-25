@@ -38,6 +38,7 @@
   var MAX_VISITED = 20000;    // элементов, которые мы вообще трогаем
   var MAX_DEPTH = 120;
   var MAX_TEXT = 2000;
+  var EXTRA_TEXT = 65536;     // общий запас для длинных строк, чтобы не умножать его на MAX_NODES
   var MAX_CHAIN = 6;
   var SKIP = { script: 1, style: 1, link: 1, meta: 1, title: 1, noscript: 1, template: 1, head: 1, base: 1, datalist: 1 };
   var FORM_LEAF = { input: 1, textarea: 1, select: 1 };
@@ -300,6 +301,125 @@
   }
 
   // ── текст ──────────────────────────────────────────────────────────────────
+  // Храним ссылки только до следующего снимка. Подсветка диапазонов меняет
+  // отрисовку глифов без удаления текста и сдвига соседних строк.
+  var textRuns = new Map(), maskSheet = null, maskedInputs = new Map();
+
+  // У input нет доступного текстового узла. Для простого однострочного значения
+  // измеряем ширины с тем же шрифтом. Сложную раскладку оставляем для обзора.
+  function inputRects(el, segments) {
+    var cs = getComputedStyle(el), r = el.getBoundingClientRect();
+    if (el.localName !== "input" || el.type !== "text" || el.scrollLeft ||
+        cs.direction !== "ltr" || cs.writingMode !== "horizontal-tb" || cs.textTransform !== "none" ||
+        cs.transform !== "none" || cs.textIndent !== "0px" || !/^(start|left|center|right|end)$/.test(cs.textAlign) ||
+        el.value.length > 512 || !cs.font || cs.webkitTextSecurity !== "none") return null;
+    var ctx = document.createElement("canvas").getContext("2d");
+    ctx.font = cs.font;
+    ctx.letterSpacing = cs.letterSpacing;
+    ctx.wordSpacing = cs.wordSpacing;
+    var x = r.left + parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft);
+    var space = r.right - parseFloat(cs.borderRightWidth) - parseFloat(cs.paddingRight) - x - ctx.measureText(el.value).width;
+    if (space < 0) return null;
+    if (cs.textAlign === "center") x += space / 2;
+    if (/^(right|end)$/.test(cs.textAlign)) x += space;
+    var rects = [], left = x;
+    for (var part of segments) {
+      var right = x + ctx.measureText(el.value.slice(0, part.index + part.segment.length)).width;
+      if (/\S/.test(part.segment)) rects.push({left: left, right: right, top: r.top, bottom: r.bottom});
+      left = right;
+    }
+    return rects;
+  }
+
+  // Метрики canvas заданы в CSS-пикселях до трансформаций. При поворотах,
+  // перспективе и размытии по прямоугольнику нельзя уверенно оценить глиф.
+  function textScale(element) {
+    var x = 1, y = 1;
+    for (var el = element; el; el = el.parentElement) {
+      var cs = getComputedStyle(el);
+      if (/blur\(|url\(/.test(cs.filter) || (cs.rotate && cs.rotate !== "none")) return null;
+      if (cs.transform !== "none") {
+        var m = new DOMMatrixReadOnly(cs.transform);
+        if (!m.is2D || m.b || m.c || m.a <= 0 || m.d <= 0) return null;
+        x *= m.a;
+        y *= m.d;
+      }
+      if (cs.scale && cs.scale !== "none") {
+        var scale = cs.scale.split(" ").map(Number);
+        x *= scale[0];
+        y *= scale.length > 1 ? scale[1] : scale[0];
+      }
+    }
+    return {x: x, y: y};
+  }
+
+  function maskText(ids, clip) {
+    var applied = {}, budget = 8192;
+    if (!Intl.Segmenter) return applied;
+    var segmenter = new Intl.Segmenter(undefined, {granularity: "grapheme"});
+    var mask = CSS.highlights && window.Highlight && document.adoptedStyleSheets ? new Highlight() : null;
+    var dx = clip ? window.scrollX - clip.x : 0, dy = clip ? window.scrollY - clip.y : 0;
+    ids.forEach(function (id) {
+      var run = textRuns.get(id);
+      if (!run || !run.isConnected) return;
+      var field = run.nodeType === 1, value = field ? run.value : run.data;
+      if (!value || value.length > budget) return;
+      budget -= value.length;
+      var scale = textScale(field ? run : run.parentElement);
+      if (!scale) return;
+      var segments = segmenter.segment(value), rects = [];
+      if (field) {
+        rects = inputRects(run, segments);
+        if (!rects || !rects.length) return;
+        maskedInputs.set(run, run.getAttribute("style"));
+        run.style.setProperty("-webkit-text-fill-color", "transparent", "important");
+        run.style.setProperty("text-shadow", "none", "important");
+      } else {
+        // Highlight не убирает заливку background-clip:text.
+        if (!mask || getComputedStyle(run.parentElement).backgroundClip.includes("text")) return;
+        var range = document.createRange();
+        for (var part of segments) {
+          if (!/\S/.test(part.segment)) continue;
+          range.setStart(run, part.index);
+          range.setEnd(run, part.index + part.segment.length);
+          rects.push(range.getBoundingClientRect());
+        }
+        if (!rects.length) return;
+        range.selectNodeContents(run);
+        mask.add(range);
+      }
+      // Высота строки и поля ввода может быть намного больше высоты самих букв.
+      var ctx = document.createElement("canvas").getContext("2d");
+      var style = getComputedStyle(field ? run : run.parentElement);
+      ctx.font = style.font || style.fontWeight + " " + style.fontSize + " " + style.fontFamily;
+      var glyphs = Array.from(segments).filter(part => /\S/.test(part.segment));
+      applied[id] = rects.map(function (r, i) {
+        var m = ctx.measureText(glyphs[i].segment);
+        return [Math.round(r.left + dx), Math.floor(r.top + dy), Math.round(r.right + dx), Math.ceil(r.bottom + dy),
+                (m.actualBoundingBoxAscent + m.actualBoundingBoxDescent) * scale.y,
+                (m.actualBoundingBoxLeft + m.actualBoundingBoxRight) * scale.x];
+      });
+    });
+    if (!mask || !mask.size) return applied;
+    maskSheet = new CSSStyleSheet();
+    maskSheet.replaceSync("::highlight(forge-ui-text-probe){color:transparent!important;" +
+      "-webkit-text-fill-color:transparent!important;-webkit-text-stroke-color:transparent!important;text-shadow:none!important}");
+    document.adoptedStyleSheets.push(maskSheet);
+    CSS.highlights.set("forge-ui-text-probe", mask);
+    return applied;
+  }
+  function unmaskText() {
+    maskedInputs.forEach(function (style, el) {
+      if (style === null) el.removeAttribute("style");
+      else el.setAttribute("style", style);
+    });
+    maskedInputs.clear();
+    if (!maskSheet) return;
+    CSS.highlights.delete("forge-ui-text-probe");
+    document.adoptedStyleSheets = document.adoptedStyleSheets.filter(function (s) { return s !== maskSheet; });
+    maskSheet = null;
+  }
+
   function cleanText(raw, cs) {
     var ws = cs.whiteSpace || "normal";
     if (ws === "pre" || ws === "pre-wrap" || ws === "break-spaces") return raw;
@@ -307,7 +427,14 @@
     return raw.replace(/[ \t\n\r\f]+/g, " ").trim();
   }
   function capText(s, ctx) {
-    if (s.length > MAX_TEXT) { ctx.truncated.text++; return s.slice(0, MAX_TEXT); }
+    if (s.length <= MAX_TEXT) return s;
+    var extra = s.length - MAX_TEXT;
+    if (extra > ctx.extraText) {
+      ctx.truncated.text++;
+      // Не разрываем суррогатную пару на границе диагностического префикса.
+      return s.slice(0, MAX_TEXT).replace(/[\uD800-\uDBFF]$/, "");
+    }
+    ctx.extraText -= extra;
     return s;
   }
   function runBox(node, sx, sy) {
@@ -359,7 +486,8 @@
   function build(sx, sy) {
     return function (rootEl, opts) {
       var ctx = {
-        count: 0, visited: 0, stamps: {}, bgImages: 0, hiddenText: 0,
+        count: 0, visited: 0, stamps: {}, bgImages: 0, hiddenText: 0, extraText: EXTRA_TEXT,
+        clipped: false, content: false,
         truncated: { nodes: false, depth: false, text: 0 },
         react: { fibers: 0, named: 0, minified: 0 }, families: {}
       };
@@ -383,30 +511,47 @@
         return n;
       }
 
-      function textNodeFor(run, parentCs, parentPath, childIdx, hidden) {
+      function textNodeFor(run, parentCs, parentPath, childIdx, hidden, clip) {
         if (hidden) return null;
         var text = cleanText(run.data, parentCs);
         if (!text) return null;
         var box = runBox(run, sx, sy);
         if (!box) { ctx.hiddenText++; return null; }
+        if (!intersects(box, clip, sx, sy)) {
+          ctx.clipped = true;
+          ctx.hiddenText++;
+          return null;
+        }
+        ctx.content = true;
         if (ctx.count >= MAX_NODES) { ctx.truncated.nodes = true; return null; }
         ctx.count++;
         var f = fontOf(parentCs);
         if (f.family) ctx.families[f.family] = (ctx.families[f.family] || 0) + text.length;
         var n = { id: "dom:" + parentPath + "#" + childIdx, kind: "text", tag: "#text", box: box, size: { w: box.w, h: box.h },
                   text: capText(text, ctx), font: f, color: color(parentCs.color).hex };
+        textRuns.set(n.id, run);
         return n;
       }
 
-      function visit(el, path, depth) {
+      function visit(el, path, depth, clip) {
         if (ctx.visited >= MAX_VISITED) { ctx.truncated.nodes = true; return null; }
         ctx.visited++;
         var tag = el.localName;
         if (SKIP[tag]) return null;
         var cs = getComputedStyle(el);
         if (cs.display === "none") return null;
+        if (filterHidden(cs)) {
+          ctx.clipped = true;
+          return null;
+        }
+        // Внутри обрезанного контейнера может быть видимый диалог вне потока.
+        if (el !== rootEl && (cs.position === "absolute" || cs.position === "fixed")) {
+          clip = ancestorClip(el, opts.bounds).clip;
+        }
+        if (clip) clip = clipRegion(el, cs, clip);
+        if (!clip) ctx.clipped = true;
         if (ctx.count >= MAX_NODES) { ctx.truncated.nodes = true; return null; }
-        var hidden = cs.visibility !== "visible";
+        var hidden = !clip || cs.visibility !== "visible";
         var box = elementBox(el, sx, sy);
         var comps = componentsOf(el, ctx);
         var node;
@@ -414,6 +559,7 @@
         // svg — одной нодой, внутрь не идём
         if (tag === "svg" && el.namespaceURI === "http://www.w3.org/2000/svg") {
           if (hidden || (!box.w && !box.h)) return null;
+          ctx.content = true;
           node = mk(path, "vector", el, box);
           var sv = styleOf(cs, box.w, box.h); if (sv.style && sv.style.opacity !== undefined) node.style = { opacity: sv.style.opacity };
           if (comps) node.components = comps;
@@ -424,6 +570,7 @@
 
         if (REPLACED[tag]) {
           if (hidden || (!box.w && !box.h)) return null;
+          ctx.content = true;
           node = mk(path, tag === "iframe" ? "frame" : "image", el, box);
           var sr = styleOf(cs, box.w, box.h); if (sr.style) node.style = sr.style;
           var ar = attrsOf(el); if (ar) node.attrs = ar;
@@ -435,11 +582,12 @@
         var st = hidden ? { style: null, paint: false, bgImage: false } : styleOf(cs, box.w, box.h);
 
         if (FORM_LEAF[tag]) {
-          if (hidden && !box.w && !box.h) return null;
+          if (!clip || (hidden && !box.w && !box.h)) return null;
+          if (!hidden) ctx.content = true;
           node = mk(path, "frame", el, box);
           if (st.style) node.style = st.style;
           var ft = capText(formText(el), ctx);
-          if (ft) { node.text = ft; node.font = fontOf(cs); node.color = color(cs.color).hex; }
+          if (ft) { node.text = ft; node.font = fontOf(cs); node.color = color(cs.color).hex; textRuns.set(node.id, el); }
           var af = attrsOf(el); if (af) node.attrs = af;
           if (comps) node.components = comps;
           stamp(el, node.id);
@@ -456,10 +604,10 @@
             if (c.nodeType === 1) {
               rawElems++;
               var elIdx = Array.prototype.indexOf.call(el.children, c);
-              var k = visit(c, path + "." + elIdx, depth + 1);
+              var k = visit(c, path + "." + elIdx, depth + 1, clip);
               if (k) kids.push(k);
             } else if (c.nodeType === 3) {
-              var tn = textNodeFor(c, cs, path, i, hidden);
+              var tn = textNodeFor(c, cs, path, i, hidden, clip);
               if (tn) { kids.push(tn); runs++; }
             }
           }
@@ -471,6 +619,7 @@
           var run = kids[0];
           ctx.count--;                                        // кусок текста свернулся в узел элемента: mk() посчитает его заново
           node = mk(path, "text", el, box);
+          textRuns.set(node.id, textRuns.get(run.id));
           node.text = run.text; node.font = run.font; node.color = run.color;
           if (st.style && st.style.opacity !== undefined) node.style = { opacity: st.style.opacity };
           var at = attrsOf(el); if (at) node.attrs = at;
@@ -513,7 +662,7 @@
 
       var root = null;
       if (rootEl) {
-        var tree = visit(rootEl, elementIndexPath(rootEl), 0);
+        var tree = visit(rootEl, elementIndexPath(rootEl), 0, opts.clip);
         root = tree;
       }
       return { root: root, ctx: ctx };
@@ -521,14 +670,60 @@
   }
 
   // ── публичное: snapshot ────────────────────────────────────────────────────
-  function transparentRoot(el) {
-    for (var node = el; node; node = node.parentElement) {
-      if (fin(getComputedStyle(node).opacity, 1) === 0) return true;
+  function filterHidden(cs) {
+    return /(?:^|\s)opacity\(\s*0(?:\.0+)?%?\s*\)/i.test(cs.filter);
+  }
+
+  function intersects(box, clip, sx, sy) {
+    var x = box.x - sx, y = box.y - sy;
+    return x < clip.right && x + box.w > clip.left && y < clip.bottom && y + box.h > clip.top;
+  }
+
+  // Пересекаем реальные границы отсечения. Размер самого потомка при этом может остаться ненулевым.
+  function clipRegion(el, cs, parent, skipOverflow) {
+    var x = !skipOverflow && cs.overflowX !== "visible", y = !skipOverflow && cs.overflowY !== "visible";
+    var inset = /^inset\(([^)]+)\)/.exec(cs.clipPath);
+    if ((!x && !y && !inset) || cs.display === "contents") return parent;
+    var r = el.getBoundingClientRect();
+    var left = x ? Math.max(parent.left, r.left) : parent.left;
+    var top = y ? Math.max(parent.top, r.top) : parent.top;
+    var bottom = y ? Math.min(parent.bottom, r.bottom) : parent.bottom;
+    var right = x ? Math.min(parent.right, r.right) : parent.right;
+    if (inset) {
+      var v = inset[1].split(" round ")[0].trim().split(/\s+/);
+      function offset(s, size) { return s.endsWith("%") ? parseFloat(s) * size / 100 : parseFloat(s); }
+      if (v.every(function (s) { return /^-?[\d.]+(px|%)$/.test(s); })) {
+        top = Math.max(top, r.top + offset(v[0], r.height));
+        right = Math.min(right, r.right - offset(v[1] || v[0], r.width));
+        bottom = Math.min(bottom, r.bottom - offset(v[2] || v[0], r.height));
+        left = Math.max(left, r.left + offset(v[3] || v[1] || v[0], r.width));
+      }
     }
-    return false;
+    return left < right && top < bottom ? { left: left, right: right, top: top, bottom: bottom } : null;
+  }
+
+  // Между позиционированным блоком и его содержащим блоком overflow предков не действует.
+  // У fixed относительно окна offsetParent равен null. Прозрачность и clip-path действуют и там.
+  function ancestorClip(el, bounds) {
+    var clip = bounds, outsideFlow = false, containingBlock = null;
+    for (var node = el; node; node = node.parentElement) {
+      var cs = getComputedStyle(node);
+      if (fin(cs.opacity, 1) === 0 || filterHidden(cs)) return { rootTransparent: true };
+      if (node === containingBlock) outsideFlow = false;
+      if (node !== el) {
+        clip = clipRegion(node, cs, clip, outsideFlow);
+        if (!clip) return { rootClipped: true };
+      }
+      if (!outsideFlow && (cs.position === "absolute" || cs.position === "fixed")) {
+        outsideFlow = true;
+        containingBlock = node.offsetParent;
+      }
+    }
+    return { clip: clip, bounds: bounds };
   }
 
   function snapshot(opts) {
+    textRuns.clear();
     opts = opts || {};
     var rootEl = null, rootMissing = false;
     if (opts.rootSelector) {
@@ -537,13 +732,17 @@
     } else {
       rootEl = document.body;
     }
-    if (transparentRoot(rootEl)) return JSON.stringify({ rootTransparent: true });
+    var bounds = opts.rootSelector && rootEl ? rootEl.getBoundingClientRect() :
+      { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
+    var region = ancestorClip(rootEl, bounds);
+    if (!region.clip) return JSON.stringify(region);
     var sx = fin(window.pageXOffset), sy = fin(window.pageYOffset);
     var built;
     mut.muted = true;                                  // проба line-height временно кладёт элемент в документ — это не «DOM меняется»
-    try { built = build(sx, sy)(rootEl, opts); }
+    try { built = build(sx, sy)(rootEl, region); }
     finally { if (mut.observer) mut.observer.takeRecords(); mut.muted = false; }
     var ctx = built.ctx;
+    if (ctx.clipped && !ctx.content) return JSON.stringify({ rootClipped: true });
     var de = document.documentElement;
     var react = { found: ctx.react.named > 0, fibers: ctx.react.fibers, named: ctx.react.named, minified: ctx.react.minified };
     var fams = Object.keys(ctx.families).sort(function (a, b) { return ctx.families[b] - ctx.families[a] || (a < b ? -1 : 1); });
@@ -743,6 +942,7 @@
   }
 
   return {
+    maskText: maskText, unmaskText: unmaskText,
     version: VERSION, install: install, poll: poll, snapshot: snapshot, locate: locate, gone: gone, focus: focus,
     selectOption: selectOption, scrollTo: scrollToSel, html: html, fonts: fonts
   };

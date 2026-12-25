@@ -324,11 +324,10 @@ def _record_capture(root: Path, track: str, frame: str) -> Dict[str, Any]:
     """`baseline {kind: page}` в манифест (пропуск базы, если был, снимается: база есть)."""
     m = TR.load(root, track)
     f = TR.get_frame(m, frame)
-    changed = not TR.page_captured(f) or "baselineSkip" in f or "baselineUrlChange" in f
+    changed = not TR.page_captured(f) or "baselineSkip" in f
     if changed:
         f["baseline"] = {"kind": "page"}
         f.pop("baselineSkip", None)
-        f.pop("baselineUrlChange", None)
         TR.save(root, m)
     return {"recorded": True, "written": changed, "baseline": {"kind": "page"}}
 
@@ -440,6 +439,9 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path) -> Dic
                                    "nextStep", "gates", "ds", "degraded", "tolerances", "unverified", "dismissals", "pairs", "defectIds",
                                    "designUrlTemplate", "decisions", "state", "baseline", "page")}
     summary.update(track=track, frame=f["name"], capture=cap, files=out_files, declaredNoise=sorted(d["id"] for d in rep["defects"] if d.get("noise")))
+    if capture.get("textReview") and not capturing:
+        cap["textReview"] = capture["textReview"]
+        summary["nextStep"] = "Проверь видимость текста через forge_ui_visual_review до записи чистой итерации. " + summary["nextStep"]
     captured = None
     if capturing and rep["status"] in ("clean", "defects"):
         captured = _record_capture(root, track, f["name"])

@@ -334,6 +334,15 @@ def cmd_single(args) -> int:
     if args.feature_ctx:
         record["feature"] = args.feature_ctx
     bind_file = getattr(args, "bind_file", None)  # программные вызовы собирают args без поля
+    if key.startswith(FE.UI_SPEC_APPROVAL):
+        try:
+            spec = FE.ui_spec_file(project, key)
+            if bind_file and (project / bind_file).resolve() != spec.resolve():
+                raise ValueError(f"для {key} нужен файл {spec}")
+            bind_file = spec
+        except (OSError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
     if bind_file:
         # Согласие на КОНКРЕТНОЕ содержимое: план техзадачи (change-plan.json) задаёт скоуп
         # записи, и согласие на него не должно переживать правку плана. Хеш сверяет tech-guard.
@@ -341,14 +350,10 @@ def cmd_single(args) -> int:
         if not bound.is_absolute():
             bound = project / bound
         try:
-            record["bound_sha256"] = FE.file_sha256(bound)
+            record.update(FE.file_binding(project, bound))
         except OSError as e:
             print(f"ERROR: --bind-file {bind_file} не читается: {e}", file=sys.stderr)
             return 2
-        try:
-            record["bound_file"] = bound.resolve().relative_to(project).as_posix()
-        except ValueError:
-            record["bound_file"] = bound.as_posix()
 
     # Идемпотентность для одиночного режима — мягкая: если ключ уже активен, не дублируем.
     # Для одиночного скрипта это поведение НОВОЕ (раньше было «всегда пишем»). Сделано
@@ -424,7 +429,9 @@ def cmd_batch(args) -> int:
     for idx, item in enumerate(raw_items):
         try:
             key, payload = _validate_approval_item(item, idx, len(raw_items))
-        except ValueError as e:
+            if key.startswith(FE.UI_SPEC_APPROVAL):
+                payload.update(FE.file_binding(project, FE.ui_spec_file(project, key)))
+        except (OSError, ValueError) as e:
             errors.append(str(e))
             continue
         to_write.append((key, payload))

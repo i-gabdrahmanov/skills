@@ -188,6 +188,22 @@ class NonGitFailSoft(unittest.TestCase):
 
 
 class UpdateIntegration(unittest.TestCase):
+    def test_reopening_clears_checkpoint_and_diagnostics_with_and_without_git(self):
+        for git, expected in ((True, "created"), (False, "unavailable")):
+            with self.subTest(git=git), tempfile.TemporaryDirectory() as td:
+                tmp = Path(td).resolve()
+                if git:
+                    _make_repo(tmp)
+                _make_manifest(tmp)
+                closed = _run_update(tmp, "completed")
+                self.assertEqual(closed.returncode, 0, closed.stderr)
+                self.assertEqual(_manifest_step(tmp)["checkpoint_status"], expected)
+                reopened = _run_update(tmp, "in_progress")
+                self.assertEqual(reopened.returncode, 0, reopened.stderr)
+                for field in ("checkpoint", "checkpoint_status", "checkpoint_warning"):
+                    self.assertNotIn(field, _manifest_step(tmp))
+                    self.assertIsNone(json.loads(reopened.stdout).get(field))
+
     def test_update_completed_writes_checkpoint_field(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td).resolve()

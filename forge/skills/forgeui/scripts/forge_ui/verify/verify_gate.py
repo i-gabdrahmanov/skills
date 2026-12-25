@@ -48,6 +48,11 @@ def check(root: Any, track: str) -> Dict[str, Any]:
             frames[f["name"]] = "not-checked"
             continue
         last = history[-1]
+        e2e = (last.get("gates") or {}).get("e2e") or {}
+        if e2e.get("missingScenarios"):
+            frames[f["name"]] = "not-checked"
+            problems.append(f"кадр «{f['name']}»: {e2e.get('reason')}. Повтори forge_ui_e2e_run в новой итерации")
+            continue
         if last.get("clean") is True:
             frames[f["name"]] = "clean"
             continue

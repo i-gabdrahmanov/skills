@@ -12,13 +12,13 @@
 Каталог тестов — вне `project.outputDir` (`ui-guard` запрещает любую запись в outputDir вне шага ui-build, в том числе тестов): `testDir` из `playwright.config.*`, иначе `e2e/`;
 каталог внутри outputDir отклоняется поимённо (запасной — `e2e/`).
 
-Вердикт: `skipped` — нет сценариев; нет написанных файлов; нет `@playwright/test` (объявлен? установлен?) или node — ВСЕГДА с причиной, не блокирует clean (спека §14.9); ничего не
-ставится и не скачивается. Если пропущены все тесты, гейт тоже получает `skipped`. Для `pass` нужны код 0, хотя бы один прошедший тест и отсутствие падений.
+Для `pass` нужны код 0, отсутствие падений и выполненный тест для каждого обязательного файла.
+При `skipped` сохраняется причина. Пропуск обязательных сценариев блокирует clean. Ничего не ставится и не скачивается.
 Сводка хранит отпечатки спецификаций, сценариев и тестовых файлов на момент запуска. `fail` — есть падения (каждое — дефект `zone: e2e`, `severity: major`), прогон не дошёл до тестов (нет отчёта,
 конфиг сломан) или не уложился во время: падения называются, не глушатся. Файлов, названных планом и не найденных, в прогон не берём — они в ответе `notWritten`.
 
 Не проверено данными (боевого playwright-проекта нет): формат JUnit разных версий playwright (разбираем `testsuite/testcase/failure|error|skipped`), `webServer` и `baseURL` репо (их
-задаёт `playwright.config`, а не движок), время прогона реального набора, `npx` на Windows, `testDir` в нестандартных конфигах (читается строковым литералом).
+задаёт `playwright.config`, а не движок), время прогона реального набора. Если статически определить `testDir` нельзя, план требует уточнения до записи файлов.
 """
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ from .. import capabilities as CA
 from .. import config as CFG
 from .. import proc as P
 from .. import track as TR
+from ..ds import csf, lex, value
 from . import capture as CP
 
 SUFFIX = ".e2e.spec.ts"
@@ -45,8 +46,7 @@ DEFECTS = "e2e-defects.json"
 JUNIT = "e2e-junit.xml"
 RUN_TIMEOUT = 600.0
 MAX_MESSAGE = 600
-CONFIGS = ("playwright.config.ts", "playwright.config.js", "playwright.config.mjs", "playwright.config.cjs", "playwright.config.mts")
-_TEST_DIR = re.compile(r"""\btestDir\s*:\s*(['"`])([^'"`$\n]+)\1""")
+CONFIGS = ("playwright.config.ts", "playwright.config.js", "playwright.config.mts", "playwright.config.mjs", "playwright.config.cts", "playwright.config.cjs")
 
 
 class E2eError(ValueError):
@@ -72,38 +72,90 @@ def _inside(root: Path, rel: str) -> Optional[Path]:
     return p
 
 
-def _in_output(rel: str, out_dir: str) -> bool:
-    a, b = Path(rel).parts, Path(out_dir.strip("/")).parts
-    return bool(b) and a[:len(b)] == b
+def _config(root: Path) -> Optional[Path]:
+    return next((root / name for name in CONFIGS if (root / name).is_file()), None)
+
+
+_UNKNOWN_DIR = "Не удалось однозначно определить testDir в экспортируемой конфигурации Playwright"
+
+
+def _literal_dir(path: Path, warnings: List[str]) -> Optional[str]:
+    """Читаем только корневой testDir экспортированной конфигурации без выполнения JS."""
+    t = lex.Toks(path.read_text(encoding="utf-8-sig"), False)
+    env = value.Env(t)
+    exports = []
+    for i, j in t.statements():
+        j -= int(t.is_p(j - 1, ";"))
+        if t.is_id(i, "export") and t.is_id(i + 1, "default"):
+            exports.append((i + 2, j))
+        elif t.is_id(i, "module") and t.is_p(i + 1, ".") and t.is_id(i + 2, "exports") and t.is_p(i + 3, "="):
+            exports.append((i + 4, j))
+        else:
+            i += int(t.is_id(i, "export"))
+            if t.is_id(i, "const"):
+                env.consts.update(csf.declarators(t, i + 1, j))
+    factories = {"defineConfig"} | {name for name, imp in csf.collect_imports(t).items()
+                                    if imp["named"] == "defineConfig" and imp["from"] in ("@playwright/test", "playwright/test")}
+    # None означает отсутствие ключа. Неразрешимое значение может быть
+    # перекрыто последующим явным свойством или аргументом defineConfig.
+    def resolve(i, j, stack=()):
+        i, j = env.ev._trim(i, j)
+        if (i, j) in stack or len(stack) >= 32:
+            return value.OPAQUE
+        stack += ((i, j),)
+        if j == i + 1 and t.is_id(i) and t.t[i].v in env.consts:
+            return resolve(*env.consts[t.t[i].v], stack)
+        factory = t.is_id(i) and t.t[i].v in factories and t.is_p(i + 1, "(") and t.close(i + 1) == j - 1
+        if not factory and not (t.is_p(i, "{") and t.close(i) == j - 1):
+            return value.OPAQUE
+        result = None
+        explicit = False
+        for a, b in t.split_top(i + 2 if factory else i + 1, j - 1):
+            if factory or t.is_p(a, "..."):
+                update = resolve(a if factory else a + 1, b, stack)
+                if update is not None:
+                    result = update
+            elif t.is_p(a, "["):
+                result = value.OPAQUE
+            elif t.kind(a) in (lex.ID, lex.STR) and t.t[a].v == "testDir":
+                if explicit:
+                    return value.OPAQUE
+                explicit = True
+                val = env.ev.ev(a + 2 if t.is_p(a + 1, ":") else a, b)
+                result = val if isinstance(val, str) and val.strip() else value.OPAQUE
+        return result
+
+    directory = resolve(*exports[0]) if len(exports) == 1 else value.OPAQUE
+    if isinstance(directory, str):
+        return os.path.normpath(directory.strip()).replace(os.sep, "/")
+    if directory is value.OPAQUE:
+        warnings.append(_UNKNOWN_DIR)
+    return None
 
 
 def test_dir(root: Path) -> Tuple[str, List[str]]:
     """(каталог тестов от корня репо, предупреждения): `testDir` из playwright.config, иначе `e2e`; внутри outputDir нельзя."""
     warnings: List[str] = []
     out_dir = str(CFG.load(root)["config"]["project"]["outputDir"])
-    found: Optional[str] = None
-    for name in CONFIGS:
-        path = root / name
-        if path.is_file():
-            try:
-                m = _TEST_DIR.search(path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError):
-                m = None
-            if m:
-                found = os.path.normpath(m.group(2).strip()).replace(os.sep, "/")
-            break
-    if found is None:
-        return DEFAULT_DIR, warnings
-    if found.startswith("./"):
-        found = found[2:]
-    if _inside(root, found) is None:
-        warnings.append(f"testDir «{found}» из playwright.config вне репо — тесты кладутся в {DEFAULT_DIR}/")
-        return DEFAULT_DIR, warnings
-    if found == "." or _in_output(found, out_dir):
-        warnings.append(f"testDir «{found}» из playwright.config лежит внутри project.outputDir ({out_dir}) — туда пишет только ui-build; тесты кладутся в {DEFAULT_DIR}/ "
-                        f"(направь testDir или --config на этот каталог)")
-        return DEFAULT_DIR, warnings
-    return found, warnings
+    output = (root / out_dir).resolve()
+    path = _config(root)
+    try:
+        found = _literal_dir(path, warnings) if path else None
+    except (OSError, ValueError, RecursionError) as exc:
+        raise E2eError(f"Не удалось прочитать playwright.config: {exc}") from exc
+    for candidate in dict.fromkeys((found, DEFAULT_DIR, "tests/e2e")):
+        if not candidate:
+            continue
+        directory = _inside(root, candidate)
+        if directory is None or directory == root.resolve():
+            warnings.append(f"testDir «{candidate}» вне репо или указывает на его корень")
+        elif directory == output or output in directory.parents:
+            warnings.append(f"testDir «{candidate}» внутри project.outputDir ({out_dir}) — туда пишет только ui-build")
+        else:
+            if warnings and _UNKNOWN_DIR not in warnings:
+                warnings.append(f"Тесты кладутся в {candidate}/ — направь testDir на этот каталог")
+            return candidate, warnings
+    raise E2eError("Не найден каталог тестов вне project.outputDir. Укажи testDir в playwright.config")
 
 
 def plan(root: Any, track: str, spec: Dict[str, Any]) -> Dict[str, Any]:
@@ -128,6 +180,10 @@ def plan(root: Any, track: str, spec: Dict[str, Any]) -> Dict[str, Any]:
                            "files": [s["file"] for s in live], "skipped": [{"id": s["id"], "reason": s["skip"]} for s in scenarios if "skip" in s]}
     if warnings:
         out["warnings"] = warnings
+    if live and _UNKNOWN_DIR in warnings:
+        out.update(needsInput="testDir", files=[], nextStep="Согласуй testDir и укажи его явно в конфигурации Playwright. "
+                   "Повтори forge_ui_e2e_plan до создания файлов.")
+        return out
     if not live:
         out["gate"] = {"status": "skipped", "reason": ("в спеках нет сценариев (hasE2e: false)" if not scenarios
                                                        else "все сценарии описывают удаляемое поведение (REMOVED) — тестов нет")}
@@ -163,6 +219,9 @@ def parse_junit(text: str) -> Dict[str, Any]:
             c: Dict[str, Any] = {"file": file, "title": title, "status": "failed" if bad is not None else ("skipped" if tc.find("skipped") is not None else "passed")}
             if bad is not None:
                 c["message"] = _clip(bad.get("message") or bad.text or bad.get("type") or "тест упал")
+                # Для решения важен и хвост сообщения, который не помещается в карточку.
+                details = [bad.tag, bad.get("type"), bad.get("message"), bad.text]
+                c["failure"] = hashlib.sha256(json.dumps(details).encode()).hexdigest()
                 m = re.search(r"\.(?:ts|tsx|js|mjs):(\d+)(?::\d+)?", bad.text or "")
                 if m:
                     c["line"] = int(m.group(1))
@@ -172,14 +231,28 @@ def parse_junit(text: str) -> Dict[str, Any]:
 
 
 def _scenario_of(file: str, planned: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    base = Path(file).name
+    # Playwright пишет classname относительно testDir. Не приравниваем
+    # чужой относительный путь к файлу плана только по последнему компоненту.
+    reported = Path(file.replace("\\", "/")).as_posix()
     for s in planned:
-        if Path(s["file"]).name == base:
+        if "skip" not in s and reported in (s["file"], Path(s["file"]).name):
             return s
     return None
 
 
-def defects_of(parsed: Dict[str, Any], planned: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def coverage(inputs: dict, cases: Sequence[dict]) -> dict:
+    """Один выполненный тест подтверждает только свой существующий файл плана."""
+    required = inputs["required"]
+    executed = set()
+    for case in cases:
+        sc = _scenario_of(case["file"], required)
+        if sc and inputs["tests"].get(sc["file"]) is not None and case["status"] != "skipped":
+            executed.add(sc["id"])
+    return {"executedScenarios": [sc for sc in required if sc["id"] in executed],
+            "missingScenarios": [sc for sc in required if sc["id"] not in executed]}
+
+
+def defects_of(parsed: Dict[str, Any], planned: Sequence[Dict[str, Any]], inputs: Optional[dict] = None) -> List[Dict[str, Any]]:
     """Падения → дефекты итерации: `zone: e2e`, `severity: major`, id — от сценария и названия теста (стабилен между итерациями)."""
     out: List[Dict[str, Any]] = []
     seen: Dict[str, int] = {}
@@ -196,6 +269,10 @@ def defects_of(parsed: Dict[str, Any], planned: Sequence[Dict[str, Any]]) -> Lis
                              "message": f"e2e упал: {c['message']}", "rule": (sc or {}).get("id")}
         file = (sc or {}).get("file") or c["file"]
         d["location"] = {"file": file, "line": c.get("line") or 1}
+        if inputs is not None:
+            from . import evidence as EV
+            d["e2eFailure"] = EV.digest([c["failure"], sc, inputs["tests"].get(file), inputs["config"],
+                                         inputs if sc is None else None])
         if sc is None:
             d["message"] += f" (файл {c['file']} не из плана сценариев)"
         out.append(d)
@@ -213,7 +290,13 @@ def run_playwright(root: Path, files: List[str], junit: Path, timeout: float) ->
     if npx is None:
         return None, "npx не найден в PATH", False
     env = dict(os.environ, PLAYWRIGHT_JUNIT_OUTPUT_FILE=str(junit), CI="1")
-    cmd = [npx, "--no-install", "playwright", "test", *files, "--reporter=junit"]
+    # Playwright применяет CLI-фильтры как RegExp к абсолютным путям.
+    filters = ["^" + re.escape(str(root / file)) + "$" for file in files]
+    cli = root / "node_modules/@playwright/test/cli.js"
+    node = shutil.which("node")
+    # На Windows npx.cmd повторно разбирает спецсимволы через cmd.exe.
+    launcher = [node, str(cli)] if os.name == "nt" and node and cli.is_file() else [npx, "--no-install", "playwright"]
+    cmd = [*launcher, "test", *filters, "--reporter=junit"]
     try:
         proc = P.popen_group(cmd, cwd=str(root), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     except OSError as e:
@@ -233,16 +316,72 @@ def _write(path: Path, data: Dict[str, Any]) -> None:
     CP._atomic_write(path, (json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8"))
 
 
+def _relative_imports(path: Path, data: bytes):
+    """Литеральные импорты, реэкспорт и require. Пакеты и вычисляемые пути не разрешаем."""
+    t = lex.Toks(data.decode("utf-8-sig"), lex.is_jsx_file(path.name))
+    for i, token in enumerate(t.t):
+        if token.t not in (lex.STR, lex.TPL) or not token.v or not token.v.startswith(("./", "../")):
+            continue
+        if (t.is_id(i - 1, "from") or t.is_id(i - 1, "import")
+                or (t.is_p(i - 1, "(") and (t.is_id(i - 2, "require") or t.is_id(i - 2, "import"))
+                    and (t.is_p(i + 1, ")") or t.is_p(i + 1, ",")))):
+            yield token.v
+
+
+def _local_modules(root: Path, path: Path, data: bytes):
+    from .tsx_scan import JS_SUFFIXES
+
+    if path.suffix not in JS_SUFFIXES:
+        return
+    for spec in set(_relative_imports(path, data)):
+        base = path.parent / spec
+        candidates = [base]
+        # В TypeScript путь с расширением .js может ссылаться на исходник .ts или .tsx.
+        equivalents = {".js": (".ts", ".tsx"), ".jsx": (".tsx",), ".mjs": (".mts",), ".cjs": (".cts",)}
+        candidates.extend(base.with_suffix(ext) for ext in equivalents.get(base.suffix, ()))
+        if base.suffix not in JS_SUFFIXES + (".json",):
+            for ext in JS_SUFFIXES + (".json",):
+                candidates.extend((Path(str(base) + ext), base / ("index" + ext)))
+        for candidate in candidates:
+            if not candidate.is_file():
+                continue
+            target = candidate.resolve()
+            if root in target.parents and "node_modules" not in target.relative_to(root).parts:
+                yield target
+
+
+def _module_digest(root: Path, entry: Path, cache: dict) -> str:
+    """Учитываем транзитивные зависимости каждой точки входа, включая циклы."""
+    from . import evidence as EV
+    pending = [entry]
+    modules = {}
+    while pending:
+        path = pending.pop()
+        rel = path.relative_to(root).as_posix()
+        if rel in modules:
+            continue
+        if path not in cache:
+            data = path.read_bytes()
+            cache[path] = hashlib.sha256(data).hexdigest(), set(_local_modules(root, path, data))
+        modules[rel], deps = cache[path]
+        pending.extend(deps)
+    return EV.digest(modules)
+
+
 def plan_inputs(root: Path, spec: dict, planned: dict) -> dict:
     """Фиксируем и отсутствующие тесты, чтобы их появление тоже требовало нового прогона."""
     from . import evidence as EV
-    tests = {}
+    root = root.resolve()
+    tests, cache = {}, {}
     for rel in planned["files"]:
         path = _inside(root, rel)
         if path is None:
             raise E2eError(f"Файл сценария вне проекта: {rel}")
-        tests[rel] = TR.sha256_file(path) if path.is_file() else None
-    return {"scenarios": [{"id": sc["id"], "file": sc["file"], "sha256": EV.digest(sc)} for sc in planned["scenarios"]],
+        tests[rel] = _module_digest(root, path, cache) if path.is_file() else None
+    config = _config(root) if planned["files"] else None
+    return {"config": {"path": config.name, "sha256": _module_digest(root, config, cache)} if config else None,
+            "required": [{"id": sc["id"], "file": sc["file"]} for sc in planned["scenarios"] if "skip" not in sc],
+            "scenarios": [{"id": sc["id"], "file": sc["file"], "sha256": EV.digest(sc)} for sc in planned["scenarios"]],
             "tests": tests,
             "specs": {item["path"]: item["sha256"] for item in spec.get("files", [])}}
 
@@ -274,13 +413,25 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, spec: 
     try:
         measured = EV.measurement(root, manifest, f["name"], paths)
         pl = plan(root, track, spec)
+        if pl.get("needsInput"):
+            raise E2eError(pl["nextStep"])
         inputs = plan_inputs(root, spec, pl)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise E2eError(f"Не удалось проверить входы: {exc}") from exc
     marker = iteration_dir / "e2e.pending"
-    CP._atomic_write(marker, b"pending")
+    required = inputs["required"]
+    CP._atomic_write(marker, json.dumps({"required": required, "version": EV.digest(inputs)}).encode())
+    parsed: Optional[Dict[str, Any]] = None
 
     def finish(out, defects):
+        out.update(coverage(inputs, parsed["cases"] if parsed else []))
+        if out["missingScenarios"]:
+            missing_names = ", ".join(f"{s['id']} ({s['file']})" for s in out["missingScenarios"])
+            if out["status"] == "pass":
+                out["status"] = "fail"
+            out["reason"] = (out.get("reason", "") + " Не выполнены обязательные сценарии: " + missing_names).strip()
+            out["nextStep"] = ("Проверь файлы плана, testIgnore, testMatch, grep и skip. "
+                               "Повтори forge_ui_e2e_run для всех обязательных сценариев.")
         _write(iteration_dir / DEFECTS, {"defects": defects})
         _write(iteration_dir / SUMMARY, dict(out, inputs=measured, planInputs=inputs))
         marker.unlink()
@@ -314,17 +465,18 @@ def run(root: Any, track: str, frame: Optional[str], iteration_dir: Path, spec: 
         out.update(status="fail", reason=f"прогон не уложился в {int(timeout)} с и остановлен — это не «прошёл»; хвост вывода: {tail.strip()[-300:] or 'пусто'}")
         out["nextStep"] = "e2e упал по времени: найди зависание (webServer, ожидание) — гейт fail, итерация не чистая"
         return finish(out, [])
-    parsed: Optional[Dict[str, Any]] = None
     if junit.is_file():
         try:
-            parsed = parse_junit(junit.read_text(encoding="utf-8"))
+            raw = junit.read_bytes()
+            parsed = parse_junit(raw.decode("utf-8-sig"))
+            out["junitSha256"] = hashlib.sha256(raw).hexdigest()
         except (E2eError, OSError, UnicodeDecodeError) as e:
             out.update(status="fail", reason=f"отчёт JUnit не читается ({e}): прогон нельзя засчитать; хвост вывода: {tail.strip()[-300:] or 'пусто'}")
     if parsed is None and "status" not in out:
         out.update(status="fail", reason=f"прогон закончился кодом {rc} без JUnit-отчёта — до тестов не дошёл (конфиг, зависимости, webServer); хвост вывода: {tail.strip()[-300:] or 'пусто'}")
     defects: List[Dict[str, Any]] = []
     if parsed is not None:
-        defects = defects_of(parsed, pl["scenarios"])
+        defects = defects_of(parsed, pl["scenarios"], inputs)
         out.update(tests=parsed["tests"], passed=parsed["passed"], failed=parsed["failed"], skipped=parsed["skipped"], exitCode=rc)
         if parsed["failed"]:
             out["status"] = "fail"

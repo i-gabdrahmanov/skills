@@ -118,10 +118,14 @@ def _record_start(root: Path, data: dict) -> None:
     from _project import live_runs, exclusive_lock
 
     identity = FE.agent_identity(data)
+    pre = data.get("hook_event_name") in ("PreToolUse", "preToolUse")
+    if pre:
+        # У вызова agent свой tool_use_id. agent_id может относиться к оркестратору.
+        identity = {k: v for k, v in identity.items() if k in ("session_id", "tool_use_id")}
     if not identity.keys() - {"session_id"}:
         return
     runs = live_runs(root)
-    if len(runs) != 1:
+    if len(runs) != 1 or (pre and runs[0]["skill"] != "forgeui"):
         return
     run = (root, runs[0]["skill"], runs[0]["feature"])
     with exclusive_lock(FE.events_path(*run).with_name("manifest.lock")):
@@ -133,6 +137,13 @@ def main() -> int:
         raw = sys.stdin.read()
         data = json.loads(raw) if raw.strip() else {}
         if not isinstance(data, dict):
+            return 0
+
+        # В поставке forge-ui запоминаем ID вызова для PostToolUse даже без SubagentStart.
+        # Субагент ещё не начал работу, границу и контекст здесь не меняем.
+        if data.get("hook_event_name") in ("PreToolUse", "preToolUse"):
+            if data.get("tool_name") in ("agent", "Agent", "Task"):
+                _record_start(_project_root(data.get("cwd", "")), data)
             return 0
 
         # Граница «работа идёт внутри субагента»: agent_type/agent_id рантайм отдаёт ТОЛЬКО
