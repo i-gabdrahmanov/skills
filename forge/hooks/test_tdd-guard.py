@@ -173,6 +173,43 @@ class T(unittest.TestCase):
 
 
 class RedSignature(unittest.TestCase):
+    def test_selects_red_by_artifact_even_with_another_ready_task(self):
+        import forge_events as FE
+        from _tdd_stub import allows
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            test = "src/test/java/x/ApiTest.java"
+            target = "src/main/java/x/Api.java"
+            (root / test).parent.mkdir(parents=True)
+            (root / test).write_text("class ApiTest {}", encoding="utf-8")
+            (root / target).parent.mkdir(parents=True)
+            steps = [{"id": "04-test-T1", "status": "pending"},
+                     {"id": "04-build-T1", "status": "pending", "depends_on": ["04-test-T1"]},
+                     {"id": "04-test-T2", "status": "pending"}]
+            _seed_full(root, steps)
+            _seed_taskplan(root, [{"id": "T1", "artifacts": ["x/Other.java"]},
+                                  {"id": "T2", "artifacts": ["x/Api.java"]}])
+            FE.append_event(root, "feature-pipeline", "exp", "origin",
+                            step_id="04-test-T2", test_files=[test])
+            source = "package x; public interface Api { int price(); }"
+            stub = ("default java.util.List<String> values(java.util.Map<String, Integer> items) "
+                    "{ throw new java.lang.UnsupportedOperationException(); }")
+
+            def permit(text):
+                return allows(root, str(root), "Write", {"file_path": target, "content": text})
+
+            self.assertTrue(permit(source))
+            self.assertFalse(permit(source.replace("price();", "price() { return 1; }")))
+            (root / target).write_text(source, encoding="utf-8")
+            self.assertTrue(permit(source[:-1] + stub + "}"))
+            steps[0]["status"] = "completed"
+            _seed_full(root, steps)
+            self.assertTrue(permit(source[:-1] + stub + "}"))
+            self.assertFalse(permit(source[:-1] + stub.replace("String>", "String;>") + "}"))
+            steps[1]["status"] = "in_progress"
+            _seed_full(root, steps)
+            self.assertEqual(_run(_payload_path(root, target)).returncode, 2)
+
     def test_three_guards_allow_only_declared_new_signature_after_test_writer(self):
         import forge_events as FE
         with tempfile.TemporaryDirectory() as td:

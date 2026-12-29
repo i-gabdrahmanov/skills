@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shlex
 import subprocess
 import sys
@@ -67,6 +68,22 @@ def _run_cmd(cmd: str, cwd: str, timeout: int = 120) -> tuple[int, str]:
         return 1, "timeout"
     except Exception as e:
         return 1, str(e)
+
+
+def java_signature_error(output: str) -> str | None:
+    """Сохрани причину javac, даже когда за ней идёт длинный хвост Gradle/Maven."""
+    lines = output.splitlines()
+    for i, line in enumerate(lines):
+        if "is abstract; cannot be instantiated" in line:
+            return f"{line.strip()[:400]}\nСоздай экземпляр конкретного класса реализации."
+        if ("cannot be applied to given types" in line or "no suitable method found" in line
+                or re.search(r"symbol:\s+method\s", line)):
+            details = [row.strip() for row in lines[i+1:i+7]
+                       if re.search(r"\b(required|found|location):", row)]
+            diagnostic = "\n".join([line.strip(), *details])[:1000]
+            return (f"{diagnostic}\nСверь тип переменной и аргументы с техдизайном. "
+                    "Если нужна новая сигнатура из плана, подготовь её до RED по §4.2.")
+    return None
 
 
 # ── Build-система: команды компиляции/тестов и синтаксис фильтра (Gradle/Maven) ─────────
@@ -200,7 +217,8 @@ def _acceptance_red(root: Path, plan_path: Path, plan: dict, tasks: list, cfg: d
             continue
         tests = {name: states.get(name, "not-run") for name in r["tests"]}
         r["result"] = tests
-        if any(state.startswith("неоднозначный") for state in tests.values()) or "failed" not in tests.values():
+        if ("failed" not in tests.values()
+                or any(state not in ("failed", "passed") for state in tests.values())):
             errors.append(f"{r['id']}: тесты критерия не упали в этом прогоне "
                           f"({', '.join(f'{name}: {state}' for name, state in tests.items())})")
     result["acceptance"] = rows
@@ -211,8 +229,8 @@ def _acceptance_red(root: Path, plan_path: Path, plan: dict, tasks: list, cfg: d
               f"{plan_path} --list; маркер над тест-методом: // @acceptance <ID>")
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description="TDD RED-test gate.")
+def argument_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(allow_abbrev=False, description="TDD RED-test gate.")
     ap.add_argument("plan", help="task-plan.json")
     ap.add_argument("--root", default=".")
     ap.add_argument("--pipeline-config", help="project/ground/pipeline.json")
@@ -245,7 +263,11 @@ def main() -> int:
                     help="паттерн имени для инвариантов (case-insensitive regex). "
                          "Дефолт: 'INVARIANT' либо quality.red_gate.invariant_pattern "
                          "из policy.json (legacy: pipeline.json)")
-    args = ap.parse_args()
+    return ap
+
+
+def main() -> int:
+    args = argument_parser().parse_args()
 
     root = Path(args.root).resolve()
     plan = _load_json(args.plan)
@@ -315,6 +337,7 @@ def main() -> int:
         return 0
 
     test_commands = [full_test_cmd]
+    batches = []
     scoped_classes = None
     if args.task and build_system == "gradle":
         import check_acceptance as CA
@@ -335,12 +358,14 @@ def main() -> int:
                     " " + shlex.quote(module + ":compileTestJava") for module in sorted(groups))
             test_config = (cfg.get("quality") or {}).get("test_command")
             if CA.is_default_gradle_test(args.test_cmd or test_config):
-                selectors_by_module = (groups if allow_inv else
-                                       CA.gradle_test_groups(scoped_found, tests, methods=True))
+                filtered = args.test_filter and args.test_filter not in ("*", "*Test.java")
+                selections = ([(m, g, None) for m, g in sorted(groups.items())]
+                              if allow_inv or filtered else CA.gradle_batches(scoped_found, tests))
                 test_commands = []
-                for module, selectors in sorted(selectors_by_module.items()):
+                for module, selectors, isolated in selections:
                     base = f"{_GRADLEW} {shlex.quote(module + ':cleanTest')} {shlex.quote(module + ':test')}"
-                    if args.test_filter and args.test_filter not in ("*", "*Test.java"):
+                    batches.append((root / module.lstrip(":").replace(":", "/"), groups[module], isolated))
+                    if filtered:
                         test_commands.append(_apply_test_filter(base, build_system, args.test_filter))
                     else:
                         test_commands.append(base + "".join(" --tests " + shlex.quote(c)
@@ -365,21 +390,29 @@ def main() -> int:
     }
 
     if not compile_ok:
+        detail = java_signature_error(compile_out) or compile_out.strip()[-1500:]
         result.update(
             status="fail",
             verdict="fail: compilation error",
-            reason=f"compileTestJava error (rc={rc_compile}). "
-                   f"RED-тесты должны компилироваться — compile FAIL говорит о неверных "
-                   f"сигнатурах или импортах, а не о красном состоянии тестов.\n"
-                   f"{compile_out.strip()[-1500:]}",
+            reason=f"Компиляция тестов завершилась с кодом {rc_compile}. "
+                   f"Для RED тесты должны компилироваться.\n{detail}",
         )
     else:
         # Шаг 2: запуск тестов (только если compile OK)
         with junit_report.test_run_lock(root):
-            before = junit_report.snapshot(root, module_roots)
-            runs = [_run_cmd(command, str(root)) for command in test_commands]
-            reports = junit_report.changed_reports(before, junit_report.snapshot(root, module_roots))
-            t = junit_report.tally(reports, classes=scoped_classes)
+            runs = []
+            t = junit_report.tally([])
+            for i, command in enumerate(test_commands):
+                module, classes, isolated = batches[i] if batches else (None, scoped_classes, None)
+                roots = [module] if module else module_roots
+                before = junit_report.snapshot(root, roots)
+                runs.append(_run_cmd(command, str(root)))
+                reports = junit_report.changed_reports(before, junit_report.snapshot(root, roots))
+                batch = junit_report.tally(
+                    (p for p in reports if not module or junit_report.report_module(p) == module),
+                    classes=classes, isolated_method=isolated)
+                for key in t:
+                    t[key] += batch[key]
         codes = [code for code, _ in runs]
         executed = len(t["red"]) + len(t["green"]) + len(t["errors"])
         result["tests_ran"] = executed > 0
@@ -425,7 +458,10 @@ def main() -> int:
     else:
         print(f"RED gate: {verdict}")
         print(f"  compile: {'✓' if compile_ok else '✗'}  {compile_cmd}")
-        print(f"  tests: {'✗' if result.get('test_failed') else '✓'}  {full_test_cmd}")
+        if compile_ok:
+            print(f"  tests: {'✗' if result.get('test_failed') else '✓'}  {result['test_cmd']}")
+        else:
+            print("  tests: не запускались")
         print(f"  reason: {result.get('reason', '')}")
 
     return 0 if result["status"] == "pass" else 2

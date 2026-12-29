@@ -341,11 +341,10 @@ def _check_write(root: Path, cfg: dict, quality_cfg: dict, target, content: str)
             )
         return 0
 
-    # Full-ветка (feature-pipeline): какую задачу строим? Сначала единый резолвер фазы
-    # (in_progress на живых прогонах не проставляется), затем — владелец файла по task-plan,
-    # и лишь потом консервативный фолбэк ниже.
-    active_task = None
-    if hasattr(R, "current_step_id"):
+    # Активный GREEN соседней задачи не даёт разрешения на запись в чужой файл.
+    plan_for_target = _load_active_task_plan(root)
+    active_task = _task_of_target(plan_for_target, target_str)
+    if not active_task and hasattr(R, "current_step_id"):
         active_task = _build_task_id(R.current_step_id(root) or "")
     if not active_task:
         for sid, st in steps.items():
@@ -353,16 +352,12 @@ def _check_write(root: Path, cfg: dict, quality_cfg: dict, target, content: str)
             if tid and st == "in_progress":
                 active_task = tid
                 break
-    plan_for_target = None
-    if not active_task:
-        plan_for_target = _load_active_task_plan(root)
-        active_task = _task_of_target(plan_for_target, target_str)
 
     if active_task:
         # test-exempt задача (no_test / все слои в quality.no_test_layers) — RED не требуется,
         # даже если оркестратор не завёл 04-test-<id>. Хук считает освобождение сам (тем же
         # предикатом, что check_tests_red) — не полагаемся на отсутствие шага.
-        if _task_exempt(plan_for_target or _load_active_task_plan(root), active_task, cfg):
+        if _task_exempt(plan_for_target, active_task, cfg):
             print(f"[tdd-guard] INFO: задача {active_task} test-exempt (no_test_layers/no_test) — RED пропущен.",
                   file=sys.stderr)
             return 0

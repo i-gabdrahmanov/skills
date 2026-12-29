@@ -523,6 +523,10 @@ class TestRedAcceptance(unittest.TestCase):
         self._tests("STOR-1:T1.1", "STOR-1:T1.2")
         self.assertEqual(self._main(self._runner([("t1", "red"), ("t2", "red")])), 0)
 
+    def test_one_failed_method_does_not_hide_unexecuted_sibling(self):
+        self._tests("STOR-1:T1.1", "STOR-1:T1.2", "STOR-1:T1.2")
+        self.assertEqual(self._main(self._runner([("t1", "red"), ("t2", "red")])), 2)
+
     def test_criterion_without_test_fails(self):
         self._tests("STOR-1:T1.1")
         rc = self._main(self._runner([("t1", "red"), ("t2", "red")]))

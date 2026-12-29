@@ -310,7 +310,8 @@ def task_of_artifact(plan: Optional[dict], target: str) -> Optional[str]:
     t = str(target or "").replace("\\", "/")
     if not t:
         return None
-    by_name: list[str] = []
+    by_name = set()
+    by_path = set()
     for task in plan.get("tasks", []) or []:
         tid = task.get("id")
         if not tid:
@@ -319,11 +320,12 @@ def task_of_artifact(plan: Optional[dict], target: str) -> Optional[str]:
             a_norm = str(a).replace("\\", "/").lstrip("./")
             if not a_norm:
                 continue
-            if t.endswith(a_norm):
-                return tid
+            if t == a_norm or t.endswith("/" + a_norm):
+                by_path.add(tid)
             if a_norm.rsplit("/", 1)[-1] == t.rsplit("/", 1)[-1]:
-                by_name.append(tid)
-    return by_name[0] if len(set(by_name)) == 1 else None
+                by_name.add(tid)
+    matches = by_path or by_name
+    return next(iter(matches)) if len(matches) == 1 else None
 
 
 def _task_id_after(step_id, prefix: str):

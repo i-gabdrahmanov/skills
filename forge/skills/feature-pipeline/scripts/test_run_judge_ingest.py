@@ -70,6 +70,27 @@ class Ingest(unittest.TestCase):
                 self.assertTrue(any("stub в production: Resolver.java" in issue
                                     for issue in self._verdict("build-judge")["blocking_issues"]))
 
+    def test_scoped_build_finds_signature_stub_after_commit(self):
+        step = "04-build-T1"
+        state = FE.state_dir(self.proj, "feature-pipeline", "feat")
+        state.mkdir(parents=True)
+        (state / "manifest.json").write_text(json.dumps({"steps": [{"id": step}]}), encoding="utf-8")
+        name = "src/main/java/Api.java"
+        path = self.proj / name
+        path.parent.mkdir(parents=True)
+        path.write_text("interface Api { default int price() { "
+                        "throw new java.lang.UnsupportedOperationException(); } }", encoding="utf-8")
+        (self.proj / "docs/feature-pipeline/feat/task-plan.json").write_text(json.dumps({
+            "tasks": [{"id": "T1", "artifacts": [name]}]}), encoding="utf-8")
+        subprocess.run(["git", "add", name], cwd=self.proj, check=True)
+        subprocess.run(["git", "-c", "user.name=Forge tests", "-c", "user.email=forge@example.invalid",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "stub"], cwd=self.proj, check=True)
+        args = ["build", "feat", "--step-id", step, "--from-output", "-", "--project-root", self.proj]
+        verdict = {"passed": True, "step_id": step, "judge": "build-judge", "feature_slug": "feat"}
+        result = _run(args, self.proj, stdin=json.dumps(verdict))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Api.java", result.stdout + result.stderr)
+
     def test_reuse_considers_untracked_and_invalid_revision(self):
         path = self.proj / "src/main/java/Resolver.java"
         path.parent.mkdir(parents=True)
@@ -514,6 +535,47 @@ class RedJudgeVerdictIsKept(unittest.TestCase):
     def _ingest(self, verdict: dict):
         return _run(["red", "feat", "--from-output", "-", "--project-root", self.proj],
                     self.proj, stdin=json.dumps(verdict))
+
+    def test_scoped_red_rejects_injectmocks_then_accepts_behavioral_failure(self):
+        step = "04-test-T1"
+        state = FE.state_dir(self.proj, "feature-pipeline", "feat")
+        state.mkdir(parents=True)
+        (state / "manifest.json").write_text(json.dumps({"steps": [{"id": step}]}), encoding="utf-8")
+        test = "src/test/java/x/OrderTest.java"
+        (self.proj / test).parent.mkdir(parents=True)
+        (self.proj / test).write_text("package x;\nclass OrderTest {}", encoding="utf-8")
+        (self.proj / "docs/feature-pipeline/feat/task-plan.json").write_text(json.dumps({
+            "tasks": [{"id": "T1", "layers": ["service"],
+                       "artifacts": ["src/main/java/x/Service.java", test]}]}), encoding="utf-8")
+        report = Path("build/test-results/test/TEST-x.OrderTest.xml")
+        (self.proj / report).parent.mkdir(parents=True)
+        if sys.platform == "win32":
+            (self.proj / "gradlew.bat").write_text(
+                f'@copy /y report.xml "{report}"\n@exit /b 1\n', encoding="utf-8")
+        else:
+            runner = self.proj / "gradlew"
+            runner.write_text(f"#!/bin/sh\ncp report.xml {report}\nexit 1\n", encoding="utf-8")
+            runner.chmod(0o755)
+        verdict = {"passed": True, "step_id": step, "judge": "red-judge", "feature_slug": "feat"}
+        for failure, expected in (
+            ('<failure type="org.mockito.exceptions.base.MockitoException" '
+             'message="Cannot instantiate @InjectMocks field named &apos;service&apos;! '
+             'Cause: the type &apos;Service&apos; is an interface."/>', 1),
+            ('<failure/></testcase><testcase classname="x.OrderTest" name="green">', 1),
+            ('<failure type="org.opentest4j.AssertionFailedError"/>', 0),
+        ):
+            with self.subTest(failure=failure):
+                (self.proj / "report.xml").write_text(
+                    f'<testsuite><testcase classname="x.OrderTest" name="price">{failure}'
+                    '</testcase></testsuite>', encoding="utf-8")
+                result = self._ingest(verdict)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                final = FE.judge(self.proj, "feature-pipeline", "feat", "red-judge",
+                                 step_id=step, layer="final")
+                self.assertIsNotNone(final, result.stdout + result.stderr)
+                self.assertEqual(final["passed"], expected == 0)
+                if "MockitoException" in failure:
+                    self.assertIn("@InjectMocks", str(final["blocking_issues"]))
 
     def test_llm_fail_blocks_and_is_stored(self):
         r = self._ingest({"passed": False,

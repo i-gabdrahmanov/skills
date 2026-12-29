@@ -95,6 +95,29 @@ class Base(unittest.TestCase):
 
 
 class TestScan(Base):
+    def test_nested_class_and_parameter_invocations(self):
+        path = self.tdir / "OrderTest.java"
+        path.write_text("""package com.x;
+class OrderTest {
+  @Nested class Prices {
+    // @acceptance STOR-1:T1.1
+    @ParameterizedTest
+    @ValueSource(ints={1,2})
+    void price(int n) {}
+  }
+  // @acceptance STOR-1:T1.2
+  @Test void other() {}
+}
+""", encoding="utf-8")
+        found = CA.scan(self.root, "STOR-1")
+        entry = found["STOR-1:T1.1"][0]
+        self.assertEqual(entry["test"], "com.x.OrderTest$Prices.price")
+        self.assertEqual(found["STOR-1:T1.2"][0]["test"], "com.x.OrderTest.other")
+        self.assertTrue(entry["parameterized"])
+        batches = list(CA.gradle_batches(found, {entry["test"], "com.x.OrderTest.other"}))
+        self.assertEqual(batches, [(":app", {"com.x.OrderTest.other"}, None),
+                                   (":app", {entry["test"]}, entry["test"])])
+
     def test_marker_binds_to_next_method_and_filters_feature(self):
         (self.tdir / "ReportServiceTest.java").write_text(JAVA, encoding="utf-8")
         found = CA.scan(self.root, "STOR-1")

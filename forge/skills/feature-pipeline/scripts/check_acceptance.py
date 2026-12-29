@@ -129,6 +129,37 @@ def _test_files(root: Path):
                 yield Path(dirpath) / f
 
 
+_NON_CODE = re.compile(r'//[^\n]*|/\*.*?\*/|""".*?"""|"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'', re.S)
+
+
+def _method_context(text: str, outer: str):
+    """Контекст строки для двоичного имени JUnit @Nested и параметризованных тестов."""
+    masked = _NON_CODE.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), text)
+    depth, stack = 0, []
+    nested = parameterized = False
+    name = None
+    for line in masked.splitlines():
+        if re.search(r"@(?:[\w.]+\.)?Nested\b", line):
+            nested = True
+        if nested and (match := re.search(r"\bclass\s+([\w$]+)", line)):
+            name = match[1]
+        if re.search(r"@(?:[\w.]+\.)?ParameterizedTest\b", line):
+            parameterized = True
+        yield outer + "".join("$" + cls for _, cls in stack), parameterized
+        if _METHOD_RE.search(line):
+            parameterized = False
+        for token in re.findall("[{}]", line):
+            if token == "{":
+                depth += 1
+                if name:
+                    stack.append((depth, name))
+                    nested, name = False, None
+            else:
+                depth -= 1
+                while stack and stack[-1][0] > depth:
+                    stack.pop()
+
+
 def scan(root: Path, feature: "str | None" = None) -> dict:
     """{id критерия: [{"test": "pkg.Class.method", "class": "pkg.Class", "file": rel}]}.
 
@@ -144,12 +175,12 @@ def scan(root: Path, feature: "str | None" = None) -> dict:
         if "@acceptance" not in text:
             continue
         m = _PKG_RE.search(text)
-        cls = (m.group(1) + "." if m else "") + f.stem
+        outer = (m.group(1) + "." if m else "") + f.stem
         pending = []
         display_name = None
         aliases = {}
         entries = []
-        for line in text.splitlines():
+        for line, (cls, parameterized) in zip(text.splitlines(), _method_context(text, outer)):
             mk = MARKER_RE.search(line)
             if mk:
                 pending += _ID_RE.findall(mk.group(1))
@@ -169,14 +200,16 @@ def scan(root: Path, feature: "str | None" = None) -> dict:
             name = mm.group(1).strip("`")
             entry = {"test": f"{cls}.{name}", "class": cls, "method": name,
                      "file": f.relative_to(root).as_posix()}
+            if parameterized:
+                entry["parameterized"] = True
             if display_name:
                 entry["display_name"] = display_name
-                aliases.setdefault(display_name, set()).add(name)
+                aliases.setdefault((cls, display_name), set()).add(name)
             entries.append((pending, entry))
             pending, display_name = [], None
         for ids, entry in entries:
             display = entry.get("display_name")
-            candidates = aliases.get(display, set())
+            candidates = aliases.get((entry["class"], display), set())
             if len(candidates) > 1:
                 entry["display_candidates"] = sorted(candidates)
             for ac in ids:
@@ -253,6 +286,18 @@ def gradle_test_groups(found: dict, tests: set[str], *, methods: bool = False) -
     return groups
 
 
+def gradle_batches(found: dict, tests: set[str]):
+    """Обычные методы запускаются вместе, параметризованные — по одному на свежий XML."""
+    selectors = gradle_test_groups(found, tests, methods=True)
+    isolated = {entry["test"] for entries in found.values() for entry in entries
+                if entry.get("parameterized")}
+    for module, methods in sorted(selectors.items()):
+        if methods - isolated:
+            yield module, methods - isolated, None
+        for method in sorted(methods & isolated):
+            yield module, {method}, method
+
+
 def _test_cmd(cfg: dict, classes: list, override: "str | None") -> str:
     base = override or (cfg.get("quality") or {}).get("test_command") or ""
     maven = ((cfg.get("project") or {}).get("build_system") == "maven")
@@ -301,6 +346,8 @@ def report_states(found: dict, report: dict) -> dict[str, str]:
                 result[entry["test"]] = f"неоднозначный @DisplayName: {', '.join(ambiguous)}"
             elif "error" in states:
                 result[entry["test"]] = "error"
+            elif "skipped" in states:
+                result[entry["test"]] = "skipped"
             elif states:
                 result[entry["test"]] = "failed" if "failed" in states else "passed"
     return result
@@ -322,16 +369,17 @@ def run_check(root: Path, rows: list, found: dict, cfg: dict, expect: str,
         commands = [
             (_test_cmd(cfg, sorted(group), f"{_GRADLEW} {shlex.quote(module + ':cleanTest')} "
                                            f"{shlex.quote(module + ':test')}"),
-             [root / module.lstrip(":").replace(":", "/")], group)
-            for module, group in sorted(groups.items())
+             [root / module.lstrip(":").replace(":", "/")],
+             {method.rsplit(".", 1)[0] for method in group}, isolated)
+            for module, group, isolated in gradle_batches(scoped_found, set(tests))
         ]
     else:
         roots = [root / module.lstrip(":").replace(":", "/") for module in groups]
-        commands = [(_test_cmd(cfg, classes, test_cmd), roots, classes)]
+        commands = [(_test_cmd(cfg, classes, test_cmd), roots, classes, None)]
     failed_commands = []
     cases_by_module = {}
     with junit_report.test_run_lock(root):
-        for cmd, roots, expected_classes in commands:
+        for cmd, roots, expected_classes, isolated in commands:
             before = junit_report.snapshot(root, roots)
             try:
                 completed = subprocess.run(cmd, shell=True, cwd=str(root), capture_output=True,
@@ -345,7 +393,8 @@ def run_check(root: Path, rows: list, found: dict, cfg: dict, expect: str,
             for path in reports:
                 module = junit_report.report_module(path)
                 if module in roots:
-                    cases = junit_report.tally([path], classes=expected_classes)["cases"]
+                    cases = junit_report.tally([path], classes=expected_classes,
+                                               isolated_method=isolated)["cases"]
                     cases_by_module.setdefault(module, []).extend(cases)
 
     errors = []
@@ -369,8 +418,8 @@ def run_check(root: Path, rows: list, found: dict, cfg: dict, expect: str,
     return failed_commands + errors
 
 
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Критерии приёмки ↔ тесты.")
+def argument_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(allow_abbrev=False, description="Критерии приёмки ↔ тесты.")
     ap.add_argument("plan")
     ap.add_argument("--root", default=".")
     ap.add_argument("--task", default=None)
@@ -378,7 +427,11 @@ def main(argv=None) -> int:
     ap.add_argument("--expect", choices=("green", "red"), default=None)
     ap.add_argument("--test-cmd", default=None, help="базовая команда тестов (без фильтра)")
     ap.add_argument("--json", action="store_true")
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None) -> int:
+    args = argument_parser().parse_args(argv)
 
     root = Path(args.root).resolve()
     plan_path = Path(args.plan)

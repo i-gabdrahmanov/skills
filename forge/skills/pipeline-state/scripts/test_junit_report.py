@@ -295,6 +295,44 @@ class TestTally(unittest.TestCase):
         self.assertEqual(result["red"], ["FooTest.assertion"])
         self.assertIn("FooTest.fixture", junit_report.red_reason(result, "scope"))
 
+    def test_jupiter_lifecycle_failure_and_parameter_resolution_are_not_red(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "TEST-FooTest.xml"
+            path.write_text("""<testsuite>
+                <testcase classname="FooTest" name="setup"><failure type="java.lang.IllegalStateException">
+                at org.junit.jupiter.engine.extension.TimeoutExtension.interceptBeforeEachMethod(X.java:78)
+                </failure></testcase>
+                <testcase classname="FooTest" name="arg">
+                <failure type="org.junit.jupiter.api.extension.ParameterResolutionException"/></testcase>
+                <testcase classname="FooTest" name="stub">
+                <failure type="java.lang.UnsupportedOperationException"/></testcase>
+                </testsuite>""", encoding="utf-8")
+            result = junit_report.tally([path])
+            self.assertEqual(len(result["errors"]), 2)
+            self.assertEqual(result["red"], ["FooTest.stub"])
+
+    def test_injectmocks_interface_is_a_setup_error_in_gradle_and_surefire(self):
+        message = ("Cannot instantiate @InjectMocks field named 'service'! "
+                   "Cause: the type 'OrderService' is an interface.")
+        for tag, attr, body in (("failure", message, ""), ("failure", "", message),
+                                ("error", message, "")):
+            with self.subTest(tag=tag, attr=attr), tempfile.TemporaryDirectory() as d:
+                path = Path(d) / "TEST-OrderTest.xml"
+                path.write_text(
+                    '<testsuite><testcase classname="OrderTest" name="price">'
+                    f'<{tag} type="org.mockito.exceptions.base.MockitoException" '
+                    f'message="{attr}">{body}</{tag}></testcase>'
+                    '<testcase classname="OrderTest" name="verify">'
+                    '<failure type="org.mockito.exceptions.verification.WantedButNotInvoked"/>'
+                    '</testcase></testsuite>', encoding="utf-8")
+                result = junit_report.tally([path])
+                self.assertEqual(result["red"], ["OrderTest.verify"])
+                self.assertIn(("OrderTest", "price", "error"), result["cases"])
+                reason = junit_report.red_reason(result, "scope")
+                self.assertIn("OrderTest.price", reason)
+                self.assertIn("@InjectMocks", reason)
+                self.assertIn("OrderService", reason)
+
     def test_broken_xml_skipped(self):
         """Битый XML не валит tally (консервативно пропускается)."""
         with tempfile.TemporaryDirectory() as d:

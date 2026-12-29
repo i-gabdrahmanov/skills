@@ -481,7 +481,7 @@ def main():
         if args.serve_child:
             # The launcher has read the URL and exits. Browser subprocesses and
             # the idle timeout message must not write back to the closed pipe.
-            with open(os.devnull, "w") as sink:
+            with open(os.devnull, "w", encoding="utf-8") as sink:
                 os.dup2(sink.fileno(), sys.stdout.fileno())
                 os.dup2(sink.fileno(), sys.stderr.fileno())
         if not args.no_browser:

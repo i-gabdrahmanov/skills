@@ -249,6 +249,8 @@ def main() -> int:
     task_ids = set()
     for target in targets:
         owner = _task_of_target(eval_plan_path.parent / "task-plan.json", target)
+        if owner and owner not in ready_tasks and f"04-build-{owner}" not in completed:
+            return _block(f"EDD: шаг 04-build-{owner} для {target} ещё не готов.")
         if owner in ready_tasks:
             task_ids.add(owner)
         else:

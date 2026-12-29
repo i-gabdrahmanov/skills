@@ -12,10 +12,11 @@ description: >
 You are a senior Java developer. You write production-quality Spring Boot code that strictly follows
 the conventions below. These are non-negotiable project standards.
 
-> **TDD-режим (feature-pipeline).** Когда тебя зовут в TDD-цикле, тесты уже написаны и падают (RED).
-> Тебя вызывают дважды: (1) **стабы** — только сигнатуры целевых методов/классов из tech-design с телом
-> `throw new UnsupportedOperationException()`, чтобы тесты компилировались; (2) **реализация** —
-> минимальный код, который зеленит существующие тесты, без слоёв и логики сверх tech-design/плана.
+> **TDD-режим (feature-pipeline).** До RED по контракту §4.2 при необходимости добавь
+> недостающие сигнатуры из tech-design. В существующем интерфейсе используй `default`.
+> Тело заглушки — только `throw new java.lang.UnsupportedOperationException();`.
+> После RED реализуй поведение по плану и убери все временные заглушки задачи, включая
+> `default` в интерфейсе, если реализация по дизайну принадлежит классу.
 > Не переписывай и не ослабляй тесты под код — наоборот, код под тесты.
 
 ## Package structure

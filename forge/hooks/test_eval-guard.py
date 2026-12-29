@@ -255,6 +255,21 @@ class TestPrewriteEvalsOnly(unittest.TestCase):
         return _run({"tool_name": "Write", "cwd": str(tmp),
                      "tool_input": {"file_path": str(tmp / "src/main/java/X.java")}})
 
+    def test_compile_for_another_active_task_does_not_authorize_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            self._project(tmp, cache={"compile-t1": {"status": "passed"}})
+            path = tmp / "ground/statements/feature-pipeline/feat-x/manifest.json"
+            path.write_text(json.dumps({"feature": "feat-x", "steps": [
+                {"id": "04-build-T1", "status": "in_progress"},
+                {"id": "04-test-T2", "status": "pending"},
+                {"id": "04-build-T2", "status": "pending", "depends_on": ["04-test-T2"]},
+            ]}), encoding="utf-8")
+            (tmp / "docs/feature-pipeline/feat-x/task-plan.json").write_text(json.dumps({
+                "tasks": [{"id": "T2", "artifacts": ["src/main/java/X.java"]}]
+            }), encoding="utf-8")
+            self.assertEqual(self._write(tmp), 2)
+
     def test_blocks_only_on_prewrite_eval(self):
         with tempfile.TemporaryDirectory() as d:
             tmp = Path(d)

@@ -478,7 +478,7 @@ def _check_gate_result(step: dict, project: Path, skill: str, feature: str):
     elif rec.get("passed") is not True:
         problem = f"гейт шага НЕ пройден (passed:false): {rec.get('reason', 'exit code != 0')}"
     if problem is None:
-        return
+        return rec
     ov = _load_override(project, skill, feature, f"gate-result-{step_id}")
     if ov:
         step.setdefault("override_warnings", [])
@@ -489,12 +489,18 @@ def _check_gate_result(step: dict, project: Path, skill: str, feature: str):
         print(f"  {msg}", file=sys.stderr)
         return
     record_script = Path(__file__).resolve().parent / "record_gate.py"
+    hint = "(для прямого RED: --expect red --compile-cmd \"<компиляция>\")"
+    if step_id.startswith("04-test-"):
+        hint = f"(check_tests_red.py <план> --root <проект> --task {step_id.removeprefix('04-test-')})"
+    elif step_id.startswith("04-build-"):
+        hint = (f"(check_acceptance.py <план> --root <проект> "
+                f"--task {step_id.removeprefix('04-build-')} --expect green)")
     raise StepGateBlocked(
         f"Шаг {step_id} нельзя закрыть: {problem}.\n"
         f"   Прогони гейт через раннер (он сам запишет evidence):\n"
         f"   python3 {record_script} --project {project} --skill {skill} --feature {feature} "
         f"--step-id {step_id} --cmd \"<команда гейта>\"  "
-        f"(для RED: --expect red --compile-cmd \"<компиляция>\")\n"
+        f"{hint}\n"
         f"   Если гейт объективно неприменим:\n"
         + _override_hint(f"gate-result-{step_id}", feature, step_id, "<почему>")
     )
@@ -880,6 +886,63 @@ def main():
         _apply(args, project, pdir, manifest_path)
 
 
+def _retry_step(step: dict, project: Path, skill: str, feature: str) -> None:
+    """Снять доказательства и результаты старой попытки, сохранив счётчики."""
+    judges = set(step.get("required_judges") or [])
+    if _pp and skill == "feature-pipeline":
+        judges.update(_pp.match_required_judges(step["id"]))
+    # Сначала обнуляем старые доказательства, затем публикуем открытый шаг.
+    overrides = {f"{name}-{step['id']}" for name in
+                 ("gate-result", "step-skip", "doc-approved", "grounding-substance", "artifacts")}
+    overrides.update(judges - FE.SCOPED_JUDGES)
+    FE.append_event(project, skill, feature, "retry", step_id=step["id"],
+                    judges=sorted(judges), overrides=sorted(overrides))
+    for field in ("started_at", "completed_at", "duration_ms", "closed_by", "output_file",
+                  "checkpoint", "error", "red_inputs"):
+        step.pop(field, None)
+
+
+def _dependent_steps(steps: list, initial: str):
+    """Транзитивные зависимости, включая ещё открытые шаги с записанным гейтом."""
+    invalid = {initial}
+    while True:
+        before = len(invalid)
+        for step in steps:
+            if step["id"] not in invalid and invalid.intersection(step.get("depends_on") or []):
+                invalid.add(step["id"])
+                yield step
+        if before == len(invalid):
+            return
+
+
+def _check_tdd_inputs(step: dict, steps: list, project: Path, skill: str, feature: str, gate: dict):
+    import tdd_inputs
+    sid = step["id"]
+    if "kind" not in gate and "inputs" not in gate and not (
+            _task_docs_dir(project, skill, feature) / "task-plan.json").exists():
+        return  # Файловые маркеры старых прогонов до появления журнала и плана задач.
+    try:
+        current = tdd_inputs.snapshot(project, skill, feature, sid)
+    except (OSError, ValueError, TypeError) as exc:
+        raise StepGateBlocked(f"Не удалось сверить файлы {sid}: {exc}") from exc
+    if gate.get("inputs") != current:
+        raise StepGateBlocked(f"Для {sid} нет актуальной проверки кода, тестов и плана. "
+                              "Повтори record_gate.py.")
+    contract = {k: current[k] for k in ("plan", "tests")}
+    if sid.startswith("04-test-"):
+        if step.get("status") == "completed" and step.get("red_inputs") not in (None, contract):
+            raise StepGateBlocked(f"Для замены тестов переоткрой RED {sid}.")
+        step["red_inputs"] = contract
+    else:
+        red_id = "04-test-" + _pp.build_task_id(sid)
+        red = next((s for s in steps if s["id"] == red_id), None)
+        if (red and red.get("status") == "completed" and red.get("red_inputs") != contract
+                and not (not red.get("red_inputs")
+                         and _load_override(project, skill, feature, f"gate-result-{red_id}"))):
+            raise StepGateBlocked(f"Тесты или план отличаются от проверенных на RED {red_id}. "
+                                  "Восстанови их или повтори RED перед GREEN.")
+
+
 def _apply(args, project: Path, pdir: Path, manifest_path: Path) -> None:
     """Переход шага в манифесте. Зовётся ТОЛЬКО под замком манифеста (см. main)."""
     manifest = safe_load_json(manifest_path, what="manifest")
@@ -907,6 +970,18 @@ def _apply(args, project: Path, pdir: Path, manifest_path: Path) -> None:
     # Обход всех гейтов закрытия — только с явным согласием пользователя (R4)
     skip_consent = _check_skip_judges(project, args.feature) if args.skip_judges else None
 
+    tdd = args.skill == "feature-pipeline" and args.step_id.startswith(("04-test-", "04-build-"))
+    final = (_pp and args.skill == "feature-pipeline"
+             and args.step_id in _pp.VERIFY_STEP_IDS + _pp.DOCUMENT_STEP_IDS)
+    if not args.skip_judges and ((args.status == "completed" and (tdd or final))
+                                 or (tdd and args.status == "in_progress")):
+        if not _pp:
+            raise StepGateBlocked("Недоступна проверка зависимостей pipeline_phases")
+        status_by_id = {entry["id"]: entry.get("status") for entry in steps}
+        ready, missing = _pp.deps_satisfied(step, status_by_id)
+        if not ready:
+            raise StepGateBlocked(f"Шаг {args.step_id} ждёт: {', '.join(missing)}")
+
     # Брейк ре-итераций: переоткрытие закрытого шага лимитируется quality.max_step_reopens.
     # `skipped` входит в список закрытых наравне с completed/failed: без него петля
     # completed→skipped→pending возвращала шаг в работу, НЕ трогая step["reopens"], и лимит
@@ -917,18 +992,12 @@ def _apply(args, project: Path, pdir: Path, manifest_path: Path) -> None:
         step.pop("override_warnings", None)
         if not args.skip_judges:
             _check_reopen_limit(step, project, args.skill, args.feature)
-        judges = set(step.get("required_judges") or [])
-        if _pp and args.skill == "feature-pipeline":
-            judges.update(_pp.match_required_judges(args.step_id))
-        # Сначала обнуляем старые доказательства, затем публикуем открытый шаг.
-        overrides = {f"{name}-{args.step_id}" for name in
-                     ("gate-result", "step-skip", "doc-approved", "grounding-substance", "artifacts")}
-        overrides.update(judges - FE.SCOPED_JUDGES)
-        FE.append_event(project, args.skill, args.feature, "retry", step_id=args.step_id,
-                        judges=sorted(judges), overrides=sorted(overrides))
-        for field in ("started_at", "completed_at", "duration_ms", "closed_by", "output_file",
-                      "checkpoint", "error"):
-            step.pop(field, None)
+        _retry_step(step, project, args.skill, args.feature)
+        if tdd:
+            for child in _dependent_steps(steps, args.step_id):
+                child.pop("override_warnings", None)
+                _retry_step(child, project, args.skill, args.feature)
+                child["status"] = "pending"
 
     # Детерминированная блокировка: не даём закрыть шаг без судей и без субагентного
     # происхождения. Условия `prev_status != "completed"` здесь БЫТЬ НЕ ДОЛЖНО: с ним повторный
@@ -939,15 +1008,10 @@ def _apply(args, project: Path, pdir: Path, manifest_path: Path) -> None:
     # если вердикты на месте, оно и пройдёт заново.
     design_inputs = None
     if not args.skip_judges and args.status == "completed":
-        if _pp and args.skill == "feature-pipeline":
-            final_ids = _pp.VERIFY_STEP_IDS + _pp.DOCUMENT_STEP_IDS
-            if args.step_id in final_ids:
-                status_by_id = {entry["id"]: entry.get("status") for entry in steps}
-                ready, missing = _pp.deps_satisfied(step, status_by_id)
-                if not ready:
-                    raise StepGateBlocked(f"Шаг {args.step_id} ждёт: {', '.join(missing)}")
         _check_subagent_origin(step, args.closed_by, project, args.skill, args.feature)
-        _check_gate_result(step, project, args.skill, args.feature)
+        gate = _check_gate_result(step, project, args.skill, args.feature)
+        if tdd and gate:
+            _check_tdd_inputs(step, steps, project, args.skill, args.feature, gate)
         design_inputs = _check_judges(step, project, args.skill, args.feature)
         _check_grounding_substance(step, project, args.skill, args.feature)
         _check_required_decisions(step, project, args.skill, args.feature)

@@ -756,7 +756,8 @@ def _feature_test_classes(feature_dir: Path | None, slug: str, step_id: str | No
     return {key: sorted(selectors) for key, selectors in groups.items()}
 
 
-def _run_scoped_red(root: Path, label: str, cmd: list[str], groups: dict):
+def _run_scoped_red(root: Path, label: str, cmd: list[str], groups: dict, policy: dict):
+    import subprocess
     junit_scripts = Path(__file__).resolve().parents[2] / "pipeline-state" / "scripts"
     if str(junit_scripts) not in sys.path:
         sys.path.insert(0, str(junit_scripts))
@@ -775,6 +776,14 @@ def _run_scoped_red(root: Path, label: str, cmd: list[str], groups: dict):
                                        classes=groups[key])
             red.extend(tally["red"])
             errors.extend(tally["errors"])
+            if tally["green"]:
+                reason = junit_report.red_reason(
+                    tally, hint_scope=label, allow_invariants=bool(policy.get("allow_invariants")),
+                    invariant_pattern=policy.get("invariant_pattern") or junit_report.DEFAULT_INVARIANT_PATTERN)
+                if reason:
+                    errors.append(reason)
+            if tally["skipped"] and not policy.get("allow_invariants"):
+                errors.append(f"Пропущено тестов RED: {tally['skipped']}")
     return result, red, errors
 
 
@@ -782,6 +791,8 @@ def check_red(slug: str, feature_dir: Path | None) -> dict:
     """Проверка RED-тестов: запускает тесты фичи (Gradle --tests / Maven -Dtest по build-системе
     из policy.json/pipeline.json) с фильтром по тест-классам фичи и проверяет exit code."""
     import subprocess
+    from check_tests_red import java_signature_error
+    import junit_report
 
     project_root = PROJECT_ROOT
 
@@ -921,7 +932,8 @@ def check_red(slug: str, feature_dir: Path | None) -> dict:
                     task = cmd[1]
                     cmd.insert(1, task[:-4] + "cleanTest")
                 print(f"RED {JUDGE_STEP_ID}: {shlex.join(cmd)}", file=sys.stderr)
-                r, red, errors = _run_scoped_red(project_root, label, cmd, feat_classes)
+                r, red, errors = _run_scoped_red(project_root, label, cmd, feat_classes,
+                                                 (_cfg.get("quality") or {}).get("red_gate") or {})
             else:
                 r = subprocess.run(cmd, cwd=str(project_root), capture_output=True,
                                    text=True, timeout=300)
@@ -932,12 +944,21 @@ def check_red(slug: str, feature_dir: Path | None) -> dict:
             # до gradle (fail-open по отсутствию feat_classes). Найдено e2e на Gradle+JaCoCo,
             # где check_tests_red говорил PASS, а red-judge на том же состоянии — FAIL.
             out = (r.stdout or "") + (r.stderr or "")
+            signature_error = java_signature_error(out) if r.returncode else None
+            if not JUDGE_STEP_ID and r.returncode:
+                # Старый вызов без шага не получает выборку JUnit по классам задачи.
+                setup_error = junit_report.inject_mocks_error(out)
+                if setup_error:
+                    errors.append(setup_error)
             compile_broken = ("compileTestJava FAILED" in out or "compileJava FAILED" in out
                               or "error: cannot find symbol" in out
-                              or "Compilation failed" in out)
+                              or "Compilation failed" in out or "COMPILATION ERROR" in out
+                              or signature_error is not None)
             if compile_broken:
                 passed = False
-                detail = "тесты фазы RED не компилируются — RED обязан компилироваться"
+                detail = "тесты фазы RED не компилируются"
+                if signature_error:
+                    detail += f"\n{signature_error}"
                 blocking_issues.append(f"RED-judge {label}: {detail}")
                 all_passed = False
             elif r.returncode == 0:
@@ -1167,7 +1188,7 @@ def _check_forbidden_test_annotations(
     return checks, blocking, warnings
 
 
-def _build_floor() -> tuple:
+def _build_floor(feature_dir: Path | None = None) -> tuple:
     """Детерминированный пол build-judge: ловит stubs даже без/при битом LLM-вердикте."""
     checks, blocking, warnings = [], [], []
     try:
@@ -1176,8 +1197,24 @@ def _build_floor() -> tuple:
         detail = f"Не удалось получить production-изменения: {exc}"
         return [{"name": "Git production diff", "status": "FAIL",
                  "detail": detail, "severity": "error"}], [detail], []
+    # После промежуточного коммита diff от HEAD пуст. Сигнатуры §4.2 всё равно
+    # должны быть реализованы во всех запланированных Java-файлах этой задачи.
+    planned = set()
+    task_id = _pp.build_task_id(JUDGE_STEP_ID)
+    if feature_dir and task_id:
+        import check_build as artifacts
+        plan = _load_json(feature_dir / "task-plan.json") or {}
+        for task in plan.get("tasks", []):
+            if task.get("id") != task_id:
+                continue
+            for name in task.get("artifacts") or []:
+                if isinstance(name, str) and name.endswith(".java"):
+                    path = artifacts.find_artifact(PROJECT_ROOT, name)
+                    if path and "src/main/" in path.relative_to(PROJECT_ROOT).as_posix():
+                        planned.add(path)
+    extra = planned.difference(files)
     stubs, todos = [], []
-    for p in files:
+    for p in [*files, *sorted(extra)]:
         try:
             txt = p.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
@@ -1185,6 +1222,10 @@ def _build_floor() -> tuple:
             blocking.append(detail)
             checks.append({"name": "Чтение production-файла", "status": "FAIL",
                            "detail": detail, "severity": "error"})
+            continue
+        if p in extra:
+            if re.search(r"throw\s+new\s+(?:java\.lang\.)?UnsupportedOperationException\s*\(\s*\)\s*;", txt):
+                stubs.append(f"{p.name}: осталась заглушка §4.2")
             continue
         for ln in txt.splitlines():
             if _STUB_RE.search(ln):
@@ -1197,7 +1238,7 @@ def _build_floor() -> tuple:
         blocking.extend(f"stub в production: {s}" for s in stubs[:5])
     else:
         checks.append({"name": "Нет stubs (детерминированно)", "status": "PASS",
-                       "detail": f"{len(files)} изменённых файлов src/main", "severity": "error"})
+                       "detail": f"Проверено файлов src/main: {len(files) + len(extra)}", "severity": "error"})
     if todos:
         warnings.extend(f"TODO/FIXME: {t}" for t in todos[:5])
     return checks, blocking, warnings
@@ -1251,7 +1292,7 @@ def check_build(slug: str, feature_dir: Path | None) -> dict:
 
     Пол работает даже если LLM-вердикт отсутствует/невалиден — LLM не может «протащить»
     stubs, объявив passed=true (важно на слабой модели Qwen)."""
-    floor_checks, floor_block, floor_warn = _build_floor()
+    floor_checks, floor_block, floor_warn = _build_floor(feature_dir)
     if feature_dir is None:
         return _make_verdict(
             "build-judge", slug, False,

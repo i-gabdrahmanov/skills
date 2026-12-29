@@ -25,6 +25,8 @@ PAUSE = REPO / "skills/pipeline-state/scripts/pause.py"
 sys.path.insert(0, str(REPO / "skills/feature-pipeline/scripts"))
 import pipeline_phases as _pp  # noqa: E402
 import forge_events as FE  # noqa: E402
+sys.path.insert(0, str(UPDATE.parent))
+import tdd_inputs  # noqa: E402
 
 STATIC = [
     {"id": "00-brd", "depends_on": []},
@@ -59,7 +61,8 @@ class MultiFeatureGate(unittest.TestCase):
     def _setup_feature(self, feat):
         docs = self.proj / "docs/feature-pipeline" / feat
         docs.mkdir(parents=True, exist_ok=True)
-        for name in ("sdd.md", "tech-design.md", "task-plan.json"):
+        (docs / "task-plan.json").write_text('{"tasks":[{"id":"TASK1"}]}', encoding="utf-8")
+        for name in ("sdd.md", "tech-design.md"):
             (docs / name).write_text("fixture", encoding="utf-8")
         inputs = FE.design_judge_inputs(docs)
         r = _run([INIT, "--project", self.proj, "--skill", "feature-pipeline",
@@ -115,8 +118,10 @@ class MultiFeatureGate(unittest.TestCase):
             # update._check_subagent_origin требует его для subagent-фаз (а не флаг --closed-by)
             (odir / f"{sid}.json").write_text(json.dumps({"step_id": sid}), encoding="utf-8")
             # gate-result evidence (пишет record_gate.py) — нужен build/verify-шагам
-            (gdir / f"{sid}.json").write_text(json.dumps(
-                {"produced_by": "record_gate", "step_id": sid, "passed": True}), encoding="utf-8")
+            record = {"produced_by": "record_gate", "step_id": sid, "passed": True}
+            if sid.startswith(("04-test-", "04-build-")):
+                record["inputs"] = tdd_inputs.snapshot(self.proj, "feature-pipeline", feat, sid)
+            (gdir / f"{sid}.json").write_text(json.dumps(record), encoding="utf-8")
             r = _run([UPDATE, "--project", self.proj, "--skill", "feature-pipeline",
                       "--feature", feat, "--step-id", sid, "--status", "completed",
                       "--closed-by", "subagent",  # как state-recorder на SubagentStop (C3)

@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "sdd" / "scripts"))
@@ -237,14 +238,8 @@ class TestRedJudgePolarity(unittest.TestCase):
                        "sdd_ref": "REQ-1",
                        "artifacts": ["src/main/java/A.java",
                                      "src/test/java/ATest.java"]}]}), encoding="utf-8")
-        # check_red импортирует subprocess внутри себя — патчим сам модуль subprocess.
-        import subprocess as _sp
-        orig = _sp.run
-        _sp.run = lambda *a, **k: proc
-        try:
+        with patch.object(rj, "PROJECT_ROOT", tmp), patch.object(subprocess, "run", return_value=proc):
             return rj.check_red("ORD-1", feature_dir)
-        finally:
-            _sp.run = orig
 
     def _verdict(self, tmp, proc):
         v = self._run(tmp, proc)
@@ -276,7 +271,8 @@ class TestRedJudgePolarity(unittest.TestCase):
                 "tasks": [{"id": "T1", "layers": ["service"], "acceptance": ["a"],
                            "sdd_ref": "REQ-1",
                            "artifacts": ["src/main/java/A.java"]}]}), encoding="utf-8")
-            v = rj.check_red("ORD-2", feature_dir)
+            with patch.object(rj, "PROJECT_ROOT", tmp):
+                v = rj.check_red("ORD-2", feature_dir)
             self.assertFalse(v.get("passed"), "пустой scope не может давать PASS")
             self.assertIn("scope", " ".join(v.get("blocking_issues") or []))
 
@@ -287,6 +283,27 @@ class TestRedJudgePolarity(unittest.TestCase):
                 Path(d), self._Proc(1, "> Task :compileTestJava FAILED"))
             self.assertFalse(passed, "RED обязан компилироваться")
             self.assertIn("компилируются", blocking)
+
+    def test_missing_overload_points_to_signature_preparation(self):
+        error = ("[ERROR] OrderTest.java:[14,30] method price in interface sample.OrderService "
+                 "cannot be applied to given types;\n  required: no arguments\n  found: int")
+        for output in (error, "> Task :compileTestJava FAILED\n" + error):
+            with self.subTest(output=output), tempfile.TemporaryDirectory() as d:
+                passed, blocking = self._verdict(Path(d), self._Proc(1, output))
+                self.assertFalse(passed)
+                self.assertIn("price", blocking)
+                self.assertIn("OrderService", blocking)
+                self.assertIn("required: no arguments", blocking)
+                self.assertIn("found: int", blocking)
+                self.assertIn("4.2", blocking)
+
+    def test_injectmocks_setup_failure_is_not_standalone_red(self):
+        with tempfile.TemporaryDirectory() as d:
+            passed, blocking = self._verdict(Path(d), self._Proc(
+                1, "Cannot instantiate @InjectMocks field named 'service'! "
+                   "Cause: the type 'OrderService' is an interface."))
+            self.assertFalse(passed)
+            self.assertIn("OrderService", blocking)
 
 
 if __name__ == "__main__":

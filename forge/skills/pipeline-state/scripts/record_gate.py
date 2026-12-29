@@ -220,7 +220,8 @@ def _check_cmd_substance(step_id: str, cmd: str, compile_cmd: str = "") -> "str 
             f"override_judge --judge gate-result-{step_id} после approval-маркера.")
 
 
-def _check_task_gate(step_id: str, cmd: str, expect: str) -> str | None:
+def _check_task_gate(step_id: str, cmd: str, expect: str, *, project: Path | None = None,
+                     feature: str | None = None) -> str | None:
     if step_id.startswith("04-test-"):
         task = step_id.removeprefix("04-test-")
         script = "check_tests_red.py"
@@ -231,6 +232,8 @@ def _check_task_gate(step_id: str, cmd: str, expect: str) -> str | None:
         return None
     segments, _ = _cmd_segments(cmd)
     gate_segments = [argv for argv in segments if _segment_runs(argv, script)]
+    if project is not None and (len(segments) != 1 or len(gate_segments) != 1):
+        return f"Для {step_id} запусти {script} для плана фичи {feature} отдельной командой."
     if not gate_segments and script == "check_tests_red.py" and expect != "red":
         return "Для прямого запуска RED-тестов нужны --expect red и --compile-cmd."
     for argv in gate_segments:
@@ -249,6 +252,13 @@ def _check_task_gate(step_id: str, cmd: str, expect: str) -> str | None:
                       for i, arg in enumerate(argv) if arg == flag or arg.startswith(f"{flag}=")]
             if values != [value]:
                 return f"Для шага {step_id} команда {script} требует {flag} {value}."
+        if project is not None:
+            import tdd_inputs
+            i = next(i for i, word in enumerate(argv) if Path(word.replace("\\", "/")).name == script)
+            try:
+                tdd_inputs.validate_command(project, feature, step_id, argv[i + 1:])
+            except (OSError, ValueError) as exc:
+                return str(exc)
     return None
 
 
@@ -336,7 +346,9 @@ def main() -> int:
         return 2
     scope = (project, args.skill, args.feature)
     started_boundary = FE._reopen_boundary(FE.read_events(*scope), step=args.step_id)
-    why = _check_task_gate(args.step_id, args.cmd, args.expect)
+    scoped = args.skill == "feature-pipeline" and args.step_id.startswith(("04-test-", "04-build-"))
+    why = _check_task_gate(args.step_id, args.cmd, args.expect,
+                           project=project if scoped else None, feature=args.feature)
     if why:
         print(f"[record_gate] ОТКАЗ: {why}", file=sys.stderr)
         return 2
@@ -348,6 +360,14 @@ def main() -> int:
         "cmd": args.cmd,
         "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+
+    if scoped:
+        import tdd_inputs
+        try:
+            record["inputs"] = tdd_inputs.snapshot(*scope, args.step_id)
+        except (OSError, ValueError, TypeError) as exc:
+            print(f"[record_gate] Не удалось проверить файлы {args.step_id}: {exc}", file=sys.stderr)
+            return 2
 
     if args.expect == "red":
         if not args.compile_cmd:
@@ -401,6 +421,12 @@ def main() -> int:
     record.pop("produced_by", None)
     out = FE.events_path(*scope)
     with exclusive_lock(out.parent / "manifest.lock"):
+        if scoped and record["passed"]:
+            try:
+                if record["inputs"] != tdd_inputs.snapshot(*scope, args.step_id):
+                    record.update(passed=False, reason="Файлы задачи изменились во время проверки.")
+            except (OSError, ValueError, TypeError) as exc:
+                record.update(passed=False, reason=f"Не удалось повторно проверить файлы: {exc}")
         if FE._reopen_boundary(FE.read_events(*scope), step=args.step_id) != started_boundary:
             print(f"[record_gate] шаг '{args.step_id}' переоткрыт во время проверки. "
                   "Повтори проверку для текущей итерации.", file=sys.stderr)

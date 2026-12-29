@@ -29,6 +29,8 @@ ADD_STEPS_FP = REPO / "skills/feature-pipeline/scripts/add_steps.py"
 sys.path.insert(0, str(REPO / "skills/feature-pipeline/scripts"))
 import pipeline_phases as _pp  # noqa: E402
 import forge_events as FE  # noqa: E402
+sys.path.insert(0, str(UPDATE.parent))
+import tdd_inputs  # noqa: E402
 
 SLUG = "KID-1"  # Jira-ключ: init.py гейтит feature-pipeline на формат ключа
 
@@ -149,8 +151,10 @@ class GoldenStateCycle(unittest.TestCase):
             (odir / f"{step_id}.json").write_text(json.dumps({"step_id": step_id}), encoding="utf-8")
             # gate-result evidence (его пишет record_gate.py) — update требует его
             # для build/verify-шагов (GATE_RESULT_PREFIXES)
-            (gdir / f"{step_id}.json").write_text(json.dumps(
-                {"produced_by": "record_gate", "step_id": step_id, "passed": True}), encoding="utf-8")
+            record = {"produced_by": "record_gate", "step_id": step_id, "passed": True}
+            if step_id.startswith(("04-test-", "04-build-")):
+                record["inputs"] = tdd_inputs.snapshot(self.proj, "feature-pipeline", SLUG, step_id)
+            (gdir / f"{step_id}.json").write_text(json.dumps(record), encoding="utf-8")
             r = _run([UPDATE, "--project", self.proj, "--skill", "feature-pipeline",
                       "--feature", SLUG, "--step-id", step_id, "--status", "completed",
                       # как state-recorder на SubagentStop — иначе subagent-фазы блокируются (C3)
@@ -266,7 +270,10 @@ class GoldenStateCycle(unittest.TestCase):
             FE.append_event(self.proj, "feature-pipeline", SLUG, "judge", judge=judge,
                             layer="final", step_id=first, passed=True, verdict="PASS")
         FE.append_event(self.proj, "feature-pipeline", SLUG, "origin", step_id=second)
-        FE.append_event(self.proj, "feature-pipeline", SLUG, "gate", step_id=second, passed=True)
+        (self.docs / "task-plan.json").write_text(
+            '{"tasks":[{"id":"TASK1"},{"id":"TASK2"}]}', encoding="utf-8")
+        FE.append_event(self.proj, "feature-pipeline", SLUG, "gate", step_id=second, passed=True,
+                        inputs=tdd_inputs.snapshot(self.proj, "feature-pipeline", SLUG, second))
         update = [UPDATE, "--project", self.proj, "--skill", "feature-pipeline",
                   "--feature", SLUG, "--step-id", second, "--status", "completed"]
         denied = _run(update, self.proj)

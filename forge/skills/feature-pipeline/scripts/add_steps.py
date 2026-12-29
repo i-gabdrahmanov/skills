@@ -359,8 +359,20 @@ def add_steps(skill: str, feature: str, steps: list, task_plan: dict | None = No
             previous = m.get("task_plan_digests") or {}
             changed_tasks = {tid for tid, digest in task_digests.items()
                              if tid in previous and previous[tid] != digest}
-            rewired, reset = _wire_verification({step["id"]: step for step in m["steps"]},
-                                               changed_tasks)
+            # Задача могла сменить слой с migration на service. Старый GREEN уже
+            # существует, но теперь должен дождаться только что добавленного RED.
+            by_id = {s["id"]: s for s in m["steps"]}
+            for expected in steps:
+                task_id = pp.build_task_id(expected["id"])
+                if not task_id:
+                    continue
+                build = by_id[expected["id"]]
+                red = f"04-test-{task_id}"
+                deps = build.get("depends_on") or []
+                if red in expected.get("depends_on", []) and red not in deps:
+                    build["depends_on"] = [red, *deps]
+                    changed_tasks.add(task_id)
+            rewired, reset = _wire_verification(by_id, changed_tasks)
             snapshots_changed = previous != task_digests
             if snapshots_changed:
                 m["task_plan_digests"] = task_digests
@@ -371,7 +383,7 @@ def add_steps(skill: str, feature: str, steps: list, task_plan: dict | None = No
                                 overrides=[f"gate-result-{sid}", f"step-skip-{sid}"])
                 step["status"] = "pending"
                 for field in ("started_at", "completed_at", "closed_by", "duration_ms",
-                              "output_file", "override_warnings", "error"):
+                              "output_file", "override_warnings", "error", "red_inputs", "checkpoint"):
                     step.pop(field, None)
                 reset_ids.append(sid)
         if not (added or rewired or reset_ids or snapshots_changed):

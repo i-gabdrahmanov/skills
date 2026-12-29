@@ -295,7 +295,25 @@ def report_module(path: Path) -> Path | None:
     return None
 
 
-def tally(files: Iterable[Path], *, classes: Iterable[str] | None = None) -> dict:
+def inject_mocks_error(text: str) -> str | None:
+    """MockitoExtension упал до вызова теста. Ошибки verify() остаются обычным RED."""
+    if "Cannot instantiate @InjectMocks field" not in text:
+        return None
+    match = re.search(r"the type '([^'\r\n]+)' is an interface", text)
+    if match:
+        return (f"@InjectMocks не может создать интерфейс {match[1]}. "
+                "Укажи конкретный класс реализации или передай готовый экземпляр.")
+    return "Mockito не смог создать объект @InjectMocks. Проверь тип и конструктор."
+
+
+_JUNIT_LIFECYCLE = re.compile(
+    r"(?m)^\s*at (?:[\w.]+/)?org\.junit\.jupiter\.engine\.[\w.$]+"
+    r"\.(?:intercept|invoke|synthesize)(?:Before|After)(?:Each|All)Method"
+)
+
+
+def tally(files: Iterable[Path], *, classes: Iterable[str] | None = None,
+          isolated_method: str | None = None) -> dict:
     """Пофайловый разбор: {'reports': N, 'red': [имена], 'green': [имена], 'skipped': N}.
     Битый XML пропускается (не наш файл / оборванная запись) — консервативно не считается."""
     red: list[str] = []
@@ -315,24 +333,37 @@ def tally(files: Iterable[Path], *, classes: Iterable[str] | None = None) -> dic
             cls, method = tc.get("classname", "?"), tc.get("name", "?")
             if selected is not None and cls not in selected:
                 continue
+            # Gradle подписывает вызовы параметризованного теста как "[1] 42".
+            # Привязка доказана только для запуска с единственным селектором метода.
+            if isolated_method and cls == isolated_method.rsplit(".", 1)[0]:
+                method = isolated_method.rsplit(".", 1)[1]
             name = f"{cls}.{method}"
             error = tc.find("error")
-            failure = tc.find("failure")
+            problem = error if error is not None else tc.find("failure")
             if tc.find("skipped") is not None:
                 skipped += 1
-            elif error is not None or (failure is not None and (
-                    failure.get("type", "").endswith(".UnfinishedStubbingException")
-                    or "Failed to load ApplicationContext" in failure.get("message", "")
-                    or "ApplicationContext failure threshold" in failure.get("message", ""))):
-                detail = (error if error is not None else failure).get("type")
-                errors.append(f"{name} ({detail})" if detail else name)
-                cases.append((cls, method, "error"))
-            elif failure is not None:
-                red.append(name)
-                cases.append((cls, method, "failed"))
-            else:
+                cases.append((cls, method, "skipped"))
+            elif problem is None:
                 green.append(name)
                 cases.append((cls, method, "passed"))
+            else:
+                kind = problem.get("type", "")
+                message = problem.get("message", "")
+                setup = None
+                if not kind or kind.startswith("org.mockito."):
+                    setup = inject_mocks_error(message) or inject_mocks_error(problem.text or "")
+                if not setup and (kind == "org.junit.jupiter.api.extension.ParameterResolutionException"
+                                  or _JUNIT_LIFECYCLE.search(problem.text or "")):
+                    setup = "ошибка подготовки или завершения теста JUnit"
+                if (error is not None or setup or kind.endswith(".UnfinishedStubbingException")
+                        or "Failed to load ApplicationContext" in message
+                        or "ApplicationContext failure threshold" in message):
+                    detail = " — ".join(filter(None, (kind, setup)))
+                    errors.append(f"{name} ({detail})" if detail else name)
+                    cases.append((cls, method, "error"))
+                else:
+                    red.append(name)
+                    cases.append((cls, method, "failed"))
     return {"reports": reports, "red": red, "green": green, "errors": errors,
             "skipped": skipped, "cases": cases}
 

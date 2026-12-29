@@ -279,6 +279,27 @@ class TestDeriveFromTaskPlan(unittest.TestCase):
         steps = self._derive({"tdd": True, "eval_enabled": True})
         self.assertEqual(sorted(steps["05-tests"]), ["04-build-T1", "04-build-T2"])
 
+    def test_existing_build_waits_for_new_red_after_layer_change(self):
+        project = self._project({"tdd": True, "eval_enabled": False})
+        self.addCleanup(shutil.rmtree, project)
+        path = project / "ground/statements" / SKILL / FEATURE / "manifest.json"
+        cmd = [sys.executable, "-B", str(SCRIPT), "--project-root", str(project),
+               "--skill", SKILL, "--feature", FEATURE, "--from-task-plan"]
+        subprocess.run(cmd, check=True, capture_output=True)
+        manifest = json.loads(path.read_bytes())
+        build = next(s for s in manifest["steps"] if s["id"] == "04-build-T1")
+        build["status"] = "completed"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        plan = project / "docs" / SKILL / FEATURE / "task-plan.json"
+        data = json.loads(plan.read_bytes())
+        data["tasks"][0]["layers"] = ["service"]
+        plan.write_text(json.dumps(data), encoding="utf-8")
+        for _ in range(2):
+            subprocess.run(cmd, check=True, capture_output=True)
+            build = next(s for s in json.loads(path.read_bytes())["steps"] if s["id"] == "04-build-T1")
+            self.assertEqual(build["status"], "pending")
+            self.assertEqual(build["depends_on"].count("04-test-T1"), 1)
+
     def test_init_from_active_phases_uses_manifest_step_ids(self):
         project = self._project({"tdd": True, "eval_enabled": False})
         self.addCleanup(shutil.rmtree, project)

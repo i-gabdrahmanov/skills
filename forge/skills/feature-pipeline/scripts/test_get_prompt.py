@@ -89,6 +89,26 @@ class TestGetPrompt(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("не найдена", res.stderr)
 
+    def test_red_contracts_cover_concrete_target_and_existing_interface(self):
+        hooks = str(SCRIPT_DIR.parents[2] / "hooks")
+        sys.path.insert(0, hooks)
+        self.addCleanup(sys.path.remove, hooks)
+        from _tdd_stub import _adds_signature
+
+        writer = _run("4.1").stdout
+        self.assertIn("@InjectMocks OrderServiceImpl", writer)
+        self.assertIn("@Mock", writer)
+        self.assertIn("@InjectMocks", _run("7.2").stdout)
+        stub = _run("4.2").stdout
+        self.assertIn("artifacts", stub)
+        example = re.search(r"`(default [^`]+)`", stub)
+        self.assertIsNotNone(example)
+        source = "public interface OrderService { int price(); }"
+        self.assertTrue(_adds_signature(source, source[:-1] + example[1] + "}", "OrderService"))
+        phase = (PROMPTS_MD.parent / "phases/04-tdd.md").read_text(encoding="utf-8")
+        self.assertLess(phase.index("get_prompt.py 4.2"), phase.index("get_prompt.py 7.2"))
+        self.assertNotIn("существующего типа сразу запускай red-judge", phase)
+
     def test_prompts_md_exists(self):
         self.assertTrue(PROMPTS_MD.exists(), f"нет {PROMPTS_MD}")
 
