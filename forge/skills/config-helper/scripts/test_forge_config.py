@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from io import StringIO
 import json
 from pathlib import Path
 from socket import create_connection
@@ -149,6 +150,31 @@ class ConfigEditor(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join()
+
+    def test_background_returns_live_project_url(self):
+        self.policy.write_text("{}", encoding="utf-8")
+        popen = ui.subprocess.Popen
+
+        def start(*args, **kwargs):
+            child = popen(*args, **kwargs)
+            self.addCleanup(child.wait, timeout=5)
+            self.addCleanup(child.kill)
+            return child
+
+        with patch.object(ui.subprocess, "Popen", side_effect=start):
+            url = ui.launch_background(self.project.resolve(), no_browser=True)
+        with urlopen(url + "api/catalog", timeout=5) as response:
+            catalog = json.load(response)
+        self.assertEqual(Path(catalog["project"]), self.project.resolve())
+        self.assertTrue(catalog["rows"])
+        self.assertEqual(self.policy.read_text(encoding="utf-8"), "{}")
+
+    def test_background_reports_startup_failure_instead_of_url(self):
+        with patch.object(ui.subprocess, "Popen") as start:
+            start.return_value.stdout = StringIO("PermissionError: port denied\n")
+            with self.assertRaisesRegex(RuntimeError, "port denied"):
+                ui.launch_background(self.project, no_browser=True)
+            start.return_value.wait.assert_called_once()
 
     def test_opens_browser_once_with_ready_url(self):
         with ui.bind_server() as server:

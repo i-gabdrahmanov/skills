@@ -34,6 +34,7 @@ forge/
 │   └── run-hook-tests.sh     # юнит-тесты хуков + evals одной командой
 ├── commands/
 │   ├── forge.md            # /forge       → router (классификация fix | full | tech)
+│   ├── forge-config.md     # /forge-config → настройки проекта в браузере
 │   ├── forge-fix.md        # /forge-fix   → forgefix (минорный дефект, спека правится точечно)
 │   ├── forge-tech.md       # /forge-tech  → forgetech (техзадача: апгрейд/конфиг, поведение не меняется)
 │   ├── forge-spec.md       # /forge-spec  → требования-мастер: status/diff/merge/remove/check/research
@@ -69,7 +70,7 @@ forge/
   `pipeline-state`, `brd-grounder`, `brd-interview`, `business-requirements`, `defect-analyzer`,
   `bugfix-developer`, `minor-defect-fix`, `config-helper`, `harness-verifier`, `specgraph`).
   Полный реестр с owner/validity/evals — [`SKILLS-REGISTRY.md`](SKILLS-REGISTRY.md).
-- **Команды:** 6 в бэк-репо (`/forge`, `/forge-fix`, `/forge-tech`, `/forge-spec`, `/forge-merge`,
+- **Команды:** 7 в бэк-репо (`/forge`, `/forge-config`, `/forge-fix`, `/forge-tech`, `/forge-spec`, `/forge-merge`,
   `/forge-archive`); во фронт-репо одна — `/forge` (forge-ui, `forge-ui/commands/`). В репо спеки — `/forge-graph`. Команда также
   доступна в бэк-репо при установке `forge --with-graph`.
 - **forge-ui (фронт-репо):** у стори бывает бэк-часть, фронт-часть или обе. Фронт-часть строит
@@ -151,8 +152,8 @@ gigacode
 Флаги прежних инструкций не передавайте — в gigacode 26.9 флагов `--experimental-hooks` и `-y`
 нет: с ними сессия не стартует (`Unknown arguments`, exit 1).
 
-**Настройки.** После установки добавь напечатанный каталог `bin` в PATH и запусти
-`forge-config` из проекта. Редактор открывается в браузере и показывает параметры,
+**Настройки.** В открытой сессии GigaCode из корня бэк-репо введи `/forge-config`.
+Редактор открывается в браузере и показывает параметры,
 подсказки и изменения перед сохранением. [Запуск и области настройки](INSTALL.md#браузерный-конфигуратор-forge).
 
 **Обновление** — `bash update.sh /path/to/repo` (git pull + install.sh той поставки, что стоит).

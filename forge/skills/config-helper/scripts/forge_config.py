@@ -9,9 +9,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 import json
 import math
+import os
 import re
 from pathlib import Path
+from queue import Empty, Queue
 import secrets
+import subprocess
+import sys
 from threading import Lock, Thread
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
@@ -410,10 +414,50 @@ def open_browser(url):
         pass
 
 
+def launch_background(project, no_browser):
+    """Return once the child owns a listening socket. Never keep the CLI's pipes open."""
+    command = [sys.executable, "-X", "utf8", str(Path(__file__).resolve()),
+               "--project", str(project), "--serve-child"]
+    if no_browser:
+        command.append("--no-browser")
+    detach = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+              if os.name == "nt" else {"start_new_session": True})
+    child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", **detach)
+    ready = Queue()
+
+    def read_startup():
+        last = ""
+        with child.stdout:
+            for line in child.stdout:
+                last = line.strip()
+                if re.fullmatch(r"http://127\.0\.0\.1:[0-9]+/", last):
+                    ready.put((last, None))
+                    return
+        ready.put((None, last or "сервер завершился до запуска"))
+
+    Thread(target=read_startup, daemon=True).start()
+    ready_url = None
+    try:
+        ready_url, error = ready.get(timeout=10)
+        if error:
+            raise RuntimeError(error)
+        return ready_url
+    except Empty as exc:
+        raise RuntimeError("сервер не ответил за 10 секунд") from exc
+    finally:
+        if not ready_url:
+            child.kill()
+            child.wait()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Локальный конфигуратор Forge")
     parser.add_argument("--project", type=Path, help="Корень проекта Forge")
     parser.add_argument("--no-browser", action="store_true", help="Только напечатать URL")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--background", action="store_true", help="Запустить сервер в фоне и вернуть URL")
+    mode.add_argument("--serve-child", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     cwd = Path.cwd().resolve()
     project = args.project.resolve() if args.project else find_project_root(cwd)
@@ -422,12 +466,24 @@ def main():
                         if (p / ".gigacode" / "extensions").is_dir()), None)
     if project is None or not project.is_dir():
         parser.error("Укажите каталог проекта через --project")
+    if args.background:
+        try:
+            print(launch_background(project, args.no_browser), flush=True)
+        except (OSError, RuntimeError) as exc:
+            parser.exit(1, f"forge-config: {exc}\n")
+        return
     with bind_server() as server:
         server.editor = Editor(project)
         server.editor_lock = Lock()
         server.token = secrets.token_urlsafe(32)
         url = f"http://127.0.0.1:{server.server_port}/"
         print(url, flush=True)
+        if args.serve_child:
+            # The launcher has read the URL and exits. Browser subprocesses and
+            # the idle timeout message must not write back to the closed pipe.
+            with open(os.devnull, "w") as sink:
+                os.dup2(sink.fileno(), sys.stdout.fileno())
+                os.dup2(sink.fileno(), sys.stderr.fileno())
         if not args.no_browser:
             Thread(target=open_browser, args=(url,), daemon=True).start()
         try:

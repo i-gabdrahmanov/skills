@@ -258,6 +258,9 @@ fi
 NAME="$("${PY[@]}" -X utf8 -c 'import json,sys; print(json.loads(sys.argv[1])["name"])' "$BUILT")"
 echo "  ✓ файлы подготовлены: skills [$(echo $DEPLOYED_SKILLS)], commands [$(echo $DEPLOYED_COMMANDS)]"
 echo "  ✓ манифест и hooks/hooks.json собраны: extension $NAME (rev $FORGE_REV)"
+if [ "$KIND" = forge ]; then
+  echo "  Настройки в GigaCode после перезапуска сессии: /forge-config"
+fi
 printf '  forge-config: export PATH=%q:"$PATH"\n' "$EXT/bin"
 
 # 4. .gitignore проекта (блок с маркерами — его снимает uninstall.sh)

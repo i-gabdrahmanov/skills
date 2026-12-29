@@ -161,6 +161,13 @@ class InstallKinds(unittest.TestCase):
         self.assertFalse((ext / "skills" / "forgeui").exists(), "фронтовая ветка — во фронт-репо")
         self.assertFalse((ext / "skills" / "specgraph").exists(), "граф спеки — в репо спеки")
         self.assertTrue((ext / "commands" / "forge-fix.md").is_file())
+        command = (ext / "commands/forge-config.md").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"!\{([^}]+)\}", command), [
+            "bash .gigacode/extensions/forge/bin/forge-config --project . --background"])
+        self.assertIn("commands/forge-config.md", (ext / ".forge-deployed").read_text(encoding="utf-8"))
+        result = _run(["bash", str(ext / "bin/forge-config"), "--help"], cwd=tgt)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--background", result.stdout)
         self.assertNotIn("forgeui", (ext / "commands" / "forge.md").read_text(encoding="utf-8"))
         self.assertEqual(sorted(self._manifest(ext)["mcpServers"]), ["forge-master"])
         self.assertIn("profile back", (ext / ".forge-profile").read_text(encoding="utf-8"))

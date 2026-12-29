@@ -8,6 +8,6 @@ skills-all
 exclude-skill forgeui
 # граф спеки живёт в репо спеки (профиль graph); в бэк-поставку — только явно (X.2, D2)
 exclude-skill specgraph
-# слэш-команды: /forge, /forge-fix, /forge-tech, /forge-spec, /forge-merge, /forge-archive
+# слэш-команды: /forge, /forge-fix, /forge-tech, /forge-spec, /forge-merge, /forge-archive, /forge-config
 commands commands
 mcp forge-master
